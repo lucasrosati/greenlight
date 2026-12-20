@@ -31,10 +31,53 @@ honors the prompt contract. "The human" merges by squashing into the bare origin
 | resume | SIGTERM while waiting for the merge exits 130; the rerun resumes at `babysat` without repeating the session or the babysit |
 | red CI | a failed required check stops at `opened`, before the babysit and the handover |
 
+Both suites share `tests/harness/lib.sh` (worlds, isolation preconditions, process-group handling:
+each runner leads its own process group so a simulated crash also kills its children).
+
 The harness proves the phase machine against simulated GitHub; it does not prove GitHub's real
 behavior, the permission matcher, or that the worker lacks merge power (it does not: finding F1
 of the v0.3.1 baseline audit, issue #6). The real-repo smoke below remains the check for GitHub's
 behavior.
+
+### Open findings as expected failures
+
+`tests/harness/findings-xfail.sh` reproduces the open findings F2–F6 of the
+[v0.3.1 baseline](baseline-v0.3.1.md#security-findings) against the **unchanged** runner, using the
+same worlds and shims (`tests/harness/lib.sh`):
+
+```bash
+bash tests/harness/findings-xfail.sh    # exit 0 = every finding still reproduces as expected
+```
+
+Each finding has plain `check`s that prove the scenario reached the situation it is about, and one
+three-valued `xfail` (`tests/harness/lib.sh`) with two explicit observations: the **defect** and the
+**secure decision**:
+
+| finding | scenario | defect observed | secure decision observed |
+|---|---|---|---|
+| F2 | runner hard-killed after `gh pr create`, before `record_pr`; rerun | a second PR for the task, recorded by the rerun | no second PR; the rerun recorded PR #1 |
+| F3 | session reports `PR_NUMBER=1`, a foreign PR (base `release`, other author, head without the task-id) | a `prs.txt` row binds the task to PR #1 | no such row, and the runner stopped at `detect-pr` or recorded its own PR #2 |
+| F4 | required check `test` succeeds but comes from app `unverified-app` | the task is `gated` on the very head SHA whose provenance was inspected | not gated, and the `ci-gate` error names the check `test` and its untrusted source |
+| F5 | `CHECKS_MODE=names`; launch checkout on a branch whose policy requires only `lint`; the base also requires `test` | gated, with `lint` as the only loaded required check | not gated, with `test` reported MISSING |
+| F6 | runner B with another `STATE_DIR`/`LOGS_DIR` on the `REPO_DIR` runner A holds | B passed preflight and started its own session while A was alive | B exited in preflight with an error about the held repository (another runner, lock, lease), while A was alive |
+
+How to read the result:
+
+- `xfail - Fn: …` requires the defect observed **and** the secure decision not observed. It means
+  the defect **is still present**; an expected failure is never evidence that a vulnerability is fixed.
+- `XPASS - Fn: …` requires the secure decision observed and the defect not. It **fails the suite**:
+  whoever fixes a finding replaces its `xfail` with a plain `check` in the same PR, so the fix stays
+  guarded.
+- Anything else (neither, or both) is an **inconclusive FAIL**: the scenario did not reach a decision
+  (a crash, a timeout), so it proves nothing either way. If any setup `check` of a scenario failed,
+  its xfail is not evaluated at all and is reported as an inconclusive FAIL.
+
+These outcomes were exercised by mutating a scratch copy of the runner: a simulated fix of each of
+F3, F4, F5 and F6 turns only that finding into XPASS; an injected crash at the CI gate produces
+inconclusive FAILs, never XFAIL or XPASS.
+
+Not covered: F1 (the worker's merge power needs real GitHub identities), the timing-dependent
+check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 100 check-runs.
 
 ## Real-repo smoke
 

@@ -3,6 +3,10 @@
 # contract on a synthetic repo. It reads TASK=<id> from the prompt on stdin, commits one file on
 # feat/<id>, pushes to the local bare origin, opens the PR through the gh shim and prints a
 # result object with PR_NUMBER=<n>. Any other argv shape is refused (exit 97). No model, no network.
+# Scenario hooks (files in $SHIM_STATE, absent by default):
+#   claude-hold-after-pr   after opening the PR, touch pr-created and wait to be killed (crash window)
+#   claude-marker          print PR_NUMBER=<contents> instead of the PR it opened (wrong marker)
+# A repeated session for the same task uses a fresh branch, feat/<id>-<n>, as a new agent would.
 set -euo pipefail
 
 S="${SHIM_STATE:-}"
@@ -19,7 +23,8 @@ refuse() { printf 'claude %s\n' "$*" >>"$S/unknown.log"; echo "claude-shim: unsu
 task="$(sed -n 's/^TASK=\([A-Za-z0-9._-]*\)$/\1/p' | head -1)"
 [[ -n "$task" ]] || refuse "prompt without a TASK=<id> line"
 id="$(tr '[:upper:]' '[:lower:]' <<<"$task")"
-branch="feat/$id"
+n="$(wc -l <"$S/claude-calls.log" | tr -d ' ')"
+branch="feat/$id"; [[ "$n" -le 1 ]] || branch="feat/$id-$n"
 
 git checkout -q -b "$branch"
 mkdir -p synth
@@ -30,7 +35,13 @@ git push -q -u origin "$branch" 2>/dev/null
 body="$(mktemp)"; echo "synthetic PR for $task" >"$body"
 url="$("$SHIM_GH" pr create --base "${BASE_BRANCH:-main}" --head "$branch" --title "$task" --body-file "$body")"
 rm -f "$body"
+pr="${url##*/}"
+if [[ -f "$S/claude-hold-after-pr" ]]; then
+  touch "$S/pr-created"
+  for _ in $(seq 1 120); do sleep 1; done   # killed by the harness long before this ends
+fi
+[[ ! -f "$S/claude-marker" ]] || pr="$(tr -dc '0-9' <"$S/claude-marker")"
 
-jq -n --arg r "implemented $task"$'\n'"PR_NUMBER=${url##*/}" \
+jq -n --arg r "implemented $task"$'\n'"PR_NUMBER=$pr" \
   '{type:"result", subtype:"success", is_error:false, num_turns:1, duration_ms:1,
     total_cost_usd:null, permission_denials:[], result:$r}'
