@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       - name: contract check script lints
         run: |
           bash -n tests/contracts/check-schemas.sh
@@ -29,16 +31,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: no credentials persisted in the checkout
-        run: "! git config --local --get-regexp '^http\\..*\\.extraheader$'"
-      - name: bash -n
-        run: bash -n greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/legacy-e2e.sh tests/harness/shims/gh tests/harness/shims/claude
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
+      # `bash -n a b c` only parses a (the rest become its arguments): check each script on its own
+      - name: bash -n (each script)
+        run: |
+          for f in greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh; do
+            bash -n "$f" || { echo "::error file=$f::syntax error"; exit 1; }
+            echo "ok $f"
+          done
       - name: shellcheck (errors only)
-        run: shellcheck -S error greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/legacy-e2e.sh tests/harness/shims/gh tests/harness/shims/claude
+        run: shellcheck -S error -x greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh
+      - name: credential check unit (synthetic repos)
+        run: bash tests/ci/check-no-persisted-credentials.test.sh
       - name: lib/checks.sh unit (stubbed GitHub calls)
         run: bash examples/smoke/checks-unit.sh
       - name: legacy runner end-to-end (offline harness, fail-closed shims, no credentials)
         run: bash tests/harness/legacy-e2e.sh
+      - name: open findings F2–F6 as expected failures (XPASS fails the job)
+        run: bash tests/harness/findings-xfail.sh
       - name: release notes extractable for the current version
         run: scripts/release-notes.sh "v$(sed -n 's/^GREENLIGHT_VERSION="\(.*\)"$/\1/p' greenlight.sh)" >/dev/null
   # The runner targets macOS /bin/bash 3.2; ubuntu only proves bash 5. Same harness, runner under 3.2.
@@ -49,7 +60,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       - name: runner shell is bash 3.2
         run: /bin/bash -c '[[ "$BASH_VERSION" == 3.2.* ]] && echo "bash $BASH_VERSION"'
       - name: legacy runner end-to-end (offline harness, bash 3.2)
         run: bash tests/harness/legacy-e2e.sh
+      - name: open findings F2–F6 as expected failures (bash 3.2)
+        run: bash tests/harness/findings-xfail.sh
