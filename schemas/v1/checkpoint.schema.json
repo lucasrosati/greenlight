@@ -1,0 +1,638 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucasrosati/greenlight/schemas/v1/checkpoint.schema.json",
+  "title": "CheckpointRecord (v1)",
+  "description": "Written by the runner, never by the agent, in the same transaction as its checkpoint.written event. Never authorizes a transition, approves a gate or declares done.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "checkpoint_id",
+    "previous_checkpoint_id",
+    "event_id",
+    "idempotency_key",
+    "project_id",
+    "repo",
+    "run_id",
+    "ticket",
+    "phase",
+    "classification",
+    "attempt",
+    "config_hash",
+    "policy_hash",
+    "created_at",
+    "git",
+    "work",
+    "gates",
+    "usage",
+    "decisions",
+    "blockers",
+    "next_action",
+    "lease",
+    "effects",
+    "provenance",
+    "authorizes_transition"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "checkpoint_id": {
+      "$ref": "common.schema.json#/$defs/checkpoint_id"
+    },
+    "previous_checkpoint_id": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/checkpoint_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event_id": {
+      "$ref": "common.schema.json#/$defs/event_id"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/project_id"
+    },
+    "repo": {
+      "$ref": "common.schema.json#/$defs/canonical_remote"
+    },
+    "run_id": {
+      "$ref": "common.schema.json#/$defs/run_id"
+    },
+    "ticket": {
+      "$ref": "common.schema.json#/$defs/ticket_ref"
+    },
+    "phase": {
+      "$ref": "common.schema.json#/$defs/ticket_state"
+    },
+    "classification": {
+      "$ref": "common.schema.json#/$defs/checkpoint_classification"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "config_hash": {
+      "$ref": "common.schema.json#/$defs/sha256"
+    },
+    "policy_hash": {
+      "$ref": "common.schema.json#/$defs/sha256"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "worktree_id",
+        "base_sha",
+        "head_sha",
+        "uncommitted"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worktree_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "core-relative id, not an absolute path"
+        },
+        "base_sha": {
+          "$ref": "common.schema.json#/$defs/git_sha"
+        },
+        "head_sha": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/git_sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uncommitted": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "diff_sha256",
+            "untracked_sha256",
+            "changed_files",
+            "untracked_files"
+          ],
+          "properties": {
+            "diff_sha256": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "changed_files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "untracked_files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "untracked_sha256": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "sha256 over the sorted list of '<path> <sha256 of content>' for untracked, non-ignored files"
+            }
+          },
+          "description": "inventory only: digests and counts, never content. diff_sha256 covers the tracked diff (staged + unstaged) against head_sha or base_sha",
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "changed_files": {
+                    "minimum": 1
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "diff_sha256": {
+                    "$ref": "common.schema.json#/$defs/sha256"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "untracked_files": {
+                    "minimum": 1
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "untracked_sha256": {
+                    "$ref": "common.schema.json#/$defs/sha256"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "done",
+        "pending_criteria",
+        "commands"
+      ],
+      "properties": {
+        "done": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pending_criteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^AC[0-9]+$"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "command",
+              "exit_code",
+              "started_at",
+              "duration_ms",
+              "evidence_sha256"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "started_at": {
+                "$ref": "common.schema.json#/$defs/timestamp"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "evidence_sha256": {
+                "oneOf": [
+                  {
+                    "$ref": "common.schema.json#/$defs/sha256"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "only commands that actually ran"
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verification",
+        "review",
+        "ci",
+        "eval",
+        "risk"
+      ],
+      "properties": {
+        "verification": {
+          "$ref": "common.schema.json#/$defs/gate_status"
+        },
+        "review": {
+          "$ref": "common.schema.json#/$defs/gate_status"
+        },
+        "ci": {
+          "$ref": "common.schema.json#/$defs/gate_status"
+        },
+        "eval": {
+          "$ref": "common.schema.json#/$defs/gate_status"
+        },
+        "risk": {
+          "$ref": "common.schema.json#/$defs/gate_status"
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "quality",
+        "input_tokens",
+        "output_tokens",
+        "source",
+        "cost_quality",
+        "cost_usd",
+        "cost_source"
+      ],
+      "properties": {
+        "provider": {
+          "enum": [
+            "claude",
+            "codex",
+            "none"
+          ]
+        },
+        "model": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quality": {
+          "$ref": "common.schema.json#/$defs/usage_quality"
+        },
+        "input_tokens": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output_tokens": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost_usd": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost_quality": {
+          "$ref": "common.schema.json#/$defs/usage_quality"
+        },
+        "cost_source": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "price table and billing mode for an estimate, or the provider report; subscription quota is not money"
+        }
+      },
+      "description": "token counts and money are separate measures, each with its own quality; unknown values are null, never 0; a known value names its source"
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "holder_pid",
+        "expires_at"
+      ],
+      "properties": {
+        "holder_pid": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_at": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "effect_key",
+          "kind",
+          "state"
+        ],
+        "properties": {
+          "effect_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "intended",
+              "confirmed",
+              "failed",
+              "unknown"
+            ]
+          }
+        }
+      }
+    },
+    "provenance": {
+      "$ref": "common.schema.json#/$defs/provenance"
+    },
+    "authorizes_transition": {
+      "const": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "classification": {
+            "const": "IMPLEMENTED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "properties": {
+              "verification": {
+                "enum": [
+                  "not_run",
+                  "pending"
+                ]
+              },
+              "review": {
+                "enum": [
+                  "not_run",
+                  "pending"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "classification": {
+            "const": "BLOCKED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blockers": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "quality": {
+                "const": "unknown"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "input_tokens": {
+                "type": "null"
+              },
+              "output_tokens": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "quality": {
+                "enum": [
+                  "observed",
+                  "estimated"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "input_tokens": {
+                "type": "number"
+              },
+              "output_tokens": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "cost_quality": {
+                "const": "unknown"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "cost_usd": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "cost_quality": {
+                "enum": [
+                  "observed",
+                  "estimated"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "usage": {
+            "properties": {
+              "cost_source": {
+                "type": "string"
+              },
+              "cost_usd": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

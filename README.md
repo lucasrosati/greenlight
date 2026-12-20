@@ -214,6 +214,8 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/design.md](docs/design.md) — invariants, phase machine, why the gate is sha-bound, squash-merge validation.
 - [docs/testing.md](docs/testing.md) — the regression smoke harness: scratch repo, prompts, stubs, run matrix.
 - [docs/baseline-v0.3.1.md](docs/baseline-v0.3.1.md) — audited baseline: behavior to preserve and open security findings.
+- [docs/spec/v1.md](docs/spec/v1.md) — multi-project spec v1: approved decisions, state machines, Journal and Checkpoint contracts ([schemas/v1](schemas/v1)), security model.
+- [docs/adr/](docs/adr/README.md) — architecture decision records.
 
 ## License
 
