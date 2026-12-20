@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       - name: contract check script lints
         run: |
           bash -n tests/contracts/check-schemas.sh
@@ -29,24 +31,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: no credentials persisted in the checkout
-        # rc 1 = no match; rc 0 = a header is persisted (only key names are printed); anything else is an error
-        run: |
-          rc=0; names="$(git config --local --name-only --get-regexp '^http\.(.*\.)?extraheader$')" || rc=$?
-          case "$rc" in
-            1) echo "no persisted credentials" ;;
-            0) echo "::error::persisted credential header(s): $names"; exit 1 ;;
-            *) echo "::error::git config failed (rc=$rc): cannot prove the absence of credentials"; exit 1 ;;
-          esac
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       # `bash -n a b c` only parses a (the rest become its arguments): check each script on its own
       - name: bash -n (each script)
         run: |
-          for f in greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude; do
+          for f in greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh; do
             bash -n "$f" || { echo "::error file=$f::syntax error"; exit 1; }
             echo "ok $f"
           done
       - name: shellcheck (errors only)
-        run: shellcheck -S error -x greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude
+        run: shellcheck -S error -x greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh
+      - name: credential check unit (synthetic repos)
+        run: bash tests/ci/check-no-persisted-credentials.test.sh
       - name: lib/checks.sh unit (stubbed GitHub calls)
         run: bash examples/smoke/checks-unit.sh
       - name: legacy runner end-to-end (offline harness, fail-closed shims, no credentials)
@@ -63,15 +60,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: no credentials persisted in the checkout
-        # rc 1 = no match; rc 0 = a header is persisted (only key names are printed); anything else is an error
-        run: |
-          rc=0; names="$(git config --local --name-only --get-regexp '^http\.(.*\.)?extraheader$')" || rc=$?
-          case "$rc" in
-            1) echo "no persisted credentials" ;;
-            0) echo "::error::persisted credential header(s): $names"; exit 1 ;;
-            *) echo "::error::git config failed (rc=$rc): cannot prove the absence of credentials"; exit 1 ;;
-          esac
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       - name: runner shell is bash 3.2
         run: /bin/bash -c '[[ "$BASH_VERSION" == 3.2.* ]] && echo "bash $BASH_VERSION"'
       - name: legacy runner end-to-end (offline harness, bash 3.2)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Tests (#13):** the open findings F2–F6 of the v0.3.1 baseline are reproduced against the
+  unchanged runner by `tests/harness/findings-xfail.sh`, as explicit expected failures: each one
+  reports `xfail` only when the defect is positively observed, XPASS (secure behavior observed)
+  fails the suite, and a scenario that does not reach a decision fails as inconclusive. Shared
+  harness helpers move to `tests/harness/lib.sh`.
+- **CI (#13):** `bash -n` checks each script on its own (the single call only parsed the first file);
+  the fail-closed credential check (`scripts/check-no-persisted-credentials.sh`, unit-tested) runs in
+  all three jobs; the findings suite runs on ubuntu (bash 5) and macOS (bash 3.2).
 - **Docs:** [docs/spec/v1.md](docs/spec/v1.md), the multi-project spec (revision 1): approved
   decisions D1–D10, identity and deduplication, project lifecycle, ticket state machine with the
   legacy phase mapping, Event Journal and Checkpoint Engine semantics, leases, security model with
