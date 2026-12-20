@@ -220,7 +220,7 @@ class Validator:
         if s is True:
             return
         if s is False:
-            out.append(f"{_ptr(path)}: no value is allowed here")
+            out.append(f"{_ptr(path)}: not allowed here")
             return
         p = _ptr(path)
         if "$ref" in s:
@@ -268,11 +268,8 @@ class Validator:
             for k, v in x.items():
                 if k in props:
                     self._validate(owner, props[k], v, path + [k], out)
-                elif "additionalProperties" in s:
-                    if s["additionalProperties"] is False:
-                        out.append(f"{_ptr(path + [k])}: property not allowed")
-                    else:
-                        self._validate(owner, s["additionalProperties"], v, path + [k], out)
+                elif "additionalProperties" in s:  # `false` is a subschema that rejects every value
+                    self._validate(owner, s["additionalProperties"], v, path + [k], out)
             if "propertyNames" in s:
                 for k in x:
                     if not self._ok(owner, s["propertyNames"], k):

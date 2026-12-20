@@ -367,3 +367,78 @@ class NoAutoRegistration(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InterleavedTransactions(unittest.TestCase):
+    """AC3, deterministic: two connections are forced to read the Registry at the same time; the
+    transaction design must still let exactly one of them create the project."""
+
+    def test_two_writers_that_read_together_cannot_both_create(self):
+        import threading
+        from greenlight_core import identity, paths, registry
+
+        w = World()
+        self.addCleanup(w.close)
+        w.configure()
+        repo = w.repo("a")
+        env = w.env()
+        roots = paths.authorized_roots([str(w.root)], home=w.home, greenlight_home=w.ghome)
+        recs = [identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+                for _ in range(2)]
+        self.assertNotEqual(recs[0]["project_id"], recs[1]["project_id"])
+        registry.Store(w.ghome / "greenlight.db", VALIDATOR).close()  # schema in place
+
+        barrier = threading.Barrier(2, timeout=2)
+        original = registry.find_conflicts
+
+        def read_then_wait(conn, validator, rec):
+            decision = original(conn, validator, rec)
+            try:
+                barrier.wait()  # both readers meet here unless the design serializes them
+            except threading.BrokenBarrierError:
+                pass
+            return decision
+
+        registry.find_conflicts = read_then_wait
+        self.addCleanup(setattr, registry, "find_conflicts", original)
+        results = [None, None]
+
+        def writer(i):
+            store = registry.Store(w.ghome / "greenlight.db", VALIDATOR)
+            try:
+                results[i] = store.register(recs[i])[0]
+            except Exception as e:  # noqa: BLE001 — any exception is a failure of the design
+                results[i] = f"{type(e).__name__}: {e}"
+            finally:
+                store.close()
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        self.assertEqual(sorted(results), ["created", "unchanged"], results)
+        self.assertEqual(len(rows(w)), 1)
+
+    def test_database_keys_refuse_duplicates_even_without_the_application_check(self):
+        from greenlight_core import registry
+
+        w = World()
+        self.addCleanup(w.close)
+        w.configure()
+        w.run("register", "--repo", str(w.repo("a")), "--name", "alpha", check=True)
+        store = registry.Store(w.ghome / "greenlight.db", VALIDATOR)
+        self.addCleanup(store.close)
+        [rec] = rows(w)
+        base = (rec["project_id"], rec["alias"], rec["repo"]["node_id"], rec["repo"]["canonical_remote"],
+                rec["checkout_root"])
+        for col, value in enumerate(base):
+            with self.subTest(column=["project_id", "alias", "node_id", "canonical_remote", "checkout_root"][col]):
+                row = [f"x-{i}" for i in range(5)]
+                row[col] = value  # only this key collides with the registered project
+                with self.assertRaises(sqlite3.IntegrityError):
+                    store.db.execute("INSERT INTO projects VALUES (?, ?, ?, ?, ?, 'REGISTERED', 1, '{}', 't', 't')", row)
+        with self.assertRaises(sqlite3.IntegrityError):  # history is append-only
+            store.db.execute("UPDATE project_revisions SET reason = 'x'")
+        with self.assertRaises(sqlite3.IntegrityError):  # projects are never deleted
+            store.db.execute("DELETE FROM projects")

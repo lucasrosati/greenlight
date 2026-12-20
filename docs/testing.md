@@ -39,6 +39,19 @@ behavior, the permission matcher, or that the worker lacks merge power (it does 
 of the v0.3.1 baseline audit, issue #6). The real-repo smoke below remains the check for GitHub's
 behavior.
 
+### Core (Project Registry) tests
+
+`tests/core/` holds the unit and CLI tests of the core (`python -m unittest`, standard library):
+the contract validator with the 57-case matrix (`tests/contracts/v1-cases.json`), remote
+canonicalization, path authorization, and `bin/greenlight` end to end in isolated worlds
+(temporary `HOME` and `GREENLIGHT_HOME`, synthetic repositories inside an authorized root, a
+fail-closed `gh` shim, no network), including concurrent and deterministically interleaved
+registrations.
+
+```bash
+PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discover -s tests/core -t tests/core
+```
+
 ### Open findings as expected failures
 
 `tests/harness/findings-xfail.sh` reproduces the open findings F2–F6 of the
