@@ -13,7 +13,7 @@ One task = one fresh headless session, run serially on a single checkout, so eve
 from the base branch **with** the previous task merged. State lives in `state/`, so a crash or a
 `kill` resumes exactly where it stopped without re-running finished work.
 
-Current version: **v0.3.0** (`./greenlight.sh --version`) — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **v0.3.1** (`./greenlight.sh --version`) — history in [CHANGELOG.md](CHANGELOG.md).
 
 Everything lives **outside** the target repo. The repo is only the target of operations
 (`REPO_DIR`); the runner never writes inside it.
@@ -213,6 +213,7 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/prompt-contract.md](docs/prompt-contract.md) — what a task prompt must do for the runner to pick up its PR.
 - [docs/design.md](docs/design.md) — invariants, phase machine, why the gate is sha-bound, squash-merge validation.
 - [docs/testing.md](docs/testing.md) — the regression smoke harness: scratch repo, prompts, stubs, run matrix.
+- [docs/baseline-v0.3.1.md](docs/baseline-v0.3.1.md) — audited baseline: behavior to preserve and open security findings.
 
 ## License
 

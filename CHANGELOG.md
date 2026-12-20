@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Docs:** [docs/baseline-v0.3.1.md](docs/baseline-v0.3.1.md) records the audited baseline: checks run,
+  behavior to preserve, and open security findings F1–F6. F1 (the headless worker holds merge
+  power through `gh api` and `git push` allow rules and the operator's identity) blocks any
+  future autonomy until identities and permissions are separated and enforced on GitHub.
+- **Fixed:** README states the current version (v0.3.1).
+- **Changed:** `.gitignore` covers the operator-local `claude-settings.json` and `.DS_Store`.
+
 ## v0.3.1 — 2026-09-11
 
 Runner robustness after two production failures: #1 — the runner died by a hard signal inside
