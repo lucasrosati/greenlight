@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Offline stand-in for `claude -p` (tests/harness): a scripted agent that honors the prompt
+# contract on a synthetic repo. It reads TASK=<id> from the prompt on stdin, commits one file on
+# feat/<id>, pushes to the local bare origin, opens the PR through the gh shim and prints a
+# result object with PR_NUMBER=<n>. Any other argv shape is refused (exit 97). No model, no network.
+set -euo pipefail
+
+S="${SHIM_STATE:-}"
+if [[ -z "$S" || ! -d "$S" || -z "${SHIM_GH:-}" ]]; then
+  echo "claude-shim: SHIM_STATE/SHIM_GH not set — refusing (fail-closed)" >&2; exit 97
+fi
+printf '%s\n' "$*" >>"$S/claude-calls.log"
+refuse() { printf 'claude %s\n' "$*" >>"$S/unknown.log"; echo "claude-shim: unsupported call refused: $*" >&2; exit 97; }
+
+# the exact shape greenlight.sh uses (CLAUDE_EXTRA_ARGS empty in the harness)
+[[ $# -eq 7 && "$1" == "-p" && "$2" == "--settings" && -f "$3" && "$4" == "--permission-mode" \
+   && "$6" == "--output-format" && "$7" == "json" ]] || refuse "$@"
+
+task="$(sed -n 's/^TASK=\([A-Za-z0-9._-]*\)$/\1/p' | head -1)"
+[[ -n "$task" ]] || refuse "prompt without a TASK=<id> line"
+id="$(tr '[:upper:]' '[:lower:]' <<<"$task")"
+branch="feat/$id"
+
+git checkout -q -b "$branch"
+mkdir -p synth
+echo "synthetic change for $task" >"synth/$id.txt"
+git add "synth/$id.txt"
+git commit -q -m "$task: synthetic change"
+git push -q -u origin "$branch" 2>/dev/null
+body="$(mktemp)"; echo "synthetic PR for $task" >"$body"
+url="$("$SHIM_GH" pr create --base "${BASE_BRANCH:-main}" --head "$branch" --title "$task" --body-file "$body")"
+rm -f "$body"
+
+jq -n --arg r "implemented $task"$'\n'"PR_NUMBER=${url##*/}" \
+  '{type:"result", subtype:"success", is_error:false, num_turns:1, duration_ms:1,
+    total_cost_usd:null, permission_denials:[], result:$r}'

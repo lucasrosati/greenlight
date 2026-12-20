@@ -9,10 +9,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: bash -n
-        run: bash -n greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh
+        run: bash -n greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/legacy-e2e.sh tests/harness/shims/gh tests/harness/shims/claude
       - name: shellcheck (errors only)
-        run: shellcheck -S error greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh
+        run: shellcheck -S error greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/legacy-e2e.sh tests/harness/shims/gh tests/harness/shims/claude
       - name: lib/checks.sh unit (stubbed GitHub calls)
         run: bash examples/smoke/checks-unit.sh
+      - name: legacy runner end-to-end (offline harness, fail-closed shims, no credentials)
+        run: bash tests/harness/legacy-e2e.sh
       - name: release notes extractable for the current version
         run: scripts/release-notes.sh "v$(sed -n 's/^GREENLIGHT_VERSION="\(.*\)"$/\1/p' greenlight.sh)" >/dev/null
