@@ -1,10 +1,42 @@
 # Testing — the regression smoke harness
 
 Any change to the runner gets validated against a **real** GitHub repo with **real** CI before it
-ships: `bash -n` catches syntax, `--dry-run` catches wiring, but only a full run exercises the
-phase machine, the sha-bound gate, the babysit contract and resume-after-kill. This document
+ships: `bash -n` catches syntax, `--dry-run` catches wiring, the offline harness (section 0)
+exercises the phase machine, the sha-bound gate, the babysit contract and resume-after-kill
+against simulated GitHub, and only a full run proves them against GitHub itself. This document
 ships everything the run needs; the pass/fail checklist lives in
 [runbook.md — Regression smoke](runbook.md#regression-smoke-after-any-change-to-the-runner).
+
+## 0. Offline harness (every change, every CI run)
+
+`tests/harness/legacy-e2e.sh` runs the unchanged runner end to end with no network and no
+credentials, in about ten seconds:
+
+```bash
+bash tests/harness/legacy-e2e.sh        # KEEP=1 keeps the temporary worlds for inspection
+```
+
+Each scenario builds a throwaway world under `$TMPDIR`: a bare git origin, a clone as `REPO_DIR`,
+a synthetic prompt and queue. The runner runs under `env -i` with a temporary `HOME`, no token
+variables, `GIT_ALLOW_PROTOCOL=file`, and the shims in `tests/harness/shims/` first in `PATH`
+(also wired as `GH_BIN` and `CLAUDE_BIN`). The `gh` shim answers only the call shapes the runner
+issues; any other call (for example `gh pr merge` or `gh api -X PUT …/merge`) is logged and exits
+97, and every scenario asserts that nothing was refused. The `claude` shim is a scripted agent that
+honors the prompt contract. "The human" merges by squashing into the bare origin.
+
+| scenario | asserts |
+|---|---|
+| isolation | temporary `HOME`, no tokens, shims resolve first, non-file git transports and unknown calls refused |
+| legacy flow | phases `opened gated babysat merged`, gate by name on the sha, merge commit on the base, one session, one babysit |
+| resume | SIGTERM while waiting for the merge exits 130; the rerun resumes at `babysat` without repeating the session or the babysit |
+| red CI | a failed required check stops at `opened`, before the babysit and the handover |
+
+The harness proves the phase machine against simulated GitHub; it does not prove GitHub's real
+behavior, the permission matcher, or that the worker lacks merge power (it does not: finding F1
+of the v0.3.1 baseline audit, issue #6). The real-repo smoke below remains the check for GitHub's
+behavior.
+
+## Real-repo smoke
 
 Everything referenced here is in [`examples/smoke/`](../examples/smoke/):
 

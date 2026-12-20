@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Offline, fail-closed stand-in for `gh` (tests/harness). It answers only the exact call shapes
+# greenlight.sh issues, from state files in $SHIM_STATE and the bare origin in $SHIM_ORIGIN.
+# Anything else is appended to $SHIM_STATE/unknown.log and exits 97. It never uses the network.
+set -euo pipefail
+
+S="${SHIM_STATE:-}"
+if [[ -z "$S" || ! -d "$S" || -z "${SHIM_ORIGIN:-}" ]]; then
+  echo "gh-shim: SHIM_STATE/SHIM_ORIGIN not set — refusing (fail-closed)" >&2; exit 97
+fi
+printf '%s\n' "$*" >>"$S/gh-calls.log"
+refuse() { printf '%s\n' "$*" >>"$S/unknown.log"; echo "gh-shim: unsupported call refused: $*" >&2; exit 97; }
+ALL="$*"
+
+# shared flags; any flag not listed for the subcommand is refused
+JSON="" JQ="" WATCH=0 FAILFAST=0 BASE="" HEAD="" TITLE="" BODY_FILE="" AUTHOR="" STATE="" LIMIT=""
+POS=()
+parse() { # parse <allowed flags, space separated> <args...>
+  local allowed=" $1 "; shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --*) [[ "$allowed" == *" $1 "* ]] || refuse "$ALL"
+           case "$1" in --watch|--fail-fast) ;; *) [[ $# -ge 2 && -n "$2" ]] || refuse "$ALL" ;; esac
+           case "$1" in
+             --watch) WATCH=1 ;; --fail-fast) FAILFAST=1 ;;
+             --json) JSON="$2"; shift ;; --jq) JQ="$2"; shift ;;
+             --base) BASE="$2"; shift ;; --head) HEAD="$2"; shift ;;
+             --title) TITLE="$2"; shift ;; --body-file) BODY_FILE="$2"; shift ;;
+             --author) AUTHOR="$2"; shift ;; --state) STATE="$2"; shift ;;
+             --limit) LIMIT="$2"; shift ;;
+           esac ;;
+      -*) refuse "$ALL" ;;
+      *) POS+=("$1") ;;
+    esac
+    shift
+  done
+}
+emit() { # emit <json> — applies --jq like gh does (raw strings), else prints the JSON
+  if [[ -n "$JQ" ]]; then jq -r "$JQ" <<<"$1"; else printf '%s\n' "$1"; fi
+}
+select_fields() { jq -c --arg f "$JSON" '. as $p | [$f | split(",")[] | {(.): $p[.]}] | add'; }
+live_oid() { git --git-dir="$SHIM_ORIGIN" rev-parse -q --verify "refs/heads/$1^{commit}" 2>/dev/null || true; }
+pr_json() { # pr_json <n> → the PR with headRefOid read live from the origin (merged PRs keep theirs)
+  local f="$S/prs/$1.json"
+  [[ "$1" =~ ^[0-9]+$ && -f "$f" ]] || { echo "GraphQL: Could not resolve to a PullRequest with the number of $1." >&2; exit 1; }
+  jq -c --arg oid "$(live_oid "$(jq -r .headRefName "$f")")" \
+    'if .state == "OPEN" and $oid != "" then .headRefOid = $oid else . end' "$f"
+}
+check_runs() { # check_runs <sha> → [{name,status,conclusion}] for that sha
+  # per-sha file, else the default for heads of pushed non-base branches (where CI would run), else none
+  local f="$S/checks/$1.json"
+  if [[ -f "$f" ]]; then cat "$f"
+  elif git --git-dir="$SHIM_ORIGIN" for-each-ref --points-at "$1" --format='%(refname)' refs/heads/ | grep -qv '^refs/heads/main$'; then
+    cat "$S/checks/default.json"
+  else echo '[]'; fi
+}
+
+case "${1:-} ${2:-}" in
+  "auth status")
+    [[ $# -eq 2 ]] || refuse "$ALL"
+    echo "github.com: logged in as harness (offline shim)" ;;
+  "repo view")
+    shift 2; parse "--json --jq" "$@"
+    [[ ${#POS[@]} -eq 0 && "$JSON" == "nameWithOwner" ]] || refuse "$ALL"
+    emit '{"nameWithOwner":"synthetic/fixture"}' ;;
+  "pr create")
+    shift 2; parse "--base --head --title --body-file" "$@"
+    [[ ${#POS[@]} -eq 0 && -n "$BASE" && -n "$HEAD" && -n "$TITLE" && -n "$BODY_FILE" ]] || refuse "$ALL"
+    [[ -n "$(live_oid "$HEAD")" ]] || { echo "gh-shim: head branch '$HEAD' is not on the origin" >&2; exit 1; }
+    n=$(( $(cat "$S/next-pr" 2>/dev/null || echo 1) ))
+    echo $((n + 1)) >"$S/next-pr"
+    jq -n --argjson n "$n" --arg b "$BASE" --arg h "$HEAD" --arg t "$TITLE" --arg c "$(date -u +%FT%TZ)" \
+      '{number:$n, title:$t, state:"OPEN", baseRefName:$b, headRefName:$h, headRefOid:null,
+        createdAt:$c, author:{login:"harness"}, mergeCommit:null}' >"$S/prs/$n.json"
+    echo "https://github.invalid/synthetic/fixture/pull/$n" ;;
+  "pr view")
+    shift 2; parse "--json --jq" "$@"
+    [[ ${#POS[@]} -eq 1 && -n "$JSON" ]] || refuse "$ALL"
+    emit "$(pr_json "${POS[0]}" | select_fields)" ;;
+  "pr list")
+    shift 2; parse "--author --state --limit --json" "$@"
+    [[ ${#POS[@]} -eq 0 && "$AUTHOR" == "@me" && "$STATE" == "open" && -n "$JSON" && -n "$LIMIT" ]] || refuse "$ALL"
+    out='[]'
+    for f in "$S"/prs/*.json; do
+      [[ -f "$f" ]] || continue
+      p="$(pr_json "$(basename "$f" .json)")"
+      [[ "$(jq -r .state <<<"$p")" == "OPEN" ]] && out="$(jq -c --argjson p "$(select_fields <<<"$p")" '. + [$p]' <<<"$out")"
+    done
+    emit "$out" ;;
+  "pr checks")
+    shift 2; parse "--watch --fail-fast" "$@"
+    [[ ${#POS[@]} -eq 1 && "$WATCH" == "1" && "$FAILFAST" == "1" ]] || refuse "$ALL"
+    runs="$(check_runs "$(pr_json "${POS[0]}" | jq -r .headRefOid)")"
+    jq -r '.[] | "\(.name)\t\(.conclusion // .status)"' <<<"$runs"
+    jq -e 'length > 0 and all(.[]; .status == "completed" and .conclusion == "success")' <<<"$runs" >/dev/null ;;
+  api\ repos/*)
+    shift 1; parse "--jq" "$@"
+    [[ ${#POS[@]} -eq 1 && "${POS[0]}" =~ ^repos/synthetic/fixture/commits/([0-9a-f]{40})/check-runs\?per_page=100$ ]] || refuse "$ALL"
+    emit "$(jq -c '{total_count: length, check_runs: .}' <<<"$(check_runs "${BASH_REMATCH[1]}")")" ;;
+  *) refuse "$ALL" ;;
+esac
