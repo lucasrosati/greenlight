@@ -442,3 +442,142 @@ class InterleavedTransactions(unittest.TestCase):
             store.db.execute("UPDATE project_revisions SET reason = 'x'")
         with self.assertRaises(sqlite3.IntegrityError):  # projects are never deleted
             store.db.execute("DELETE FROM projects")
+
+
+class HostileEnvironment(Base):
+    """Review findings: the caller's environment and the candidate repository's own config are untrusted."""
+
+    def test_git_dir_and_work_tree_from_the_caller_are_ignored(self):
+        a = self.w.repo("a")
+        other = self.w.repo("other", remote="https://github.com/synthetic/other.git", node_id="R_other")
+        p = self.register(a, "alpha", "--json", GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                          GIT_COMMON_DIR=str(other / ".git"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(rows(self.w)[0]["repo"]["canonical_remote"], "github.com/synthetic/fixture-a")
+
+    def test_git_dir_cannot_make_a_plain_directory_look_like_a_repository(self):
+        plain = self.w.root / "plain"
+        plain.mkdir()
+        other = self.w.repo("other", remote="https://github.com/synthetic/other.git", node_id="R_other")
+        p = self.register(plain, "plain", GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(plain))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("not a git repository", p.stderr)
+
+    def test_git_trace_never_receives_the_token(self):
+        repo = self.w.repo("a", remote=f"https://{SECRET}@github.com/synthetic/fixture-a.git")
+        traces = self.w.tmp / "traces"
+        traces.mkdir()
+        with open(self.w.home / ".gitconfig", "a") as f:  # trace targets from the user's config, too
+            # configParams makes Trace2 record config values: remote.origin.url carries the token
+            f.write(f"[trace2]\n\teventTarget = {traces / 'cfg-event'}\n\tnormalTarget = {traces / 'cfg-normal'}\n"
+                    f"\tperfTarget = {traces / 'cfg-perf'}\n\tconfigParams = remote.*.url\n")
+        env = {k: str(traces / k) for k in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF",
+                                             "GIT_TRACE_PACKET", "GIT_TRACE_CURL")}
+        env["GIT_TRACE2_CONFIG_PARAMS"] = "remote.*.url"
+        for args in (["--plan"], [], ["--json"]):
+            self.register(repo, "alpha", *args, check=True, **env)
+        self.w.run("doctor", "--project", "alpha", check=True, **env)
+        leaked = [f.name for f in traces.iterdir() if SECRET.encode() in f.read_bytes()]
+        self.assertEqual(leaked, [], f"token written to trace files: {leaked}")
+
+    def test_identity_lookup_is_pinned_to_github_com(self):
+        repo = self.w.repo("a")
+        p = self.register(repo, "alpha", GH_HOST="ghe.example.invalid")
+        self.assertEqual(p.returncode, 0, p.stderr)  # the shim answers only --hostname github.com
+        self.assertFalse(self.w.refused.exists())
+
+    def test_alias_with_a_trailing_newline_is_a_usage_error(self):
+        p = self.register(self.w.repo("a"), "alpha\n")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_unreadable_remote_config_fails_closed_not_provisional(self):
+        repo = self.w.repo("a")
+        self.w.git("config", "remote.origin.mirror", "not-a-bool", cwd=repo)
+        p = self.register(repo, "alpha")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.w.db_files(), [])
+
+    def test_plan_writes_no_bytecode_on_a_cold_checkout(self):
+        import shutil
+        cold = self.w.tmp / "cold"
+        for d in ("bin", "core", "schemas"):
+            shutil.copytree(ROOT / d, cold / d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        before = sorted(str(p.relative_to(cold)) for p in cold.rglob("*"))
+        repo = self.w.repo("a")
+        p = subprocess.run([str(cold / "bin" / "greenlight"), "register", "--repo", str(repo), "--name", "alpha",
+                            "--plan"], capture_output=True, text=True, env=self.w.env(), timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        after = sorted(str(p.relative_to(cold)) for p in cold.rglob("*"))
+        self.assertEqual(after, before)
+        self.assertEqual(self.w.db_files(), [])
+
+
+class CheckoutSwappedDuringRegistration(unittest.TestCase):
+    """Review finding (TOCTOU): the checkout replaced by a symlink after authorization is refused."""
+
+    def test_swap_for_another_directory_at_the_same_path(self):
+        """Same realpath, inside the root, different directory: only the inode check can see it."""
+        from greenlight_core import gitio, identity, paths
+
+        w = World()
+        self.addCleanup(w.close)
+        repo = w.repo("a")
+        impostor = w.repo("impostor", remote="https://github.com/synthetic/impostor.git", node_id="R_imp")
+        env = w.env()
+        roots = paths.authorized_roots([str(w.root)], home=w.home, greenlight_home=w.ghome)
+        original = gitio.origin_url
+
+        def swap_then_read(cwd, e):
+            repo.rename(w.root / "a-moved")
+            impostor.rename(repo)  # a different repository now sits at the authorized path
+            return original(cwd, e)
+
+        gitio.origin_url = swap_then_read
+        self.addCleanup(setattr, gitio, "origin_url", original)
+        with self.assertRaises(paths.PathError):
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+
+    def test_swap_between_authorization_and_identity(self):
+        from greenlight_core import gitio, identity, paths
+
+        w = World()
+        self.addCleanup(w.close)
+        repo = w.repo("a")
+        outside = w.tmp / "outside"
+        outside.mkdir()
+        w.git("init", "-q", str(outside))
+        w.git("remote", "add", "origin", "https://github.com/synthetic/outside.git", cwd=outside)
+        w.node_ids["synthetic/outside"] = "R_outside"
+        env = w.env()
+        roots = paths.authorized_roots([str(w.root)], home=w.home, greenlight_home=w.ghome)
+        original = gitio.origin_url
+
+        def swap_then_read(cwd, e):
+            moved = w.root / "a-moved"
+            repo.rename(moved)
+            os.symlink(outside, repo)  # same path now points outside the root
+            return original(cwd, e)
+
+        gitio.origin_url = swap_then_read
+        self.addCleanup(setattr, gitio, "origin_url", original)
+        with self.assertRaises(paths.PathError):
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+
+
+class OriginLookupFailsClosed(unittest.TestCase):
+    """Review finding: a git failure while reading remote.origin is an error, never "no remote"."""
+
+    def test_config_error_is_not_absence(self):
+        from greenlight_core import gitio
+        original = gitio.run
+        gitio.run = lambda args, cwd, env, timeout=20: (128, "")  # git config could not read the config
+        self.addCleanup(setattr, gitio, "run", original)
+        with self.assertRaises(gitio.GitError):
+            gitio.origin_url("/nonexistent", {})
+
+    def test_no_origin_keys_is_absence(self):
+        from greenlight_core import gitio
+        original = gitio.run
+        gitio.run = lambda args, cwd, env, timeout=20: (1, "")
+        self.addCleanup(setattr, gitio, "run", original)
+        self.assertIsNone(gitio.origin_url("/nonexistent", {}))

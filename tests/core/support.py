@@ -22,8 +22,10 @@ GH_SHIM = textwrap.dedent('''\
             f.write(" ".join(sys.argv[1:]) + "\\n")
     a = sys.argv[1:]
     ids = json.loads(os.environ.get("SHIM_NODE_IDS", "{}"))
-    if len(a) == 4 and a[0] == "api" and a[1].startswith("repos/") and a[2:] == ["--jq", ".node_id"]:
-        repo = a[1][len("repos/"):]
+    # exactly: api --hostname github.com repos/<owner>/<name> --jq .node_id (the host is pinned)
+    if len(a) == 6 and a[:3] == ["api", "--hostname", "github.com"] and a[3].startswith("repos/") \
+            and a[4:] == ["--jq", ".node_id"]:
+        repo = a[3][len("repos/"):]
         if repo in ids:
             print(ids[repo])
             sys.exit(0)

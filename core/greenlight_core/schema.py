@@ -26,12 +26,69 @@ SUPPORTED = _SUBSCHEMA | _SUBSCHEMA_LIST | _SUBSCHEMA_MAP | _SUBSCHEMA_OR_BOOL |
 FORMATS = {"date-time"}
 TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
 
-# Regex: literals, escapes \d \s \S \w \. etc., classes, groups `( )` without `(?`, alternation,
-# anchors, quantifiers ? * + {n} {n,} {n,m}. Anything with `(?`, backreferences or \p is refused.
-_REGEX_FORBIDDEN = re.compile(r"\(\?|\\[1-9]|\\[pPkKgG]|\\[AZz]")
+# Regex: JSON Schema patterns are ECMA-262 (no flags). They are translated to Python with the same
+# meaning for this subset: `$` = end of input (Python's also matches before a final newline), `.` =
+# any char but ECMA line terminators, \d \w ASCII, \s/\S = the ECMA whitespace set. Constructs
+# without an exact equivalent here are refused: `(?…)` groups, backreferences, \p \b \B \A \Z \z,
+# possessive quantifiers, and negated shorthands inside a class.
+_ECMA_WS = "\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_ECMA_LT = "\n\r\u2028\u2029"
+_SHORT = {"d": ("0-9", False), "w": ("A-Za-z0-9_", False), "s": (_ECMA_WS, False),
+          "D": ("0-9", True), "W": ("A-Za-z0-9_", True), "S": (_ECMA_WS, True)}
+_FORBIDDEN_ESC = set("123456789pPkKgGbBAZz")
 
-_REF = re.compile(r"^(?P<file>[a-z]+\.schema\.json)?#/\$defs/(?P<name>[A-Za-z0-9_]+)$")
-_DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$", re.ASCII)
+
+def _ecma_to_python(pattern: str, where: str) -> str:
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            if i + 1 >= len(pattern):
+                raise SchemaError(f"{where}: pattern ends with a backslash")
+            e = pattern[i + 1]
+            if e in _FORBIDDEN_ESC:
+                raise UnsupportedKeyword(f"{where}: regex escape \\{e} is outside the portable subset")
+            if e in _SHORT:
+                chars, negated = _SHORT[e]
+                if in_class:
+                    if negated:
+                        raise UnsupportedKeyword(f"{where}: negated shorthand \\{e} inside a class is not supported")
+                    out.append(chars)
+                else:
+                    out.append(f"[{'^' if negated else ''}{chars}]")
+            else:
+                out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            out.append(c)
+        elif c == "[":
+            in_class = True
+            out.append(c)
+            if pattern[i + 1:i + 2] == "^":
+                out.append("^")
+                i += 1
+            if pattern[i + 1:i + 2] == "]":  # a leading ']' is a literal in Python but ends an ECMA class
+                raise UnsupportedKeyword(f"{where}: a class starting with ']' is not portable")
+        elif c == "(" and pattern[i + 1:i + 2] == "?":
+            raise UnsupportedKeyword(f"{where}: '(?' groups are outside the portable subset")
+        elif c == "$":
+            out.append(r"\Z")
+        elif c == ".":
+            out.append(f"[^{_ECMA_LT}]")
+        elif c in "*+?}" and pattern[i + 1:i + 2] == "+":
+            raise UnsupportedKeyword(f"{where}: possessive quantifiers are outside the portable subset")
+        else:
+            out.append(c)
+        i += 1
+    if in_class:
+        raise SchemaError(f"{where}: unterminated character class")
+    return "".join(out)
+
+_REF = re.compile(r"(?P<file>[a-z]+\.schema\.json)?#/\$defs/(?P<name>[A-Za-z0-9_]+)")
+_DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 
 
 class SchemaError(ValueError):
@@ -81,12 +138,12 @@ def _type_ok(t, x):
     if t == "number":
         return _is_number(x)
     if t == "integer":
-        return _is_number(x) and float(x).is_integer()
+        return isinstance(x, int) and not isinstance(x, bool) or isinstance(x, float) and x.is_integer()
     raise AssertionError(t)
 
 
 def _valid_date_time(s):
-    if not _DATE_TIME.match(s):
+    if not _DATE_TIME.fullmatch(s):
         return False
     try:
         datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -182,15 +239,14 @@ class Validator:
     def _compile(self, pattern, loc):
         if not isinstance(pattern, str):
             raise SchemaError(f"{'/'.join(loc)}: pattern must be a string")
-        if _REGEX_FORBIDDEN.search(pattern):
-            raise UnsupportedKeyword(f"{'/'.join(loc)}: regex construct outside the portable subset: {pattern!r}")
+        translated = _ecma_to_python(pattern, "/".join(loc))
         try:
-            self._patterns[pattern] = re.compile(pattern, re.ASCII)
+            self._patterns[pattern] = re.compile(translated)
         except re.error as e:
             raise SchemaError(f"{'/'.join(loc)}: invalid pattern {pattern!r}: {e}") from None
 
     def _resolve(self, owner, ref, loc=None):
-        m = _REF.match(ref) if isinstance(ref, str) else None
+        m = _REF.fullmatch(ref) if isinstance(ref, str) else None
         if not m:
             raise SchemaError(f"{'/'.join(loc or [owner])}: unsupported $ref {ref!r} (only '#/$defs/x' or '<name>.schema.json#/$defs/x')")
         target = self._by_file.get(m.group("file"), None) if m.group("file") else owner

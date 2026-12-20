@@ -199,3 +199,59 @@ class Keywords(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EcmaRegexSemantics(unittest.TestCase):
+    """Review findings: patterns must behave as ECMA-262 (the JSON Schema dialect), not Python."""
+
+    def ok(self, pattern, s):
+        self.assertEqual(tiny({"type": "string", "pattern": pattern}).errors("t", s), [], (pattern, s))
+
+    def bad(self, pattern, s):
+        self.assertNotEqual(tiny({"type": "string", "pattern": pattern}).errors("t", s), [], (pattern, s))
+
+    def test_dollar_is_end_of_input_not_before_a_newline(self):
+        self.bad(r"^[a-z][a-z0-9-]{1,39}$", "alpha\n")
+        self.ok(r"^[a-z][a-z0-9-]{1,39}$", "alpha")
+
+    def test_backslash_s_is_ecma_whitespace(self):
+        self.bad(r"^[^\s]+$", "a\u00a0b")   # NBSP is whitespace in ECMA-262
+        self.bad(r"^[^\s]+$", "a\ufeffb")   # so is BOM
+        self.ok(r"^[^\s]+$", "a\x1cb")      # U+001C is not ECMA whitespace
+        self.bad(r"\s", "abc")
+        self.ok(r"\s", "a\u2003b")
+
+    def test_digit_and_word_are_ascii(self):
+        self.bad(r"^\d+$", "\u0663")
+        self.bad(r"^\w+$", "é")
+
+    def test_dot_excludes_ecma_line_terminators(self):
+        self.bad(r"^a.b$", "a\u2028b")
+        self.ok(r"^a.b$", "a-b")
+
+    def test_python_only_constructs_rejected(self):
+        for p in ["a++", "a*+", "a?+", "a{2}+", r"\b", r"\Bx", r"[\S]", r"[\D]", r"[\W]"]:
+            with self.subTest(p):
+                with self.assertRaises(schema.UnsupportedKeyword):
+                    tiny({"type": "string", "pattern": p})
+
+    def test_shipped_patterns_on_hostile_strings(self):
+        v = schema.Validator.from_dir(SCHEMAS)
+        ex = json.loads((SCHEMAS / "examples" / "project.example.json").read_text())
+        for alias in ["alpha\n", "alpha\u2028"]:
+            self.assertNotEqual(v.errors("project", {**ex, "alias": alias}), [], repr(alias))
+        ev = json.loads((SCHEMAS / "examples" / "event.example.json").read_text())
+        self.assertNotEqual(v.errors("event", {**ev, "idempotency_key": ev["idempotency_key"] + "\u00a0x"}), [])
+
+
+class NumbersAndDates(unittest.TestCase):
+    def test_huge_integers_do_not_crash(self):
+        big = int("9" * 401)
+        self.assertEqual(tiny({"type": "integer", "minimum": 1}).errors("t", big), [])
+        self.assertNotEqual(tiny({"type": "integer", "maximum": 3}).errors("t", big), [])
+
+    def test_date_time_offsets_are_range_checked(self):
+        v = tiny({"type": "string", "format": "date-time"})
+        self.assertNotEqual(v.errors("t", "2026-12-20T12:00:00+00:60"), [])
+        self.assertNotEqual(v.errors("t", "2026-12-20T12:00:00+24:00"), [])
+        self.assertEqual(v.errors("t", "2026-12-20T12:00:00+05:30"), [])

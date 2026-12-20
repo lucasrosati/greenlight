@@ -5,12 +5,14 @@ realpath of the checkout. A repository without a remote gets a provisional `loca
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
 from . import canon, gitio, ids, paths
 
-_NODE_ID = re.compile(r"^R_[A-Za-z0-9_-]+$")
+_NODE_ID = re.compile(r"R_[A-Za-z0-9_-]+")
+_GH_REDIRECTS = {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO"}
 
 
 class IdentityError(ValueError):
@@ -19,13 +21,15 @@ class IdentityError(ValueError):
 
 def github_node_id(owner, name, env, gh_bin) -> str:
     """The repository's GitHub node id through `gh api` (read-only). Fails closed."""
+    # pinned to github.com: GH_HOST or an enterprise token must not redirect the identity lookup
+    gh_env = {k: v for k, v in env.items() if k not in _GH_REDIRECTS}
     try:
-        p = subprocess.run([gh_bin, "api", f"repos/{owner}/{name}", "--jq", ".node_id"], capture_output=True,
-                           text=True, env=env, timeout=30, stdin=subprocess.DEVNULL)
+        p = subprocess.run([gh_bin, "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"],
+                           capture_output=True, text=True, env=gh_env, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         p = None
     node = p.stdout.strip() if p is not None and p.returncode == 0 else ""
-    if not _NODE_ID.match(node):
+    if not _NODE_ID.fullmatch(node):
         raise IdentityError(f"could not resolve the GitHub node_id of github.com/{owner}/{name} "
                             f"(gh api failed or returned no id); registration needs the repository identity")
     return node
@@ -45,7 +49,13 @@ def repo_identity(checkout, alias, env, gh_bin) -> dict:
 def candidate(path, alias, roots, greenlight_home, env, gh_bin, lifecycle) -> dict:
     """A full, contract-shaped project record for `path` (nothing is written)."""
     checkout = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
+    before = os.stat(checkout)
     repo = repo_identity(checkout, alias, env, gh_bin)
+    # the identity was read through the path: re-authorize it and require the very same directory
+    again = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
+    after = os.stat(again)
+    if again != checkout or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        raise paths.PathError("the checkout changed while its identity was being read; nothing was registered")
     t = ids.now()
     return {
         "schema_version": 1,

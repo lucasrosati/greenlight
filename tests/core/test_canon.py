@@ -27,6 +27,17 @@ class Canonical(unittest.TestCase):
                 self.assertEqual(r.canonical, "github.com/synthetic/fixture-a")
                 self.assertEqual((r.owner, r.name), ("synthetic", "fixture-a"))
 
+    def test_dot_github_repository(self):
+        self.assertEqual(canon.canonical_remote("https://github.com/o/.github.git").canonical, "github.com/o/.github")
+        for bad in ["https://github.com/o/.", "https://github.com/o/..", "https://github.com/o/.git"]:
+            with self.assertRaises(canon.RemoteError):
+                canon.canonical_remote(bad)
+
+    def test_newline_never_sneaks_through(self):
+        for url in ["https://github.com/o/r\n", "git@github.com:o/r\n", "https://github.com/o\n/r"]:
+            with self.assertRaises(canon.RemoteError):
+                canon.canonical_remote(url)
+
     def test_dots_and_underscores_in_names(self):
         self.assertEqual(canon.canonical_remote("git@github.com:o-1/my.repo_x.git").canonical,
                          "github.com/o-1/my.repo_x")

@@ -65,6 +65,17 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   - a taken alias.
 - **Contract:** every record is validated against `schemas/v1/project.schema.json` before it is
   written, and again when read.
+- **Untrusted environment and repository config:**
+  - git runs without any of the caller's `GIT_*` variables, so `GIT_DIR`, `GIT_WORK_TREE` and the
+    like cannot point it at another repository;
+  - git runs with Trace2 and the other traces disabled through the environment. Git reads
+    `trace2.*` only from the global/system config and the environment, never from `-c`, so this
+    keeps a trace target from recording `remote.origin.url` and its token;
+  - fsmonitor and hooks are disabled;
+  - the identity lookup is `gh api --hostname github.com …`, without `GH_HOST` or enterprise tokens;
+  - the core runs as `python -I -B`: no `PYTHON*` variables, and no bytecode written.
+- **Race:** after the remote is read, the checkout is authorized again and must be the same
+  directory (realpath and device/inode). A directory swapped in the meantime is refused.
 
 ## Lifecycle in P1
 
@@ -93,7 +104,13 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   - any other keyword;
   - any `format` other than `date-time`;
   - external `$ref`s;
-  - regex constructs outside a portable ECMA-262/Python subset (`(?…)`, backreferences, `\p`).
+  - regex constructs without an exact equivalent: `(?…)`, backreferences, `\p`, `\b`, `\B`,
+    `\A`, `\Z`, `\z`, possessive quantifiers, and negated shorthands inside a class.
+- Patterns keep their ECMA-262 meaning, the JSON Schema dialect. They are translated for Python:
+  - `$` is the end of input (Python's `$` would also match before a final newline);
+  - `.` excludes the ECMA line terminators;
+  - `\d` and `\w` are ASCII;
+  - `\s` is the ECMA whitespace set.
 - Conformance is pinned by `tests/contracts/v1-cases.json`, the 57 cases from A2 (#11) stored as
   patches with their verdicts, and by keyword tests in `tests/core/test_schema.py`. No JavaScript
   validator or other project is involved.
@@ -104,4 +121,7 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
 - `--plan` reads a snapshot. A registration that commits concurrently can still change the outcome of
   the real `register`, which decides inside its own transaction.
+- The path is re-checked after the identity is read, not inside the database transaction. A swap
+  between that re-check and the insert is not detected. Write access to an authorized root is
+  trusted (spec §12: the worker's local reach is an open autonomy precondition).
 - Autonomy stays blocked (spec §12).

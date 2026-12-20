@@ -17,7 +17,7 @@ import sys
 from . import VERSION, canon, gitio, identity, paths, registry, schema
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
-_ALIAS = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+_ALIAS = re.compile(r"[a-z][a-z0-9-]{1,39}")  # fullmatch: no trailing newline
 
 
 class EnvError(RuntimeError):
@@ -25,7 +25,7 @@ class EnvError(RuntimeError):
 
 
 def _alias(value):
-    if not _ALIAS.match(value):
+    if not _ALIAS.fullmatch(value):
         raise argparse.ArgumentTypeError("alias must match ^[a-z][a-z0-9-]{1,39}$")
     return value
 
