@@ -23,6 +23,7 @@ done
 # paths are written into an env file the runner sources: allow only plain path characters
 safe_path() { [[ "$1" =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "unsafe path for the harness: $1" >&2; exit 2; }; }
 safe_path "$ROOT"
+echo "# runner shell: $("$RUNNER_BASH" -c 'echo "$BASH_VERSION"') ($RUNNER_BASH)"
 set -m   # every background runner gets its own process group, so its children can be signalled too
 
 pass=0; fail=0; RPID=""; WORLDS=(); GENV=()
