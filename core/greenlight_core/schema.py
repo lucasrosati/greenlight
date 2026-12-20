@@ -53,6 +53,10 @@ def _ecma_to_python(pattern: str, where: str) -> str:
                 if in_class:
                     if negated:
                         raise UnsupportedKeyword(f"{where}: negated shorthand \\{e} inside a class is not supported")
+                    nxt = pattern[i + 2:i + 3]
+                    if (out and out[-1] == "-" and len(out) >= 2 and out[-2] not in ("[", "^")) or \
+                            (nxt == "-" and pattern[i + 3:i + 4] not in ("]", "")):
+                        raise UnsupportedKeyword(f"{where}: shorthand \\{e} as a range bound inside a class is not supported")
                     out.append(chars)
                 else:
                     out.append(f"[{'^' if negated else ''}{chars}]")

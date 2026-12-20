@@ -197,9 +197,6 @@ class Keywords(unittest.TestCase):
         self.assertTrue(any(e.startswith("/a") for e in errs), errs)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class EcmaRegexSemantics(unittest.TestCase):
     """Review findings: patterns must behave as ECMA-262 (the JSON Schema dialect), not Python."""
@@ -244,6 +241,21 @@ class EcmaRegexSemantics(unittest.TestCase):
         self.assertNotEqual(v.errors("event", {**ev, "idempotency_key": ev["idempotency_key"] + "\u00a0x"}), [])
 
 
+class ShorthandRanges(unittest.TestCase):
+    def test_shorthand_as_a_range_bound_is_rejected(self):
+        for p in [r"^[\w-z]$", r"^[a-\d]$", r"^[!-\s]$"]:
+            with self.subTest(p):
+                with self.assertRaises(schema.UnsupportedKeyword):
+                    tiny({"type": "string", "pattern": p})
+
+    def test_shorthand_with_a_literal_dash_still_works(self):
+        v = tiny({"type": "string", "pattern": r"^[\w-]+$"})
+        self.assertEqual(v.errors("t", "a-b_c"), [])
+        self.assertNotEqual(v.errors("t", "a`b"), [])
+        v2 = tiny({"type": "string", "pattern": r"^[-\d]+$"})
+        self.assertEqual(v2.errors("t", "-12"), [])
+
+
 class NumbersAndDates(unittest.TestCase):
     def test_huge_integers_do_not_crash(self):
         big = int("9" * 401)
@@ -255,3 +267,7 @@ class NumbersAndDates(unittest.TestCase):
         self.assertNotEqual(v.errors("t", "2026-12-20T12:00:00+00:60"), [])
         self.assertNotEqual(v.errors("t", "2026-12-20T12:00:00+24:00"), [])
         self.assertEqual(v.errors("t", "2026-12-20T12:00:00+05:30"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

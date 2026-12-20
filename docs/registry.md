@@ -121,7 +121,12 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
 - `--plan` reads a snapshot. A registration that commits concurrently can still change the outcome of
   the real `register`, which decides inside its own transaction.
-- The path is re-checked after the identity is read, not inside the database transaction. A swap
-  between that re-check and the insert is not detected. Write access to an authorized root is
+- The path is re-checked after the identity is read, not inside the database transaction. Two swaps
+  go undetected: one made after that re-check and before the insert, and one made and undone
+  before the re-check (git opens the checkout by path). Write access to an authorized root is
   trusted (spec §12: the worker's local reach is an open autonomy precondition).
+- Contract note for the Event Journal (B5): `event.schema.json` rejects credential-like payload keys
+  with an ECMA-262 pattern anchored by `$`. It therefore does not reject a key such as `"token\n"`,
+  which ECMA-262 and this validator agree on. The Journal writer must reject keys with control
+  characters. Tightening the pattern is a contract change (v2).
 - Autonomy stays blocked (spec §12).

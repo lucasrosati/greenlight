@@ -35,6 +35,13 @@ def github_node_id(owner, name, env, gh_bin) -> str:
     return node
 
 
+def _stat(p):
+    try:
+        return os.stat(p)
+    except OSError:
+        raise paths.PathError("the checkout disappeared while it was being registered") from None
+
+
 def repo_identity(checkout, alias, env, gh_bin) -> dict:
     url = gitio.origin_url(checkout, env)
     if url is None:
@@ -49,11 +56,12 @@ def repo_identity(checkout, alias, env, gh_bin) -> dict:
 def candidate(path, alias, roots, greenlight_home, env, gh_bin, lifecycle) -> dict:
     """A full, contract-shaped project record for `path` (nothing is written)."""
     checkout = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
-    before = os.stat(checkout)
+    before = _stat(checkout)
     repo = repo_identity(checkout, alias, env, gh_bin)
     # the identity was read through the path: re-authorize it and require the very same directory
+    # (residual: a swap undone before this re-check is not visible; write access to a root is trusted)
     again = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
-    after = os.stat(again)
+    after = _stat(again)
     if again != checkout or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise paths.PathError("the checkout changed while its identity was being read; nothing was registered")
     t = ids.now()

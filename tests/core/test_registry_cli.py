@@ -365,9 +365,6 @@ class NoAutoRegistration(Base):
         self.assertEqual(self.w.db_files(), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class InterleavedTransactions(unittest.TestCase):
     """AC3, deterministic: two connections are forced to read the Registry at the same time; the
@@ -564,6 +561,36 @@ class CheckoutSwappedDuringRegistration(unittest.TestCase):
             identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
 
 
+class CheckoutVanishes(unittest.TestCase):
+    def test_checkout_removed_during_registration_is_a_refusal(self):
+        import shutil
+        from greenlight_core import gitio, identity, paths
+
+        w = World()
+        self.addCleanup(w.close)
+        repo = w.repo("a")
+        env = w.env()
+        roots = paths.authorized_roots([str(w.root)], home=w.home, greenlight_home=w.ghome)
+        original = gitio.origin_url
+
+        def read_then_vanish(cwd, e):
+            url = original(cwd, e)
+            shutil.rmtree(repo)
+            return url
+
+        gitio.origin_url = read_then_vanish
+        self.addCleanup(setattr, gitio, "origin_url", original)
+        with self.assertRaises(paths.PathError):
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+
+
+class StatRefusal(unittest.TestCase):
+    def test_stat_of_a_vanished_checkout_is_a_path_error(self):
+        from greenlight_core import identity, paths
+        with self.assertRaises(paths.PathError):
+            identity._stat("/nonexistent/greenlight/checkout")
+
+
 class OriginLookupFailsClosed(unittest.TestCase):
     """Review finding: a git failure while reading remote.origin is an error, never "no remote"."""
 
@@ -581,3 +608,7 @@ class OriginLookupFailsClosed(unittest.TestCase):
         gitio.run = lambda args, cwd, env, timeout=20: (1, "")
         self.addCleanup(setattr, gitio, "run", original)
         self.assertIsNone(gitio.origin_url("/nonexistent", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()
