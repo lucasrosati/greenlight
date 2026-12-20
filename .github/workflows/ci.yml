@@ -8,6 +8,20 @@ on:
 permissions:
   contents: read
 jobs:
+  # Versioned contracts (schemas/v<N>/): structural check with jq; full validation comes with the core (P1).
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: contract check script lints
+        run: |
+          bash -n tests/contracts/check-schemas.sh
+          shellcheck -S error tests/contracts/check-schemas.sh
+      - name: schemas and examples are structurally consistent
+        run: bash tests/contracts/check-schemas.sh
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10

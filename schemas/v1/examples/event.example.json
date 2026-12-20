@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "event_id": 42,
+  "idempotency_key": "prj_01jfsynthfxtre0000000000ab:run_01jfsynthrvn000000000000cd:phase.transition:IMPLEMENTING-IMPLEMENTED",
+  "type": "phase.transition",
+  "occurred_at": "2026-12-20T12:30:00Z",
+  "recorded_at": "2026-12-20T12:30:01Z",
+  "project_id": "prj_01jfsynthfxtre0000000000ab",
+  "repo": "github.com/synthetic/fixture",
+  "run_id": "run_01jfsynthrvn000000000000cd",
+  "ticket": {
+    "issue": 1,
+    "spec_hash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "phase": "IMPLEMENTED",
+  "source": {
+    "source": "core",
+    "actor": "greenlight-core"
+  },
+  "severity": "info",
+  "payload_schema": "phase.transition/1",
+  "payload": {
+    "from": "IMPLEMENTING",
+    "to": "IMPLEMENTED",
+    "reason": "implementer session finished; tree committed on the ticket branch"
+  },
+  "sanitized": true
+}

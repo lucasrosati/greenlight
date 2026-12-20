@@ -1,0 +1,416 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucasrosati/greenlight/schemas/v1/project.schema.json",
+  "title": "Project Registry entry (v1)",
+  "description": "One authorized repository. Registration grants no permission and starts nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "project_id",
+    "revision",
+    "alias",
+    "lifecycle",
+    "repo",
+    "base_branch",
+    "checkout_root",
+    "config",
+    "policy",
+    "agents",
+    "limits",
+    "merge",
+    "credentials",
+    "onboarding",
+    "blocked_reasons",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/project_id"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "incremented on every change of this record"
+    },
+    "alias": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,39}$",
+      "description": "human name, unique per host; never identifies a privileged target"
+    },
+    "lifecycle": {
+      "$ref": "common.schema.json#/$defs/project_lifecycle"
+    },
+    "repo": {
+      "$ref": "common.schema.json#/$defs/repo_identity"
+    },
+    "base_branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "checkout_root": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "absolute realpath inside an operator-approved root"
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "approved_hash",
+        "effective_config_hash"
+      ],
+      "properties": {
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "enum": [
+                "web-react",
+                "backend-api",
+                "ai-agent",
+                "cli",
+                "mobile",
+                "generic"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "approved_hash": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective_config_hash": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_hash",
+        "capabilities",
+        "required_checks"
+      ],
+      "properties": {
+        "policy_hash": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "branch-push",
+              "pr-open",
+              "verify-local",
+              "eval-shadow",
+              "playwright",
+              "disposable-db",
+              "ios-simulator"
+            ]
+          }
+        },
+        "required_checks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "source"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "app_slug",
+                  "workflow_path",
+                  "workflow_from"
+                ],
+                "properties": {
+                  "app_slug": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "workflow_path": {
+                    "type": "string",
+                    "pattern": "^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$",
+                    "description": "v1 trusts only GitHub Actions workflows from the protected base"
+                  },
+                  "workflow_from": {
+                    "const": "base",
+                    "description": "the check counts only if the workflow file at workflow_path on the PR head is byte-identical to the protected base; a PR that changes it gets no trusted check and is HIGH risk"
+                  }
+                }
+              }
+            }
+          },
+          "description": "checks are named AND bound to a trusted source (app + workflow file from the protected base); a same-named check from another source, or from a workflow the PR modified, does not count"
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "implementer",
+        "reviewer"
+      ],
+      "properties": {
+        "implementer": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "reviewer": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        }
+      },
+      "description": "reviewer runs as a separate read-only session; switching provider is explicit"
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_concurrent_implementations",
+        "max_attempts",
+        "task_timeout_s"
+      ],
+      "properties": {
+        "max_concurrent_implementations": {
+          "const": 1
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "task_timeout_s": {
+          "type": "integer",
+          "minimum": 60
+        },
+        "budget": {
+          "type": "object"
+        }
+      }
+    },
+    "merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "human-only",
+            "shadow"
+          ],
+          "description": "v1 has no automatic merge mode"
+        }
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worker",
+        "gate"
+      ],
+      "properties": {
+        "worker": {
+          "$ref": "common.schema.json#/$defs/credential_ref"
+        },
+        "gate": {
+          "$ref": "common.schema.json#/$defs/credential_ref"
+        }
+      }
+    },
+    "onboarding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "plan_hash",
+        "doctor"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "none",
+            "planned",
+            "applied",
+            "verified"
+          ]
+        },
+        "plan_hash": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "doctor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "observed_at",
+            "reasons"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "unknown",
+                "ok",
+                "failing"
+              ]
+            },
+            "observed_at": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "blocked_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "const": "READY"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "onboarding": {
+            "properties": {
+              "state": {
+                "const": "verified"
+              },
+              "doctor": {
+                "properties": {
+                  "status": {
+                    "const": "ok"
+                  }
+                }
+              }
+            }
+          },
+          "config": {
+            "properties": {
+              "approved_hash": {
+                "$ref": "common.schema.json#/$defs/sha256"
+              },
+              "effective_config_hash": {
+                "$ref": "common.schema.json#/$defs/sha256"
+              }
+            }
+          },
+          "policy": {
+            "properties": {
+              "policy_hash": {
+                "$ref": "common.schema.json#/$defs/sha256"
+              }
+            }
+          },
+          "blocked_reasons": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "const": "BLOCKED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocked_reasons": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

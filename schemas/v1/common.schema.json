@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucasrosati/greenlight/schemas/v1/common.schema.json",
+  "title": "Greenlight v1 shared definitions",
+  "$defs": {
+    "schema_version": {
+      "const": 1
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^prj_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "checkpoint_id": {
+      "type": "string",
+      "pattern": "^ckp_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "event_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "git_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "canonical_remote": {
+      "type": "string",
+      "pattern": "^(github\\.com/[a-z0-9-]+/[a-z0-9._-]+|local/[a-z0-9-]+)$",
+      "description": "lowercase, no scheme, no .git; SSH/HTTPS forms of one remote canonicalize to the same value",
+      "not": {
+        "pattern": "\\.git$"
+      }
+    },
+    "repo_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "node_id",
+        "owner",
+        "name",
+        "canonical_remote",
+        "provisional"
+      ],
+      "properties": {
+        "host": {
+          "enum": [
+            "github.com",
+            "local"
+          ]
+        },
+        "node_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^R_[A-Za-z0-9_-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "immutable GitHub repository node id; null only when provisional"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "canonical_remote": {
+          "$ref": "#/$defs/canonical_remote"
+        },
+        "provisional": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provisional": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "host": {
+                "const": "github.com"
+              },
+              "node_id": {
+                "type": "string"
+              },
+              "canonical_remote": {
+                "pattern": "^github\\.com/"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "provisional": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "host": {
+                "const": "local"
+              },
+              "node_id": {
+                "type": "null"
+              },
+              "canonical_remote": {
+                "pattern": "^local/"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ticket_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue",
+        "spec_hash"
+      ],
+      "properties": {
+        "issue": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "unique only within the repository"
+        },
+        "spec_hash": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ticket_state": {
+      "enum": [
+        "DRAFT",
+        "READY",
+        "CLAIMED",
+        "IMPLEMENTING",
+        "IMPLEMENTED",
+        "VERIFYING",
+        "REVIEWING",
+        "PR_OPEN",
+        "CI_PENDING",
+        "GATE_PENDING",
+        "HUMAN_REVIEW",
+        "MERGE_ELIGIBLE",
+        "MERGED",
+        "RETRO",
+        "DONE",
+        "BLOCKED",
+        "FAILED"
+      ]
+    },
+    "project_lifecycle": {
+      "enum": [
+        "DISCOVERED",
+        "ONBOARDING",
+        "REGISTERED",
+        "READY",
+        "PAUSED",
+        "BLOCKED",
+        "ARCHIVED"
+      ]
+    },
+    "gate_status": {
+      "enum": [
+        "not_run",
+        "pending",
+        "pass",
+        "fail",
+        "error",
+        "skip",
+        "inconclusive"
+      ],
+      "description": "only pass counts as success; skip, error, inconclusive and not_run never do"
+    },
+    "usage_quality": {
+      "enum": [
+        "observed",
+        "estimated",
+        "unknown"
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "actor"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "core",
+            "legacy-runner",
+            "github",
+            "provider",
+            "operator",
+            "bootstrap"
+          ]
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "identity name, never a credential"
+        }
+      }
+    },
+    "credential_ref": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^ref:[a-z0-9._/-]+$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "a reference to an approved identity; never a secret value"
+    },
+    "checkpoint_classification": {
+      "enum": [
+        "IMPLEMENTED",
+        "VERIFIED",
+        "REVIEWED",
+        "PR_OPEN",
+        "WAITING_HUMAN",
+        "MERGED",
+        "BLOCKED",
+        "INTERRUPTED"
+      ],
+      "description": "IMPLEMENTED = code ready locally, not verified, not done"
+    }
+  }
+}

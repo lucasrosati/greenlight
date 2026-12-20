@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Docs:** [docs/spec/v1.md](docs/spec/v1.md), the multi-project spec (revision 1): approved
+  decisions D1–D10, identity and deduplication, project lifecycle, ticket state machine with the
+  legacy phase mapping, Event Journal and Checkpoint Engine semantics, leases, security model with
+  autonomy blocked by F1. ADRs 0001–0005 in [docs/adr/](docs/adr/README.md).
+- **Contracts:** versioned JSON Schemas (draft 2020-12) in [schemas/v1/](schemas/v1/) for the
+  Project Registry entry, the Event Journal entry and the CheckpointRecord, with synthetic examples.
+  CI checks them structurally (`tests/contracts/check-schemas.sh`, job `contracts`).
+- **Tests (#9):** offline end-to-end harness for the legacy runner (`tests/harness/legacy-e2e.sh`):
+  fail-closed `gh`/`claude` shims, temporary `HOME`, no credentials; runs on ubuntu (bash 5) and
+  macOS (bash 3.2). CI runs with a read-only token and no persisted credentials.
 - **Docs:** [docs/baseline-v0.3.1.md](docs/baseline-v0.3.1.md) records the audited baseline: checks run,
   behavior to preserve, and open security findings F1–F6. F1 (the headless worker holds merge
   power through `gh api` and `git push` allow rules and the operator's identity) blocks any

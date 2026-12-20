@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucasrosati/greenlight/schemas/v1/event.schema.json",
+  "title": "Event Journal entry (v1)",
+  "description": "Append-only. Ordered by event_id (replay cursor), never by timestamps. Never carries secrets or prompt content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "idempotency_key",
+    "type",
+    "occurred_at",
+    "recorded_at",
+    "project_id",
+    "repo",
+    "run_id",
+    "ticket",
+    "phase",
+    "source",
+    "severity",
+    "payload_schema",
+    "payload",
+    "sanitized"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "event_id": {
+      "$ref": "common.schema.json#/$defs/event_id"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^(prj_[0-9a-hjkmnp-tv-z]{26}|host):(run_[0-9a-hjkmnp-tv-z]{26}|-):[a-z]+(\\.[a-z]+)*:[^\\s]+$",
+      "description": "<project_id|host>:<run_id|->:<kind>:<discriminator>; a second append with the same key returns the original event"
+    },
+    "type": {
+      "enum": [
+        "registry.registered",
+        "registry.updated",
+        "registry.lifecycle",
+        "onboarding.planned",
+        "onboarding.applied",
+        "onboarding.verified",
+        "run.started",
+        "run.finished",
+        "phase.transition",
+        "checkpoint.written",
+        "lease.acquired",
+        "lease.renewed",
+        "lease.released",
+        "lease.expired",
+        "effect.intent",
+        "effect.confirmed",
+        "effect.failed",
+        "github.observed",
+        "usage.observed",
+        "resource.observed",
+        "gate.decision",
+        "runner.heartbeat"
+      ]
+    },
+    "occurred_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "recorded_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "project_id": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/project_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "repo": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/canonical_remote"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "run_id": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/run_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ticket": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/ticket_ref"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "phase": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/ticket_state"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source": {
+      "$ref": "common.schema.json#/$defs/provenance"
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "warning",
+        "error"
+      ]
+    },
+    "payload_schema": {
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z]+)*/[0-9]+$"
+    },
+    "payload": {
+      "type": "object",
+      "propertyNames": {
+        "not": {
+          "pattern": "(^|[_-])([Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_?[Kk][Ee][Yy]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Pp][Rr][Oo][Mm][Pp][Tt]|[Tt][Rr][Aa][Nn][Ss][Cc][Rr][Ii][Pp][Tt]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]?)$"
+        }
+      },
+      "description": "sanitized by the writer; keys naming a credential or prompt/transcript content (whole key or a _suffix, any case) are rejected; count fields use plural names such as input_tokens. Values are the writer's responsibility (redaction is tested with the Journal). Until a type gets a typed payload contract, its payload is flat (scalar values only), so a credential-like key cannot hide in a nested object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "sanitized": {
+      "const": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "registry.registered",
+              "registry.updated",
+              "registry.lifecycle",
+              "onboarding.planned",
+              "onboarding.applied",
+              "onboarding.verified",
+              "phase.transition",
+              "run.started",
+              "run.finished",
+              "checkpoint.written",
+              "lease.acquired",
+              "lease.renewed",
+              "lease.released",
+              "lease.expired",
+              "effect.intent",
+              "effect.confirmed",
+              "effect.failed",
+              "gate.decision"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "project_id": {
+            "$ref": "common.schema.json#/$defs/project_id"
+          },
+          "repo": {
+            "$ref": "common.schema.json#/$defs/canonical_remote"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "run.started",
+              "run.finished",
+              "checkpoint.written",
+              "lease.acquired",
+              "lease.renewed",
+              "lease.released",
+              "lease.expired",
+              "effect.intent",
+              "effect.confirmed",
+              "effect.failed",
+              "gate.decision"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "run_id": {
+            "$ref": "common.schema.json#/$defs/run_id"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "phase.transition"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload_schema": {
+            "const": "phase.transition/1"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to",
+              "reason"
+            ],
+            "properties": {
+              "from": {
+                "$ref": "common.schema.json#/$defs/ticket_state"
+              },
+              "to": {
+                "$ref": "common.schema.json#/$defs/ticket_state"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "phase.transition"
+          },
+          "payload": {
+            "properties": {
+              "to": {
+                "not": {
+                  "enum": [
+                    "DRAFT",
+                    "READY",
+                    "BLOCKED"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "run_id": {
+            "$ref": "common.schema.json#/$defs/run_id"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "effect.intent",
+              "effect.confirmed",
+              "effect.failed"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload_schema": {
+            "const": "effect/1"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "effect_key",
+              "kind",
+              "target"
+            ],
+            "properties": {
+              "effect_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "pattern": "^[a-z]+(\\.[a-z]+)+$"
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "checkpoint.written"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload_schema": {
+            "const": "checkpoint.written/1"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "checkpoint_id",
+              "classification"
+            ],
+            "properties": {
+              "checkpoint_id": {
+                "$ref": "common.schema.json#/$defs/checkpoint_id"
+              },
+              "classification": {
+                "$ref": "common.schema.json#/$defs/checkpoint_classification"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
