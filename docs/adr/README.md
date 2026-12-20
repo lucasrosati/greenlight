@@ -1,0 +1,12 @@
+# Architecture decision records
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-preserve-legacy-runner-add-core.md) | Preserve the legacy runner; add a core beside it | Accepted 2026-12-20 |
+| [0002](0002-core-runtime-python-stdlib.md) | Core runtime: Python ≥ 3.11, standard library only | Accepted 2026-12-20 (D1) |
+| [0003](0003-storage-sqlite-per-host.md) | Storage: one SQLite database per host | Accepted 2026-12-20 (D2) |
+| [0004](0004-control-center-local-read-only.md) | Control Center: local, read-only, no build step | Accepted 2026-12-20 (D3) |
+| [0005](0005-separation-of-powers-and-autonomy-gate.md) | Separation of powers, threat model, autonomy gate | Accepted 2026-12-20 (D5) |
+
+"Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
+when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.
