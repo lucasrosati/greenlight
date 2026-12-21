@@ -18,6 +18,7 @@ import os
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import time
 
 from . import ids, statefiles, strictjson
@@ -331,7 +332,8 @@ def find_conflicts(conn, validator, rec):
 # -------------------------------------------------------------------- reading without any effect (--plan)
 # Lock bytes of SQLite's own protocol (os_unix.c, wal.c; https://sqlite.org/walformat.html, "Locks")
 _DB_SHARED = (0x40000002, 510)  # a shared lock here: nobody can delete the WAL, or write outside WAL mode
-_SHM_CKPT = (121, 1)  # a shared lock here: nobody can checkpoint, the only way WAL mode writes the database
+_SHM_WRITE_CKPT = (120, 2)  # shared locks here: nobody can commit (append to or restart the WAL) or checkpoint
+_ONE_READER = threading.Lock()  # POSIX locks belong to the process: a second reader would drop the first one's
 
 
 class _Busy(Exception):
@@ -358,11 +360,11 @@ def _read_all(fd) -> bytes:
 def _read_committed(path):
     """(database bytes, WAL bytes or None) of one committed state, or _Busy. Only reads and shared locks.
 
-    While both locks are held the database file cannot change: in WAL mode only a checkpoint writes it.
-    Then any copy of the WAL gives a commit: SQLite uses only the frames whose salts and checksums
-    continue its header, and a WAL is restarted only after all of it is in the database. Without a -shm
-    file nobody is connected; one that shows up during the read (it cannot be deleted under our lock)
-    means somebody connected, and the read is repeated with its checkpoint lock.
+    While the locks are held neither file can change: only a checkpoint writes the database, only a
+    writer writes the WAL. Writers wait for the few milliseconds this takes (their busy timeout).
+    Without a -shm file nobody is using the WAL; one that shows up during the read (it cannot be deleted
+    under our lock) means somebody started to, and the read is repeated with its locks. The result is
+    what SQLite's own recovery would give, including a commit whose final sync failed.
     """
     def name(suffix):
         return path.with_name(path.name + suffix)
@@ -391,7 +393,7 @@ def _read_committed(path):
             raise RegistryError("the registry database has a rollback journal (interrupted initialization); nothing was planned")
         shm = opened(name("-shm"))
         if shm is not None:
-            _lock_shared(shm, _SHM_CKPT)
+            _lock_shared(shm, _SHM_WRITE_CKPT)
         main = _read_all(db)
         try:
             wal = statefiles.read(name("-wal"))
@@ -413,18 +415,15 @@ def snapshot(path, attempts=40, pause=0.05):
     path = pathlib.Path(path)
     home = pathlib.Path(os.path.realpath(path.parent))
 
-    def outside_home(d):
-        d = pathlib.Path(os.path.realpath(d))
-        if d == home or home in d.parents:
-            raise RegistryError("the temporary directory (TMPDIR) is inside GREENLIGHT_HOME, which a plan must not write to")
-        return d
-    for v in ("TMPDIR", "TEMP", "TMP"):  # before gettempdir(), which writes a probe file in them
-        outside_home(os.environ.get(v) or "/")
-    tmp_root = outside_home(tempfile.gettempdir())
+    # not tempfile.gettempdir(): it writes a probe file in its candidates, the last being the working directory
+    tmp_root = pathlib.Path(os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
+    if tmp_root == home or home in tmp_root.parents:
+        raise RegistryError("the temporary directory (TMPDIR) is inside GREENLIGHT_HOME, which a plan must not write to")
     try:
         for _ in range(attempts):
             try:
-                main, wal = _read_committed(path)
+                with _ONE_READER:
+                    main, wal = _read_committed(path)
                 break
             except _Busy:
                 time.sleep(pause)

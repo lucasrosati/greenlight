@@ -36,7 +36,8 @@ class GitError(RuntimeError):
 def run(args, cwd, env, timeout=20):
     """(returncode, stdout) of a sanitized git command; stderr is discarded."""
     try:
-        p = subprocess.run(["git", *_SAFE, "-C", str(cwd), *args], capture_output=True, text=True,
+        p = subprocess.run(["git", *_SAFE, "-C", str(cwd), *args], capture_output=True,
+                           encoding="utf-8", errors="surrogateescape",  # as Python decodes paths
                            env=clean_env(env), timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitError(f"git {args[0]} could not run ({type(e).__name__})") from None

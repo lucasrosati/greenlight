@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 
 from greenlight_core import identity, paths, registry, schema
@@ -137,11 +138,58 @@ class R1PlanSeesTheWal(Base):
         self.addCleanup(alive.communicate)
         self.assertEqual(alive.stdout.readline().strip(), "ready")
         seen = []
-        self.during_the_read(lambda: seen.append(self.other_process("PRAGMA wal_checkpoint(TRUNCATE)")[0][0][0]))
+        self.during_the_read(lambda: seen.append(self.other_process("PRAGMA wal_checkpoint(PASSIVE)")[0][0][0]))
         with registry.snapshot(self.db) as conn:
             aliases = [p["alias"] for p in registry.load_all(conn, VALIDATOR)]
         self.assertEqual(seen, [1], "the checkpoint must be told the database is busy")
         self.assertEqual(aliases, ["alpha", "beta"])
+
+    def test_no_commit_can_restart_the_wal_while_it_is_read(self):
+        """A fully checkpointed WAL is overwritten from its start by the next commit: a copy taken across
+        that restart could replay old pages over a newer database."""
+        self.killed_writer_leaves_beta_in_the_wal()
+        alive = subprocess.Popen([sys.executable, "-c", (
+            "import sqlite3, sys; c = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=0); "
+            "c.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchall(); print('ready', flush=True); sys.stdin.readline()\n"
+            "try: c.execute(\"INSERT INTO meta VALUES ('restart', 'x')\"); print('wrote', flush=True)\n"
+            "except sqlite3.OperationalError as e: print(e, flush=True)\n"
+            "sys.stdin.read()"), str(self.db)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(alive.communicate)
+        self.assertEqual(alive.stdout.readline().strip(), "ready")
+        said = []
+
+        def write():
+            alive.stdin.write("go\n")
+            alive.stdin.flush()
+            said.append(alive.stdout.readline().strip())
+        self.during_the_read(write)
+        with registry.snapshot(self.db) as conn:
+            self.assertEqual([p["alias"] for p in registry.load_all(conn, VALIDATOR)], ["alpha", "beta"])
+        self.assertEqual(said, ["database is locked"])
+
+    def test_snapshots_in_two_threads_do_not_drop_each_others_locks(self):
+        import threading
+        self.killed_writer_leaves_beta_in_the_wal()
+        inside, most, original = [], [], registry._read_all
+
+        def slow(fd):
+            inside.append(1)
+            most.append(len(inside))
+            time.sleep(0.05)
+            try:
+                return original(fd)
+            finally:
+                inside.pop()
+        registry._read_all = slow
+        self.addCleanup(setattr, registry, "_read_all", original)
+
+        def read():
+            with registry.snapshot(self.db):
+                pass
+        threads = [threading.Thread(target=read) for _ in range(3)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(most, [1, 1, 1])
 
     def test_a_writer_that_appears_and_leaves_during_the_read_is_noticed(self):
         self.register(self.w.repo("a"), "alpha", check=True)
@@ -165,6 +213,12 @@ class R1PlanSeesTheWal(Base):
         self.register(repo, "alpha", check=True)
         before = self.w.ghome.stat().st_mtime_ns
         self.refused(self.register(repo, "alpha", "--plan", TMPDIR=str(self.w.ghome)), "TMPDIR")
+        self.assertEqual(self.w.ghome.stat().st_mtime_ns, before)
+        # nor through tempfile's last resort, the working directory
+        env = self.w.env(TMPDIR=str(self.w.tmp / "missing"))
+        p = subprocess.run([str(ROOT / "bin" / "greenlight"), "register", "--repo", str(repo), "--name", "alpha", "--plan"],
+                           capture_output=True, text=True, env=env, cwd=self.w.ghome, timeout=60)
+        self.refused(p, "nothing was planned")
         self.assertEqual(self.w.ghome.stat().st_mtime_ns, before)
 
     def test_rollback_journal_is_refused(self):
@@ -267,6 +321,12 @@ class R2GitMetadataStaysInside(Base):
         self.w.git("config", "extensions.worktreeConfig", "true", cwd=checkout)
         self.w.git("config", "--worktree", "remote.origin.url", "https://github.com/synthetic/external.git", cwd=checkout)
         self.assert_refused_before_identity(checkout, "config.worktree")
+
+    def test_origin_with_invalid_utf8_is_a_refusal(self):
+        checkout = self.w.repo("a", remote=None)
+        with open(checkout / ".git" / "config", "ab") as f:
+            f.write(b'[remote "origin"]\n\turl = https://github.com/synthetic/\xff.git\n')
+        self.assert_refused_before_identity(checkout, "refused")
 
     def test_legacy_remotes_file_never_supplies_the_origin(self):
         checkout = self.w.repo("a", remote=None)
@@ -679,7 +739,7 @@ class R5RegexAllowlist(unittest.TestCase):
 
     def test_malformed_schemas_are_schema_errors(self):
         for body in ({"format": []}, {"type": [[]]}, {"type": {}}, {"pattern": "(" * 600 + "a" + ")" * 600},
-                     {"pattern": 3}, {"$ref": []}, {"required": [1]}, {"properties": []}):
+                     {"$defs": None, "$ref": "#/$defs/a"}, {"pattern": 3}, {"$ref": []}, {"required": [1]}, {"properties": []}):
             with self.subTest(str(body)[:40]), self.assertRaises(schema.SchemaError):
                 schema.Validator({"t": {"$schema": schema.DRAFT, **body}})
 
@@ -688,6 +748,21 @@ class R5RegexAllowlist(unittest.TestCase):
                      {"a": {"properties": {"x": {"$ref": "#/$defs/a"}}}}):
             with self.subTest(str(defs)), self.assertRaises(schema.UnsupportedKeyword):
                 schema.Validator({"t": {"$schema": schema.DRAFT, "$defs": defs, "$ref": "#/$defs/a"}})
+
+    def test_long_ref_cycle_and_property_named_ref(self):
+        n = 3000
+        defs = {f"d{i}": {"$ref": f"#/$defs/d{(i + 1) % n}"} for i in range(n)}
+        with self.assertRaises(schema.SchemaError):
+            schema.Validator({"t": {"$schema": schema.DRAFT, "$defs": defs}})
+        v = schema.Validator({"t": {"$schema": schema.DRAFT, "properties": {"$ref": {"type": "string"}}}})
+        self.assertEqual(v.errors("t", {"$ref": "x"}), [])
+        self.assertNotEqual(v.errors("t", {"$ref": 1}), [])
+
+    def test_date_time_letters_are_case_insensitive(self):
+        """RFC 3339 5.6: "T" and "Z" may be lower case (contracts v1 add a pattern that asks for upper case)."""
+        v = schema.Validator({"t": {"$schema": schema.DRAFT, "format": "date-time"}})
+        self.assertEqual(v.errors("t", "2026-12-21t10:00:00z"), [])
+        self.assertNotEqual(v.errors("t", "2026-13-21t10:00:00z"), [])
 
     def test_unreadable_contracts_are_an_environment_error(self):
         w = World()

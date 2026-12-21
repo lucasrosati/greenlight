@@ -143,7 +143,7 @@ class _Pattern:
 
 
 _REF = re.compile(r"(?P<file>[a-z]+\.schema\.json)?#/\$defs/(?P<name>[A-Za-z0-9_]+)")
-_DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+_DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 
 
 class SchemaError(ValueError):
@@ -199,7 +199,7 @@ def _valid_date_time(s):
     if not _DATE_TIME.fullmatch(s):
         return False
     try:
-        datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        datetime.datetime.fromisoformat(s.upper().replace("Z", "+00:00"))
     except ValueError:
         return False
     return True
@@ -225,10 +225,13 @@ class Validator:
             self.schemas[name] = body
             self._by_file[f"{name}.schema.json"] = name
         self._patterns = {}
-        for name, body in self.schemas.items():
-            self._check(name, body, [name])
-        for name, body in self.schemas.items():
-            self._refuse_recursion(name, body, ())
+        try:
+            for name, body in self.schemas.items():
+                self._check(name, body, [name])
+            for name, body in self.schemas.items():
+                self._refuse_recursion(name, body, ())
+        except RecursionError:
+            raise SchemaError("a pattern or $ref chain is nested too deeply") from None
 
     @classmethod
     def from_dir(cls, directory) -> "Validator":
@@ -308,6 +311,8 @@ class Validator:
                         raise UnsupportedKeyword(f"{owner}: recursive $ref {v!r} is not supported")
                     target, sub = self._resolve(owner, v)
                     self._refuse_recursion(target, sub, (*open_refs, (owner, v)))
+                elif k in _SUBSCHEMA_MAP:  # its keys are names, not keywords
+                    self._refuse_recursion(owner, list(v.values()), open_refs)
                 elif k not in ("const", "enum"):
                     self._refuse_recursion(owner, v, open_refs)
 
@@ -317,7 +322,7 @@ class Validator:
         translated = _Pattern(pattern, "/".join(loc)).translate()
         try:
             self._patterns[pattern] = re.compile(translated)
-        except (re.error, OverflowError, RecursionError) as e:
+        except (re.error, OverflowError) as e:
             raise SchemaError(f"{'/'.join(loc)}: invalid pattern ({type(e).__name__})") from None
 
     def _resolve(self, owner, ref, loc=None):
@@ -325,9 +330,10 @@ class Validator:
         if not m:
             raise SchemaError(f"{'/'.join(loc or [owner])}: unsupported $ref {ref!r} (only '#/$defs/x' or '<name>.schema.json#/$defs/x')")
         target = self._by_file.get(m.group("file"), None) if m.group("file") else owner
-        if target is None or m.group("name") not in self.schemas[target].get("$defs", {}):
+        defs = self.schemas[target].get("$defs") if target else None
+        if not isinstance(defs, dict) or m.group("name") not in defs:
             raise SchemaError(f"{'/'.join(loc or [owner])}: $ref {ref!r} does not resolve")
-        return target, self.schemas[target]["$defs"][m.group("name")]
+        return target, defs[m.group("name")]
 
     # ---------------------------------------------------------------- validation
     def errors(self, schema_name, doc) -> list[str]:

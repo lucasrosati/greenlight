@@ -116,7 +116,8 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   file with a second hard link is refused before anything opens it or changes its mode.
 - `config.json` is strict JSON: no duplicate keys, and `schema_version` is the integer `1`.
 - `register --plan` creates and changes nothing in `$GREENLIGHT_HOME`. It takes shared locks with
-  SQLite's own protocol, so no checkpoint can rewrite the database while it is read, copies the
+  SQLite's own protocol, so no commit or checkpoint can happen while it reads (a writer waits a few
+  milliseconds), copies the
   database and its WAL to a private temporary directory, and queries the copy. Committed records that
   are still in the WAL are therefore seen. If the locks cannot be had for about two seconds, if there is
   a rollback journal, or if `TMPDIR` is inside `$GREENLIGHT_HOME`, the plan is refused.

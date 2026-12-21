@@ -25,7 +25,7 @@ def github_node_id(owner, name, env, gh_bin) -> str:
     gh_env = {k: v for k, v in env.items() if k not in _GH_REDIRECTS}
     try:
         p = subprocess.run([gh_bin, "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"],
-                           capture_output=True, text=True, env=gh_env, timeout=30, stdin=subprocess.DEVNULL)
+                           capture_output=True, encoding="utf-8", errors="replace", env=gh_env, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         p = None
     node = p.stdout.strip() if p is not None and p.returncode == 0 else ""
