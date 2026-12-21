@@ -73,7 +73,7 @@ A plan is `blocked` when the project is `BLOCKED` or when `config apply` would r
 | Part | Binds |
 |---|---|
 | `project` | `project_id`, alias, checkout, base branch, repository identity |
-| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash` ; digest of the operator's overrides |
+| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash` ; digest of the applied and of the proposed overrides |
 | `discovery` | components, commands, gaps, recommendation, and the path and sha256 of each manifest read |
 | `files` | for each file: action, exact text to write, and its digest before and after |
 
@@ -90,6 +90,7 @@ the approved one. Any change to an input above changes the hash.
 | `AGENTS.md` | a block between `<!-- greenlight:begin -->` and `<!-- greenlight:end -->`: the commands found and the rules for agents |
 | `CLAUDE.md` | a line `@AGENTS.md` |
 
+A skipped file is not an input: P4 leaves it alone, and only its digest is recorded when it could be read.
 Actions are `create`, `modify` (append, or replace only the block), `unchanged` and `skip` (a symlink, not UTF-8,
 damaged markers or CRLF inside the block, or too large). Existing text is kept. Once the files are written as shown, a new plan has nothing left to do.
 
@@ -98,7 +99,8 @@ contract stays `null` until P4.
 
 ## Limits
 
-- Detection works by known names, so a stack can be misread. The plan shows the evidence for a human to check.
+- Detection works by known names and declarations, so a stack can be misread. Gradle, Xcode and pubspec files are not
+  parsed, only searched, so an invalid one is not noticed. The plan shows the evidence for a human to check.
 - Components more than two levels down are not seen, and neither are directories with the names left out above.
 - Package aliases (`"x": "npm:express@5"`, `package = "axum"`) are not resolved.
 - Uncommitted files count: discovery reads the working tree, not a commit.

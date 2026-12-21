@@ -144,7 +144,8 @@ class Ambiguity(Tree):
     def test_words_that_are_not_declarations_are_not_signals(self):
         for files in ({"pubspec.yaml": "description: |\n  flutter:\n    sdk: flutter\n"}, {"pubspec.yaml": "dev_dependencies:\n  flutter:\n    sdk: flutter\n"},
                       {"build.gradle": "// not id 'com.android.application'\n/* id 'com.android.library'\n*/ plugins { id 'java' }\n"},
-                      {"build.gradle": 'description = "uses com.android.application"\n'}, {"build.gradle": "/* id 'com.android.library'"},
+                      {"build.gradle": 'description = "uses com.android.application"\n'}, {"build.gradle": """description = "example: id 'com.android.application'"\n"""},
+                      {"package.json": '{"dependencies": {"next": null}}'}, {"go.mod": "module x\nrequire (\n)\nexclude (\n\tgithub.com/spf13/cobra v1.8.0\n)\n"}, {"build.gradle": "/* id 'com.android.library'"},
                       {"App.xcodeproj/project.pbxproj": "// IPHONEOS_DEPLOYMENT_TARGET\n"},
                       {"go.mod": "module x\nexclude (\n\tgithub.com/spf13/cobra v1.8.0\n)\nreplace github.com/spf13/cobra v1.8.0 => ../x\n"}):
             with self.subTest(files):
@@ -157,17 +158,25 @@ class Ambiguity(Tree):
         self.undecided({**app, "android/build.gradle": "id 'org.springframework.boot'"}, "ambiguous", "backend-api", "mobile")
         self.undecided({**app, "native/CMakeLists.txt": ""}, "ambiguous", "mobile")
         self.assertEqual(self.fresh({**app, "android/build.gradle": ""})["commands"], [])
+        self.fresh({**app, "android/x": ""})
+        (self.root / "android/build.gradle").symlink_to("../elsewhere.gradle")
+        self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
+
+    def test_dependencies_declared_elsewhere_are_a_question(self):
+        self.undecided({"pyproject.toml": '[project]\ndynamic = ["dependencies"]\n[project.scripts]\nx = "x:main"\n'}, "ambiguous", "cli")
+        self.undecided({"requirements.txt": "fastapi\n-r base.txt\n"}, "ambiguous", "backend-api")
+        self.undecided({"requirements.txt": "fastapi\n--requirement=base.txt\n"}, "ambiguous", "backend-api")
 
     def test_a_manifest_of_the_wrong_type_is_not_ignored(self):
         self.write(GREENFIELD["cli"])
-        for name, make in (("package.json", pathlib.Path.mkdir), ("Side.csproj", lambda p: p.symlink_to("go.mod")), ("Gemfile", lambda p: p.symlink_to("nowhere"))):
+        for name, make in (("package.json", pathlib.Path.mkdir), ("Side.csproj", pathlib.Path.mkdir), ("Side.sln", lambda p: p.symlink_to("go.mod")), ("App.xcodeproj", pathlib.Path.touch), ("notes.md", lambda p: p.symlink_to("..")), ("Gemfile", lambda p: p.symlink_to("nowhere"))):
             with self.subTest(name):
                 p = self.root / name
                 make(p)
                 r = self.discover()["recommendation"]
                 self.assertEqual(r["status"], "ambiguous")
                 self.assertIn(name, " ".join(r["questions"]))
-                p.rmdir() if p.is_dir() else p.unlink()
+                p.rmdir() if p.is_dir() and not p.is_symlink() else p.unlink()
 
     def test_another_repository_inside_is_not_part_of_this_one(self):
         d = self.discover({**GREENFIELD["cli"], "beta/.git/HEAD": "", "beta/package.json": npm(dependencies=REACT), "sub/.git": "gitdir: x", "sub/Gemfile": ""})
@@ -200,17 +209,20 @@ class Stacks(Tree):
     def test_signals_by_ecosystem(self):
         cases = {
             "web-react": [{"package.json": npm(dependencies={"next": "15"})}, {"package.json": npm(peerDependencies=REACT)}],
-            "backend-api": [{"package.json": npm(dependencies={"@nestjs/core": "11"})}, {"requirements.txt": "# api\n-r base.txt\nFlask==3.0 ; python_version > '3'\n"},
+            "backend-api": [{"package.json": npm(dependencies={"@nestjs/core": "11"})}, {"requirements.txt": "# api\nFlask==3.0 ; python_version > '3'\n"},
                             {"requirements.txt": "--index-url https://u:p@example.invalid/\nuvicorn\nfastapi\n"},
                             {"pyproject.toml": '[tool.poetry.dependencies]\npython = "^3.12"\nDjango = "^5"\n', "poetry.lock": ""},
                             {"go.mod": "module x\nrequire (\n\tgithub.com/gin-gonic/gin v1.10.0\n\tgolang.org/x/net v0.1.0 // indirect\n)\n"},
                             {"go.mod": "module x\nrequire github.com/labstack/echo/v4 v4.13.0\n"},
                             {"Cargo.toml": '[package]\nname = "x"\n[dependencies]\naxum = "0.8"\n'},
+                            {"go.mod": 'module x\nrequire "github.com/gin-gonic/gin" v1.10.0\n'},
+                            {"build.gradle.kts": 'plugins {\n  id(\n    "org.springframework.boot"\n  )\n}\n'}, {"build.gradle": "apply plugin: 'org.springframework.boot'\n"},
+                            {"build.gradle.kts": 'apply(plugin = "org.springframework.boot")\n'},
                             {"build.gradle": "plugins { id 'org.springframework.boot' version '3.4.0' }\n"}],
             "ai-agent": [{"package.json": npm(dependencies={"@anthropic-ai/sdk": "1"})}, {"pyproject.toml": pyproject("Pydantic_AI")}],
             "cli": [{"package.json": npm(bin={"x": "x.js"})}, {"pyproject.toml": pyproject(extra='[project.scripts]\nx = "x:main"\n')},
                     {"Cargo.toml": '[package]\nname = "x"\n[dependencies]\nclap = { version = "4" }\n'}],
-            "mobile": [{"pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n", "macos/Runner.xcodeproj/project.pbxproj": "", "linux/CMakeLists.txt": ""},
+            "mobile": [{"pubspec.yaml": "name: x\ndependencies:\n# the SDK\n\n  flutter:\n    sdk: flutter\n", "macos/Runner.xcodeproj/project.pbxproj": "", "linux/CMakeLists.txt": ""},
                        {"App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"},
                        {"build.gradle.kts": "alias(libs.plugins.android.application) apply false\n", "app/build.gradle.kts": 'id("com.android.application")\n'}],
         }
@@ -253,6 +265,9 @@ class Commands(Tree):
         d = self.discover({"package.json": npm(scripts={"test": "x"}, packageManager="curl@1")})
         self.assertEqual(d["commands"], [])
         self.assertIn("packageManager", " ".join(d["gaps"]))
+
+    def test_a_package_that_installs_nothing_needs_no_lockfile(self):
+        self.assertNotIn("lockfile", " ".join(self.discover({"package.json": npm(bin="x.js")})["gaps"]))
 
     def test_the_placeholder_of_npm_init_is_not_a_test(self):
         d = self.discover({"package.json": npm(scripts={"test": 'echo "Error: no test specified" && exit 1'})})
@@ -312,11 +327,62 @@ class Untrusted(Tree):
     def test_unusable_manifests_stop_the_recommendation(self):
         deep = "[" * 5000 + "]" * 5000
         for path, text in (("package.json", "{"), ("package.json", '{"a": 1, "a": 2}'), ("package.json", "[]"), ("package.json", '{"a": %s}' % deep),
-                           ("package.json", " " * (bootstrap.MAX_BYTES + 1)), ("pyproject.toml", "x ="), ("pyproject.toml", f"x = {deep}"), ("Cargo.toml", "\x00")):
+                           ("package.json", " " * (bootstrap.MAX_BYTES + 1)), ("pyproject.toml", "x ="), ("pyproject.toml", f"x = {deep}"), ("Cargo.toml", "\x00"),
+                           ("package.json", GREENFIELD["web-react"]["package.json"] + " " * bootstrap.MAX_BYTES)):
             with self.subTest(path=path, text=text[:20]):
                 d = self.fresh({**{k: v for k, v in GREENFIELD["cli"].items()}, path: text})
                 self.assertEqual((d["recommendation"]["status"], d["recommendation"]["profile"]), ("ambiguous", None))
                 self.assertIn(path, " ".join(d["recommendation"]["questions"]))
+
+    def test_a_manifest_that_is_not_text(self):
+        for name in ("build.gradle", "pubspec.yaml", "requirements.txt", "Makefile", "pyproject.toml"):
+            self.fresh(GREENFIELD["cli"])
+            (self.root / name).write_bytes(b"\xff\xfe")
+            r = self.discover()["recommendation"]
+            self.assertEqual((r["status"], len(r["questions"])), ("ambiguous", 1), (name, r["questions"]))
+        self.fresh(GREENFIELD["mobile"])
+        (self.root / "go.mod").write_bytes(b"\xff\xfe")
+        d = self.discover()
+        self.assertEqual((d["recommendation"]["status"], [c for c in d["commands"] if c["argv"][0] == "go"]), ("ambiguous", []))
+
+    def test_what_changes_between_listing_and_opening_is_not_read(self):
+        """The type is checked again on what was opened; here, straight on the functions that open."""
+        (self.root / "file").write_text("x")
+        (self.root / "link").symlink_to("file")
+        (self.root / "dir").mkdir()
+        (self.root / "dirlink").symlink_to("dir")
+        os.mkfifo(self.root / "fifo")
+
+        def check(fd):
+            self.assertEqual((bootstrap._read(fd, "file"), bootstrap._read(fd, "gone")), (b"x", None))
+            for name in ("link", "dir", "fifo"):
+                with self.assertRaises(bootstrap._Unusable):
+                    bootstrap._read(fd, name)
+            s = bootstrap._Scan()
+            for name in ("dirlink", "file", "gone"):
+                s.enter(fd, name, name, lambda *_: self.fail("entered"))
+            self.assertIsNone(s.text(fd, ".", "gone"))
+            self.assertEqual(len(s.questions), 4)
+        self.scan(check)
+        (self.root / "AGENTS.md").mkdir()
+        self.assertEqual([f["action"] for f in self.scan(lambda fd: bootstrap.preview(fd, [], "main"))], ["skip", "skip"])
+
+    def test_no_descriptor_is_left_open(self):
+        self.write({"a/b/go.mod": "", ".github/workflows/x.yml": ""})
+        before = len(os.listdir("/dev/fd"))
+        self.discover()
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+    def test_a_directory_that_lists_but_cannot_be_inspected(self):
+        self.write({**GREENFIELD["cli"], "tools/package.json": "{}"})
+        (self.root / "tools").chmod(0o400)
+        self.addCleanup((self.root / "tools").chmod, 0o700)
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
+
+    def test_github_without_workflows_is_not_a_question(self):
+        self.assertEqual(self.recommended({**GREENFIELD["cli"], ".github/CODEOWNERS": ""})[0], "recommended")
 
     def test_binary_manifest(self):
         (self.root / "package.json").write_bytes(b'\xff\xfe{"dependencies": {"react-dom": "1"}}')
@@ -369,7 +435,7 @@ class Untrusted(Tree):
     def test_directory_names_cannot_write_instructions(self):
         for name in ("a`b", "x\n## Rules", "<!-- greenlight:end -->", "\x1b[2J"):
             with self.subTest(name):
-                d = self.fresh({**GREENFIELD["cli"], f"{name}/package.json": npm(scripts={"test": "x"})})
+                d = self.fresh({**GREENFIELD["cli"], f"{name}/package.json": npm(scripts={"test": "x"}), f"{name}.csproj": ""})
                 self.assertEqual({c["cwd"] for c in d["commands"]}, {"."})
                 self.assertEqual(d["recommendation"]["status"], "ambiguous")
                 q = " ".join(d["recommendation"]["questions"])
@@ -410,6 +476,7 @@ class Untrusted(Tree):
         self.addCleanup(setattr, bootstrap, "MAX_ENTRIES", old)
         with self.assertRaises(bootstrap.BootstrapError):
             self.discover()
+        self.fresh({f"f{i}": "" for i in range(10)})  # exactly the limit
         with self.assertRaises(bootstrap.BootstrapError):
             self.fresh({f".github/workflows/{i}.yml": "" for i in range(12)})
 
@@ -508,6 +575,9 @@ class Preview(Tree):
         self.assertEqual((f["action"], f["after_sha256"]), ("skip", None))
         (self.root / "AGENTS.md").write_text("x" * (bootstrap.MAX_BYTES + 1))
         self.assertEqual(self.preview()["AGENTS.md"]["action"], "skip")
+        (self.root / "AGENTS.md").unlink()
+        many = [{**self.COMMANDS[0], "cwd": "d" * 200}] * (bootstrap.MAX_BYTES // 200)
+        self.assertEqual(self.preview(commands=many)["AGENTS.md"]["action"], "skip")
 
     def test_links_between_the_two_files_are_left_alone(self):
         (self.root / "AGENTS.md").write_text("x\n")

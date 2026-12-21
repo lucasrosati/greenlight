@@ -52,13 +52,14 @@ _PYTHON = _signals(backend_api="fastapi flask django starlette litestar",
 _GO = _signals(backend_api="github.com/gin-gonic/gin github.com/labstack/echo github.com/go-chi/chi github.com/gofiber/fiber",
                cli="github.com/spf13/cobra github.com/urfave/cli")
 _RUST = _signals(backend_api="axum actix-web rocket warp", cli="clap")
-_PLUGIN = r"""(?:\bid|\bplugin:|\bclasspath)[ \t(]*["']%s|\balias\([ \t]*libs\.plugins\.%s"""
+_PLUGIN = r"""(?:^|[{;])[ \t]*(?:(?:id|classpath|apply[ \t]+plugin:)(?:[ \t]*\(\s*|[ \t]*)["']%s|apply\(\s*plugin\s*=\s*["']%s|alias\(\s*libs\.plugins\.%s)"""
 _TEXT = {  # manifests that are not data formats: the declarations that count
-    "gradle": [(re.compile(_PLUGIN % (r"com\.android\.", r"android\.")), "android gradle plugin", "mobile"),
-               (re.compile(_PLUGIN % (r"org\.springframework\.boot", "spring")), "spring boot", "backend-api")],
+    "gradle": [(re.compile(_PLUGIN % (r"com\.android\.", r"com\.android\.", r"android\."), re.M), "android gradle plugin", "mobile"),
+               (re.compile(_PLUGIN % (r"org\.springframework\.boot", r"org\.springframework\.boot", "spring"), re.M), "spring boot", "backend-api")],
     "xcode": [(re.compile(r"IPHONEOS_DEPLOYMENT_TARGET[ \t]*="), "iOS target", "mobile")],
     "flutter": [(re.compile(r"^dependencies:flutter:sdk: flutter$", re.M), "flutter", "mobile")],
 }
+_LINKED_DOCS = {"AGENTS.md", "CLAUDE.md", "README.md"}  # links to these are common and say nothing about the stack
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)|//[^\n]*", re.S)
 _GRADLE = ("build.gradle", "build.gradle.kts")
 _UNSUPPORTED = {"Gemfile", "composer.json", "pom.xml", "mix.exs", "build.sbt", "CMakeLists.txt", "Package.swift", "deno.json"}
@@ -69,7 +70,7 @@ _LOCKS = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pn
 _MARKERS = {*_LOCKS, "pnpm-workspace.yaml", "uv.lock", "poetry.lock", "pytest.ini", "ruff.toml", ".ruff.toml", ".flake8", "mypy.ini",
             ".golangci.yml", ".golangci.yaml", "clippy.toml", ".clippy.toml", "gradlew"}
 # folders a cross-platform framework generates inside its own project, and the manifests that are its own there
-_NATIVE = {*_GRADLE, "gradlew", "CMakeLists.txt", "Package.swift"}
+_NATIVE = {"CMakeLists.txt", "Package.swift"}
 _PLATFORMS = {"npm": {"android", "ios"}, "flutter": {"android", "ios", "macos", "linux", "windows", "web"}}
 _SCRIPTS = {"build": "build", "lint": "lint", "test": "test", "verify": "verify", "validate": "verify", "check": "verify",
             "typecheck": "verify", "type-check": "verify"}
@@ -96,10 +97,13 @@ def _read(fd, name) -> bytes | None:
         return None
     except OSError:
         raise _Unusable("is a symlink or cannot be opened") from None
-    with os.fdopen(f, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(f).st_mode):
             raise _Unusable("is not a regular file")
-        data = f.read(MAX_BYTES + 1)
+        with os.fdopen(f, "rb", closefd=False) as file:
+            data = file.read(MAX_BYTES + 1)
+    finally:
+        os.close(f)
     if len(data) > MAX_BYTES:
         raise _Unusable("is too large")
     return data
@@ -125,7 +129,7 @@ def _go_requires(text):
         elif words[:1] == [")"]:
             inside = False
         elif words and comment.strip() != "indirect" and (inside or words[0] == "require"):
-            yield words[0] if inside else "".join(words[1:2])
+            yield (words[0] if inside else "".join(words[1:2])).strip('"`')
 
 
 def _yaml_paths(text):
@@ -166,7 +170,7 @@ class _Scan:
 
     # ---------------------------------------------------------------- walking
     def list(self, fd):
-        listed = sorted(os.listdir(fd))
+        listed = os.listdir(fd)
         self.entries += len(listed)
         if self.entries > MAX_ENTRIES:
             raise BootstrapError(f"the first levels of the repository have more than {MAX_ENTRIES} entries; discovery refuses to guess")
@@ -183,28 +187,29 @@ class _Scan:
             try:
                 mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
             except OSError:
+                self.questions.append(f"{path}: has an entry that cannot be inspected")
                 continue
-            if stat.S_ISREG(mode):
+            bundle = name.endswith(".xcodeproj")  # a manifest that is a directory
+            if stat.S_ISREG(mode) and not bundle:
                 regular.add(name)
-            elif _project_file(name):
-                if not (native and name in _NATIVE):
-                    self.questions.append(f"{_at(path, _shown(name))}: is not a regular file; not read")
+            elif _project_file(name) or bundle and not stat.S_ISDIR(mode):
+                self.questions.append(f"{_at(path, _shown(name))}: is not the type of file it should be; not read")
             elif stat.S_ISDIR(mode):
                 dirs.append(name)
-            elif stat.S_ISLNK(mode) and not name.endswith(".md"):
+            elif stat.S_ISLNK(mode) and name not in _LINKED_DOCS:
                 links.append(name)
         self.names[path] = regular
         self.markers += [_at(path, n) for n in regular & _MARKERS]
         platforms = self.manifests(fd, path, regular, native)
         for name in dirs + links:
-            project = name.endswith(".xcodeproj")  # a manifest that is a directory
-            if name.startswith(".") or name in _SKIPPED or depth == MAX_DEPTH and not project:
+            bundle = name.endswith(".xcodeproj")
+            if name.startswith(".") or name in _SKIPPED or depth == MAX_DEPTH and not bundle:
                 continue
             if not _safe(name):
                 self.questions.append(f"{path}: has a directory or link whose name cannot be shown safely; not looked at")
             elif name in links:
                 self.questions.append(f"{_at(path, name)}: is a symlink; not followed")
-            elif project:
+            elif bundle:
                 self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcode", native))
             else:
                 inner = native or name in platforms
@@ -306,7 +311,8 @@ class _Scan:
         doc = self.text(fd, path, "package.json", lambda t: _object(strictjson.loads(t)))
         if doc is None:
             return set()
-        runtime = {d for k in ("dependencies", "optionalDependencies", "peerDependencies") for d in _table(doc.get(k))}
+        runtime = {d for k in ("dependencies", "optionalDependencies", "peerDependencies")
+                   for d, version in _table(doc.get(k)).items() if isinstance(version, str)}
         signals = {(d, _NPM[d]) for d in runtime if d in _NPM}
         mobile = any(p == "mobile" for _, p in signals)
         if mobile:  # react-dom is how a mobile app also renders on the web
@@ -349,11 +355,19 @@ class _Scan:
         groups = list(_table(_table(doc).get("dependency-groups")).values())
         groups += [list(_table(_table(g).get("dependencies"))) for g in _table(poetry.get("group")).values()]
         found = {d: manifest for d in [*runtime, *(_requirement(r) for g in groups for r in _strings(g))]}
-        for name in ("requirements.txt", "requirements-dev.txt"):
-            if name in names:
-                deps = {_requirement(line) for line in (self.text(fd, path, name) or "").splitlines()}
-                found = {**dict.fromkeys(deps, _at(path, name)), **found}
-                runtime |= deps if name == "requirements.txt" else set()
+        for name in sorted(names & {"requirements.txt", "requirements-dev.txt"}):
+            text = self.text(fd, path, name)
+            if text is None:
+                doc = None
+                continue
+            deps = {_requirement(line) for line in text.splitlines()}
+            found = {**dict.fromkeys(deps, _at(path, name)), **found}
+            if name == "requirements.txt":
+                runtime |= deps
+                if re.search(r"^[ \t]*(?:-r|--requirement)\b", text, re.M):
+                    self.questions.append(f"{_at(path, name)}: includes another requirements file, which is not read")
+        if "dependencies" in _strings(project.get("dynamic")):
+            self.questions.append(f"{manifest}: its dependencies are declared elsewhere")
         signals = {(d, _PYTHON[d]) for d in runtime if d in _PYTHON}
         if _table(project.get("scripts")) or _table(poetry.get("scripts")):
             signals.add(("scripts", "cli"))
@@ -486,7 +500,9 @@ def _entry(path, action, reason, old=None, new=None, change=None, text=None):
 def _edit(path, old, block, managed):
     """The entry for a file that must contain `block`; `managed` blocks are found again by their markers."""
     if old is None:
-        return _entry(path, "create", "does not exist", None, block.encode(), "create", block)
+        if len(block.encode("utf-8")) > MAX_BYTES:
+            return _entry(path, "skip", "would become too large")
+        return _entry(path, "create", "does not exist", None, block.encode("utf-8"), "create", block)
     try:
         text = old.decode("utf-8")
     except UnicodeDecodeError:
@@ -528,7 +544,11 @@ def preview(fd, commands, base_branch) -> list[dict]:
 def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
     """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
-    env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}  # git and gh are the host's
+    env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}
+    for program in ("git", gh_bin):  # the host's, never the project's
+        found = shutil.which(program, path=env["PATH"])
+        if found and pathlib.Path(os.path.realpath(found)).is_relative_to(root):
+            raise BootstrapError(f"{os.path.basename(program)} is a program inside the checkout; it is not run")
     try:
         fd = os.open(root, _DIR)
     except OSError as e:
@@ -552,16 +572,21 @@ def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
         os.close(fd)
 
 
-def plan(rec, discovery, files, option) -> dict:
-    """The document a human reviews. `option` is the chosen profile as `config apply` would record it now."""
+def plan(rec, discovery, files, overrides, option) -> dict:
+    """The document a human reviews. `overrides` are the applied ones; `option` is what `config apply` would record."""
+    def overrides_hash(doc):
+        return doc and policy.digest(doc)
+
     return {
         "kind": "bootstrap-plan", "schema_version": 1,
         "project": {"project_id": rec["project_id"], "alias": rec["alias"], "checkout_root": rec["checkout_root"],
                     "base_branch": rec["base_branch"], "repo": rec["repo"]},
         "profile": option["profile"],
-        "config": {"action": option["action"], "overrides_hash": option["overrides_hash"],
-                   "current": {"policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"]},
-                   "proposed": {"policy_hash": option["policy_hash"], "effective_config_hash": option["effective_config_hash"]}},
+        "config": {"action": option["action"],
+                   "current": {"policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"],
+                               "overrides_hash": overrides_hash(overrides)},
+                   "proposed": {"policy_hash": option["policy_hash"], "effective_config_hash": option["effective_config_hash"],
+                                "overrides_hash": overrides_hash(option["overrides"])}},
         "discovery": discovery, "discovery_hash": policy.digest(discovery),
         "files": files,
     }

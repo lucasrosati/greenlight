@@ -273,8 +273,7 @@ def _describe(found, missing):
 def _option(conn, validator, rec, name, version, overrides):
     """One profile as `config apply` would judge it now; "refused" with the reason when P2 would refuse it."""
     out = {"profile": {"name": name, "version": version}, "action": "refused", "reason": None,
-           "policy_hash": None, "effective_config_hash": None, "capabilities": [],
-           "overrides_hash": None if overrides is None else policy.digest(overrides)}
+           "policy_hash": None, "effective_config_hash": None, "capabilities": []}
     try:
         shipped = policy.read(validator, POLICY, name, version)
         action, rec, inputs = registry.next_config(conn, validator, rec["project_id"], shipped, overrides)
@@ -314,7 +313,7 @@ def cmd_init(a, env, home, validator):
                      + (f"points to {r['profile']}" if r["profile"] else f"is {r['status']}: {'; '.join(r['questions']) or ', '.join(r['candidates'])}"))
     status = "blocked" if blockers else "proposed" if choice else "needs-decision"
     # only a complete plan has a hash: there is nothing to approve in the others
-    plan = bootstrap.plan(rec, found, files, choice) if status == "proposed" else None
+    plan = bootstrap.plan(rec, found, files, inputs and inputs["overrides"], {**choice, "overrides": overrides}) if status == "proposed" else None
     missing = bootstrap.missing_tools(found["tools"], env.get("PATH"), rec["checkout_root"])
     out = {**_summary(rec), "status": status, "plan_hash": plan and policy.digest(plan), "plan": plan, "profile_source": source,
            "recommendation": r, "options": options, "blockers": blockers, "notes": notes, "missing_tools": missing,

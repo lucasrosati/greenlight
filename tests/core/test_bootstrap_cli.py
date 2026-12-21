@@ -123,14 +123,14 @@ class Plan(Base):
         self.assertEqual([f["path"] for f in p["discovery"]["files"]], ["go.mod"])
         self.assertEqual(p["discovery_hash"], policy.digest(p["discovery"]))
         self.assertEqual({f["path"]: f["action"] for f in p["files"]}, {"AGENTS.md": "create", "CLAUDE.md": "create"})
-        self.assertEqual(p["config"]["current"], {"policy_hash": None, "effective_config_hash": None})
+        self.assertEqual(p["config"]["current"], {"policy_hash": None, "effective_config_hash": None, "overrides_hash": None})
         self.assertEqual(p["config"]["action"], "apply")
 
     def test_the_proposed_configuration_is_what_config_apply_records(self):
         self.overrides(self.a, limits={"max_attempts": 1}, add_required_checks=[a_check("lint")])
         proposed = self.init()["plan"]["config"]["proposed"]
         applied = json.loads(self.apply(check=True).stdout)
-        self.assertEqual(proposed, {k: applied[k] for k in ("policy_hash", "effective_config_hash")})
+        self.assertEqual({k: proposed[k] for k in ("policy_hash", "effective_config_hash")}, {k: applied[k] for k in ("policy_hash", "effective_config_hash")})
         config = self.init()["plan"]["config"]
         self.assertEqual((config["action"], config["current"], config["proposed"]), ("unchanged", proposed, proposed))
 
@@ -177,6 +177,21 @@ class Plan(Base):
         changed("the applied configuration")
         self.w.git("update-ref", "-d", "refs/heads/main", cwd=self.repo)
         changed("the base branch")
+
+    def test_the_applied_overrides_are_an_input_even_without_effect(self):
+        plans = []
+        for alias in ("b", "c"):
+            pid = self.register(alias, f"p-{alias}")
+            self.write(GREENFIELD["cli"], self.w.root / alias)
+            if alias == "c":
+                self.overrides(pid, limits={"max_attempts": 3})  # what is inherited anyway
+            self.apply(f"p-{alias}", check=True)
+            self.overrides(pid, limits={"max_attempts": 1})
+            plans.append(self.init(ref=f"p-{alias}")["plan"]["config"])
+        self.assertIsNone(plans[0]["current"]["overrides_hash"])
+        self.assertRegex(plans[1]["current"]["overrides_hash"], HASH)
+        for p in plans:
+            self.assertRegex(p["proposed"]["overrides_hash"], HASH)
 
     def test_a_new_policy_makes_a_plan_stale(self):
         copy = self.w.own_checkout()
@@ -328,6 +343,11 @@ class ReadOnly(Base):
         for path in (".", "", str(self.repo)):
             p = self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, PATH=f"{path}{os.pathsep}{self.w.env()['PATH']}", GH_BIN="gh")
             self.assertEqual(p.returncode, 0, p.stderr)
+        linked = self.w.tmp / "linked-bin"
+        linked.mkdir()
+        (linked / "git").symlink_to(self.repo / "git")
+        for kw in ({"GH_BIN": str(self.repo / "gh")}, {"GH_BIN": "./gh"}, {"PATH": f"{linked}{os.pathsep}{self.w.env()['PATH']}"}):
+            self.refused(self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, **kw), "inside the checkout")
         self.assertFalse(canary.exists())
 
     def test_only_manifests_are_opened_and_only_git_and_gh_started(self):
