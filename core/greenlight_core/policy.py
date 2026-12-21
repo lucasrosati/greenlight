@@ -87,7 +87,7 @@ def _has_float(x):
     return isinstance(x, float)
 
 
-def _checked(contracts, kind, doc) -> dict:
+def checked(contracts, kind, doc) -> dict:
     """A validated copy with its sets in canonical order, so that order never changes a hash."""
     errors = _formats(contracts).errors(kind, doc)
     if not errors and _has_float(doc):  # 3.0 is an integer in JSON Schema, but not the same canonical JSON
@@ -107,7 +107,7 @@ def parse(contracts, kind, data: bytes) -> dict:
         doc = strictjson.loads(data.decode("utf-8"))
     except ValueError as e:
         raise PolicyError(f"{kind}: not valid JSON ({e})") from None
-    return _checked(contracts, kind, doc)
+    return checked(contracts, kind, doc)
 
 
 def read(contracts, directory, profile, version) -> dict:
@@ -166,16 +166,16 @@ def _one_source_per_check(body, name):
 
 
 def resolve(contracts, inputs, project_id, base_branch) -> Effective:
-    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs` (_checked copies them)."""
+    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs` (checked copies them)."""
     if not isinstance(inputs, dict) or set(inputs) != set(KINDS):
         raise PolicyError("the inputs must be exactly global, profile and overrides")
-    g, p = (_checked(contracts, k, inputs[k]) for k in ("global", "profile"))
+    g, p = (checked(contracts, k, inputs[k]) for k in ("global", "profile"))
     body = {k: g[k] for k in ("capabilities", "required_checks", "agents", "limits", "merge")}
     if g["agents"]["implementer"] == g["agents"]["reviewer"]:
         raise PolicyError("global: the reviewer must be a different agent from the implementer")
     body = _restrict(body, p, "profile")
     if inputs["overrides"] is not None:
-        o = _checked(contracts, "overrides", inputs["overrides"])
+        o = checked(contracts, "overrides", inputs["overrides"])
         if o["project_id"] != project_id:
             raise PolicyError(f"overrides: project_id is {o['project_id']}, not {project_id}")
         body = _restrict(body, o, "overrides")

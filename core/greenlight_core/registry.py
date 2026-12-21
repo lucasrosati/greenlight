@@ -75,7 +75,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   BEGIN SELECT RAISE(ABORT, 'config_revisions is append-only'); END""",
 # INSERT OR REPLACE deletes the old row without firing the delete triggers
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
-  WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision)
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision OR rowid = NEW.rowid)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("project_revisions", "config_revisions")),
 ]
 
@@ -408,11 +408,9 @@ def next_config(conn, validator, ref, shipped, overrides):
     for (known,) in conn.execute("SELECT DISTINCT inputs_json FROM config_revisions"):
         try:
             known = strictjson.loads(known)
-            versions = [known[k]["version"] for k in ("global", "profile")] + [known["profile"]["name"]]
-        except (TypeError, KeyError, ValueError):
-            versions = [None]
-        if [type(v) for v in versions] != [int, int, str]:
-            raise InconsistentRecord("the configuration history of this registry is inconsistent")
+            known = {k: policy.checked(validator, k, known[k]) for k in ("global", "profile")}
+        except (TypeError, KeyError, ValueError) as e:  # ValueError covers PolicyError
+            raise InconsistentRecord(f"the configuration history of this registry is inconsistent ({e})") from None
         policy.refuse_reissued(shipped, known)
     new = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
     if current is not None:

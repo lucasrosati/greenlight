@@ -1,6 +1,7 @@
 """bin/greenlight config apply/show/history and doctor's policy drift, end to end (P2, AC4-AC10)."""
 import contextlib
 import json
+import random
 import sqlite3
 import subprocess
 import threading
@@ -212,6 +213,48 @@ class Revisions(Base):
         self.overrides_path(self.a).unlink()  # losing the file is not a way to drop the restrictions
         self.refused(self.apply(), "human approval")
         self.assertEqual(self.dump(self.a), before)
+
+    def test_property_no_sequence_of_operations_ever_loosens_a_project(self):
+        """Random applies and doctor results on two projects, judged only by comparing stored records."""
+        rnd = random.Random(16)
+        ids_ = {"alpha": self.a, "beta": self.register("b", "beta")}
+        s = registry.Store(self.db, V)
+        self.addCleanup(s.close)
+        profiles = [policy.read(V, ROOT / "policy", n, 1) for n in ("cli", "web-react", "generic")]
+        caps = profiles[0]["global"]["capabilities"]
+        done = {"apply": 0, "unchanged": 0, "refused": 0}
+        for _ in range(400):
+            ref, other = rnd.sample(sorted(ids_), 2)
+            before, neighbour = s.get(ref), s.get(other)
+            if rnd.random() < .1:
+                s.record_doctor(before, [])
+                continue
+            restrict = {"capabilities": rnd.sample(caps, rnd.randint(2, len(caps)))} if rnd.random() < .5 else {}
+            restrict["limits"] = {"max_attempts": rnd.randint(1, 3), "task_timeout_s": rnd.choice([600, 1800, 3600, 3600, 7200])}
+            restrict["add_required_checks"] = [a_check(n, app=rnd.choice("aaab")) for n in rnd.sample(["x", "y"], rnd.randint(0, 2))]
+            profile = rnd.choice(profiles)
+            if rnd.random() < .5:  # half of the time, a small step from the current state (sometimes the wrong way)
+                now, profile = before, profiles[0]
+                restrict = {"capabilities": [c for c in now["policy"]["capabilities"] or caps[:3] if c in caps[:3] and rnd.random() < .97],
+                            "limits": {**{k: now["limits"][k] for k in ("max_attempts", "task_timeout_s")},
+                                       "task_timeout_s": now["limits"]["task_timeout_s"] - rnd.randint(-5, 20)},
+                            "add_required_checks": now["policy"]["required_checks"]}
+            overrides = policy.parse(V, "overrides", json.dumps({"schema_version": 1, "project_id": ids_[ref], "restrict": restrict}).encode())
+            try:
+                done[s.apply_config(ref, profile, overrides)[0]] += 1
+            except (policy.PolicyError, registry.RegistryError):
+                done["refused"] += 1
+                self.assertEqual(s.get(ref), before)
+            now = s.get(ref)
+            self.assertEqual(s.get(other), neighbour)
+            if before["config"]["effective_config_hash"]:
+                self.assertLessEqual(set(now["policy"]["capabilities"]), set(before["policy"]["capabilities"]))
+                self.assertTrue(all(c in now["policy"]["required_checks"] for c in before["policy"]["required_checks"]))
+                self.assertTrue(all(now["limits"][k] <= before["limits"][k] for k in before["limits"]))
+            self.assertEqual((now["lifecycle"], now["merge"], now["config"]["approved_hash"], now["credentials"], now["agents"]),
+                             ("REGISTERED", {"mode": "human-only"}, None, {"worker": None, "gate": None}, before["agents"]))
+        self.assertGreater(done["apply"], 40, done)
+        self.assertGreater(done["refused"], 50, done)
 
     def test_racing_applies_leave_one_revision(self):
         cmd = [str(self.w.cli), "config", "apply", "--project", "alpha", "--profile", "cli@1", "--json"]
@@ -487,6 +530,9 @@ class Tampering(Base):
     def test_history_is_append_only(self):
         for s in ("UPDATE config_revisions SET inputs_json = '{}'", "DELETE FROM config_revisions",
                   "INSERT OR REPLACE INTO config_revisions SELECT project_id, revision, '{}' FROM config_revisions",
+                  "INSERT OR REPLACE INTO config_revisions (rowid, project_id, revision, inputs_json) SELECT rowid, project_id, 9, inputs_json FROM config_revisions",
+                  "INSERT OR REPLACE INTO project_revisions (rowid, project_id, revision, record_json, actor, reason, recorded_at) "
+                  "SELECT rowid, project_id, 9, record_json, actor, reason, recorded_at FROM project_revisions",
                   "INSERT OR REPLACE INTO project_revisions SELECT project_id, revision, '{}', actor, reason, recorded_at FROM project_revisions"):
             with self.assertRaises(sqlite3.IntegrityError):
                 self.sql(s)
@@ -541,7 +587,10 @@ class Isolation(Base):
 
     def test_a_malformed_row_of_a_neighbour_is_a_refusal_not_a_crash(self):
         self.apply("beta", "cli@1", check=True)
-        for bad in ("{", "null", "{}", '{"global": 1, "profile": 1}'):
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            zero = json.loads(c.execute("SELECT inputs_json FROM config_revisions").fetchone()[0])
+        zero["global"]["version"] = 0  # would otherwise hide the version already used from the rollback check
+        for bad in ("{", "null", "{}", '{"global": 1, "profile": 1}', json.dumps(zero)):
             self.tamper(("UPDATE config_revisions SET inputs_json = ?", (bad,)))
             for more in ([], ["--plan"]):
                 self.refused(self.apply("alpha", "cli@1", *more), "inconsistent")
