@@ -120,7 +120,10 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   milliseconds), copies the
   database and its WAL to a private temporary directory, and queries the copy. Committed records that
   are still in the WAL are therefore seen. If the locks cannot be had for about two seconds, if there is
-  a rollback journal, or if `TMPDIR` is inside `$GREENLIGHT_HOME`, the plan is refused.
+  a rollback journal, or if the temporary directory is not acceptable, the plan is refused. That
+  directory is `TMPDIR` (or `/tmp`); it must be outside `$GREENLIGHT_HOME` and outside every git
+  repository, and neither it nor its parents may be controlled by other users (a sticky `/tmp` is
+  fine). The copy itself is in a new `0700` directory there; a killed plan can leave it behind.
 
 ## Contract validator
 

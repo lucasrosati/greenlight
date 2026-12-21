@@ -237,6 +237,38 @@ class R1PlanSeesTheWal(Base):
         self.refused(p, "nothing was planned")
         self.assertEqual(self.w.ghome.stat().st_mtime_ns, before)
 
+    def test_the_copy_is_never_made_inside_a_git_repository(self):
+        """A plan killed half-way would leave a copy of the registry there."""
+        a = self.w.repo("a")
+        self.register(a, "alpha", check=True)
+        other = self.w.tmp / "elsewhere" / "other"  # not under an authorized root
+        other.mkdir(parents=True)
+        self.w.git("init", "-q", str(other))
+        bare = self.w.tmp / "elsewhere" / "bare.git"
+        self.w.git("init", "-q", "--bare", str(bare))
+        link = self.w.tmp / "innocent"
+        (a / "deep" / "tmp").mkdir(parents=True)
+        os.symlink(a / "deep" / "tmp", link)  # nothing in the link's own path looks like a repository
+        for tmp in (a, a / "deep" / "tmp", a / ".git", other, link, bare, bare / "objects"):
+            with self.subTest(str(tmp.relative_to(self.w.tmp))):
+                before = tmp.stat().st_mtime_ns
+                self.refused(self.register(a, "alpha", "--plan", TMPDIR=str(tmp)), "TMPDIR", "git repository")
+                self.assertEqual(tmp.stat().st_mtime_ns, before, "something was created there")
+
+    def test_the_copy_is_never_made_where_others_could_replace_it(self):
+        a = self.w.repo("a")
+        self.register(a, "alpha", check=True)
+        shared = self.w.tmp / "shared"
+        inner = shared / "inner"
+        inner.mkdir(parents=True)
+        for mode, tmp, ok in ((0o777, shared, False), (0o777, inner, False), (0o770, shared, False),
+                              (0o1777, shared, True), (0o1777, inner, True), (0o755, shared, True)):
+            with self.subTest(mode=oct(mode), tmp=tmp.name):
+                shared.chmod(mode)
+                p = self.register(a, "alpha", "--plan", TMPDIR=str(tmp))
+                self.assertEqual(p.returncode, 0, p.stderr) if ok else self.refused(p, "TMPDIR", "other users")
+        self.assertEqual([x.name for x in shared.iterdir()], ["inner"])
+
     def test_rollback_journal_is_refused(self):
         repo = self.w.repo("a")
         self.register(repo, "alpha", check=True)

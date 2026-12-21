@@ -17,6 +17,7 @@ import getpass
 import os
 import pathlib
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -410,6 +411,27 @@ def _read_committed(path):
         return main, wal
 
 
+def _private_tmp(home) -> pathlib.Path:
+    """TMPDIR (or /tmp), refused where a copy left by a killed plan would be exposed or out of place.
+
+    Not tempfile.gettempdir(): it writes a probe file in its candidates, the last being the working directory.
+    """
+    tmp = pathlib.Path(os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
+    for d in (tmp, *tmp.parents):
+        if d == home:
+            why = "inside GREENLIGHT_HOME, which a plan must not write to"
+        elif os.path.lexists(d / ".git") or all(os.path.lexists(d / n) for n in ("HEAD", "objects", "refs")):
+            why = f"inside the git repository {d}"
+        else:
+            st = os.stat(d)
+            sticky_or_closed = st.st_mode & stat.S_ISVTX or not st.st_mode & 0o022
+            if st.st_uid in (0, os.geteuid()) and sticky_or_closed:
+                continue
+            why = f"not private: other users control {d}"
+        raise RegistryError(f"the temporary directory (TMPDIR) is {why}; nothing was planned")
+    return tmp
+
+
 @contextlib.contextmanager
 def snapshot(path, attempts=40, pause=0.05):
     """A connection to a private copy of the committed state (database + WAL). GREENLIGHT_HOME is only read.
@@ -420,11 +442,8 @@ def snapshot(path, attempts=40, pause=0.05):
     path = pathlib.Path(path)
     home = pathlib.Path(os.path.realpath(path.parent))
 
-    # not tempfile.gettempdir(): it writes a probe file in its candidates, the last being the working directory
-    tmp_root = pathlib.Path(os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
-    if tmp_root == home or home in tmp_root.parents:
-        raise RegistryError("the temporary directory (TMPDIR) is inside GREENLIGHT_HOME, which a plan must not write to")
     try:
+        tmp_root = _private_tmp(home)
         for _ in range(attempts):
             try:
                 with _ONE_READER:
