@@ -420,7 +420,7 @@ def _private_tmp(home) -> pathlib.Path:
     for d in (tmp, *tmp.parents):
         if d == home:
             why = "inside GREENLIGHT_HOME, which a plan must not write to"
-        elif os.path.lexists(d / ".git") or all(os.path.lexists(d / n) for n in ("HEAD", "objects", "refs")):
+        elif os.path.lexists(d / ".git") or os.path.lexists(d / "HEAD") and os.path.lexists(d / "refs"):
             why = f"inside the git repository {d}"
         else:
             st = os.stat(d)

@@ -246,10 +246,13 @@ class R1PlanSeesTheWal(Base):
         self.w.git("init", "-q", str(other))
         bare = self.w.tmp / "elsewhere" / "bare.git"
         self.w.git("init", "-q", "--bare", str(bare))
+        no_objects = self.w.tmp / "elsewhere" / "no-objects.git"  # as with GIT_OBJECT_DIRECTORY
+        shutil.copytree(bare, no_objects)
+        shutil.rmtree(no_objects / "objects")
         link = self.w.tmp / "innocent"
         (a / "deep" / "tmp").mkdir(parents=True)
         os.symlink(a / "deep" / "tmp", link)  # nothing in the link's own path looks like a repository
-        for tmp in (a, a / "deep" / "tmp", a / ".git", other, link, bare, bare / "objects"):
+        for tmp in (a, a / "deep" / "tmp", a / ".git", other, link, bare, bare / "objects", no_objects):
             with self.subTest(str(tmp.relative_to(self.w.tmp))):
                 before = tmp.stat().st_mtime_ns
                 self.refused(self.register(a, "alpha", "--plan", TMPDIR=str(tmp)), "TMPDIR", "git repository")

@@ -155,6 +155,8 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
 - `.git/objects/info/alternates` (`git clone --shared`/`--reference`) and symlinks deeper inside
   `.git` are not refused: P1 reads no objects and no refs.
+- The temporary-directory check reads owner and mode, not ACLs: an ACL that lets another user rename
+  entries of a parent of `TMPDIR` is trusted.
 - `gh` keeps the operator's proxy settings; whoever can intercept that TLS connection is trusted.
 - State files are checked before SQLite opens them by path. A swap by the same user in between is not
   detected; `$GREENLIGHT_HOME` is private to that user.
