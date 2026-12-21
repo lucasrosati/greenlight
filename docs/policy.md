@@ -57,11 +57,16 @@ the definitions in `schemas/v1/project.schema.json`, which is unchanged.
 bin/greenlight config apply --project my-app --profile cli@1 --plan   # resolve and show; writes nothing
 bin/greenlight config apply --project my-app --profile cli@1          # record it as a new revision
 bin/greenlight config show --project my-app                           # effective configuration and hashes
-bin/greenlight config history --project my-app                        # every configuration, with its inputs
+bin/greenlight config history --project my-app                        # every configuration, oldest first
 bin/greenlight doctor --project my-app                                # identity (P1) and policy drift
 ```
 
-Applying the same configuration again is a no-op (`unchanged`).
+- Applying the same inputs again is a no-op (`unchanged`). Different inputs with the same result, such as an
+  override that repeats an inherited limit, are a new revision with the same hashes.
+- `--plan` changes nothing in `$GREENLIGHT_HOME`. Like `register --plan`, it reads a private temporary copy of
+  the database ([registry.md](registry.md#storage)).
+- `config history` shows revision, time, actor, global version, profile, overrides and both hashes. The full
+  policy documents of each revision stay in the database.
 
 ## Hashes
 
@@ -85,8 +90,9 @@ sets (capabilities, checks) are sorted first, so neither formatting nor order ch
 - **One way in.** The Registry refuses any other change to `config`, `policy`, `agents`, `limits`,
   `merge`, `credentials` or `base_branch`, and refuses to register a project with them already set.
 - **Recomputed on every read.** The inputs of each configuration are kept in `config_revisions`
-  (append-only, in the same transaction as the project revision). Every read resolves them again, and the
-  record must match exactly, otherwise the command is refused as inconsistent.
+  (append-only, in the same transaction as the project revision). Every read resolves the current ones again,
+  and the record must match exactly, otherwise the command is refused as inconsistent. Older revisions are
+  verified the same way by `config history`.
 
 ## Drift
 

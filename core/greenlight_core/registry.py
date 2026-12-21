@@ -73,6 +73,10 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   BEGIN SELECT RAISE(ABORT, 'config_revisions is append-only'); END""",
 """CREATE TRIGGER IF NOT EXISTS config_revisions_no_delete BEFORE DELETE ON config_revisions
   BEGIN SELECT RAISE(ABORT, 'config_revisions is append-only'); END""",
+# INSERT OR REPLACE deletes the old row without firing the delete triggers
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision)
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("project_revisions", "config_revisions")),
 ]
 
 
@@ -295,8 +299,8 @@ class Store:
     def record_doctor(self, rec, reasons):
         """Store what doctor observed about `rec`; BLOCKED when there are reasons, never unblocked."""
         def observe(r):
-            if r["config"] != rec["config"]:
-                raise RegistryError(f"the configuration of '{rec['alias']}' changed during the check; run doctor again")
+            if r["revision"] != rec["revision"]:
+                raise RegistryError(f"'{rec['alias']}' changed during the check; run doctor again")
             r["onboarding"]["doctor"] = {"status": "failing" if reasons else "ok", "observed_at": ids.now(), "reasons": reasons}
             if reasons:
                 r["lifecycle"], r["blocked_reasons"] = "BLOCKED", reasons
@@ -403,9 +407,13 @@ def next_config(conn, validator, ref, shipped, overrides):
     inputs = {**shipped, "overrides": overrides}
     for (known,) in conn.execute("SELECT DISTINCT inputs_json FROM config_revisions"):
         try:
-            policy.refuse_reissued(shipped, strictjson.loads(known))
-        except (TypeError, KeyError):
-            raise InconsistentRecord("the configuration history is inconsistent") from None
+            known = strictjson.loads(known)
+            versions = [known[k]["version"] for k in ("global", "profile")] + [known["profile"]["name"]]
+        except (TypeError, KeyError, ValueError):
+            versions = [None]
+        if [type(v) for v in versions] != [int, int, str]:
+            raise InconsistentRecord("the configuration history of this registry is inconsistent")
+        policy.refuse_reissued(shipped, known)
     new = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
     if current is not None:
         old = policy.resolve(validator, current, rec["project_id"], rec["base_branch"])
@@ -429,6 +437,8 @@ def config_history(conn, validator, ref):
             validator.check("project", then)
         except (TypeError, ValueError) as e:
             raise InconsistentRecord(f"{where}: its record is not valid ({e})") from None
+        if (then["project_id"], then["revision"]) != (rec["project_id"], revision):
+            raise InconsistentRecord(f"{where}: its record belongs to another project or revision")
         inputs = _check_config(validator, then, inputs_json, where)
         out.append({"revision": revision, "recorded_at": at, "actor": actor, "global_version": inputs["global"]["version"],
                     "profile": then["config"]["profile"], "overrides": inputs["overrides"],

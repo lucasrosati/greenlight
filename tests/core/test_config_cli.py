@@ -172,7 +172,7 @@ class OverridesFile(Base):
         doc = json.dumps({"schema_version": 1, "project_id": self.a, "restrict": {"limits": {"max_attempts": 1}}})
         for name in (f"overrides-{self.a}.json", "greenlight.json", "policy.json", ".greenlight.json"):
             (self.w.root / "a" / name).write_text(doc)
-        self.apply(check=True, MAX_ATTEMPTS="1", TASK_TIMEOUT_S="60", GREENLIGHT_POLICY=str(self.w.root / "a"))
+        self.apply(check=True, cwd=self.w.root / "a", MAX_ATTEMPTS="1", TASK_TIMEOUT_S="60", GREENLIGHT_POLICY=str(self.w.root / "a"))
         self.assertEqual(self.record()["limits"]["max_attempts"], 3)
 
     def test_invalid_overrides_write_nothing(self):
@@ -309,6 +309,12 @@ class Lifecycle(Base):
         with self.assertRaises(registry.RegistryError):
             s.record_doctor(old, [])
         self.assertEqual(self.record()["onboarding"]["doctor"]["status"], "unknown")
+        old = s.get("alpha")
+        self.overrides(self.a, limits={"max_attempts": 1}, add_required_checks=[])  # other inputs, same hashes
+        self.assertEqual(json.loads(self.apply(check=True).stdout)["effective_config_hash"], old["config"]["effective_config_hash"])
+        with self.assertRaises(registry.RegistryError):
+            s.record_doctor(old, ["late"])
+        self.assertEqual(self.record()["lifecycle"], "REGISTERED")
 
 
 class Drift(Base):
@@ -479,7 +485,9 @@ class Tampering(Base):
         self.refused(self.w.run("config", "history", "--project", "alpha"), "inconsistent")
 
     def test_history_is_append_only(self):
-        for s in ("UPDATE config_revisions SET inputs_json = '{}'", "DELETE FROM config_revisions"):
+        for s in ("UPDATE config_revisions SET inputs_json = '{}'", "DELETE FROM config_revisions",
+                  "INSERT OR REPLACE INTO config_revisions SELECT project_id, revision, '{}' FROM config_revisions",
+                  "INSERT OR REPLACE INTO project_revisions SELECT project_id, revision, '{}', actor, reason, recorded_at FROM project_revisions"):
             with self.assertRaises(sqlite3.IntegrityError):
                 self.sql(s)
 
@@ -522,6 +530,21 @@ class Isolation(Base):
         self.tamper(("UPDATE config_revisions SET inputs_json = (SELECT inputs_json FROM config_revisions WHERE project_id = ?) WHERE project_id = ?", (self.b, self.a)))
         self.refused(self.w.run("projects", "show", "alpha"), "inconsistent")
         self.record("beta")
+
+    def test_history_never_shows_another_projects_record(self):
+        for x in ("alpha", "beta"):
+            self.apply(x, "cli@1", check=True)
+        self.w.run("doctor", "--project", "beta", check=True)  # revision 2 is now only history
+        self.tamper(("UPDATE project_revisions SET record_json = (SELECT record_json FROM project_revisions WHERE project_id = ? AND revision = 2) "
+                     "WHERE project_id = ? AND revision = 2", (self.a, self.b)))
+        self.refused(self.w.run("config", "history", "--project", "beta"), "inconsistent")
+
+    def test_a_malformed_row_of_a_neighbour_is_a_refusal_not_a_crash(self):
+        self.apply("beta", "cli@1", check=True)
+        for bad in ("{", "null", "{}", '{"global": 1, "profile": 1}'):
+            self.tamper(("UPDATE config_revisions SET inputs_json = ?", (bad,)))
+            for more in ([], ["--plan"]):
+                self.refused(self.apply("alpha", "cli@1", *more), "inconsistent")
 
     def test_overrides_without_a_file_are_not_taken_from_a_neighbour(self):
         self.overrides(self.b, limits={"max_attempts": 1})

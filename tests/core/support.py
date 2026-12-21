@@ -97,8 +97,8 @@ class World:
         self.cli = copy / "bin" / "greenlight"
         return copy
 
-    def run(self, *args, check=False, **extra):
-        p = subprocess.run([str(self.cli), *args], capture_output=True, text=True, env=self.env(**extra), timeout=60)
+    def run(self, *args, check=False, cwd=None, **extra):
+        p = subprocess.run([str(self.cli), *args], cwd=cwd, capture_output=True, text=True, env=self.env(**extra), timeout=60)
         if check and p.returncode != 0:
             raise AssertionError(f"greenlight {' '.join(args)} -> {p.returncode}\n{p.stdout}\n{p.stderr}")
         return p

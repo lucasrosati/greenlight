@@ -216,7 +216,8 @@ class Documents(unittest.TestCase):
         for caps in (None, "pr-open", ["pr-open", "pr-open"], [None], ["merge"], {"pr-open": True}):
             with self.subTest(caps):
                 self.refused("overrides", overrides_doc(capabilities=caps))
-        for checks in (None, [{"name": "x"}], [{**a_check("x"), "optional": True}], [a_check("")], [a_check("x", path="ci.yml")]):
+        for checks in (None, [{"name": "x"}], [{**a_check("x"), "optional": True}], [a_check("")], [a_check("x", path="ci.yml")],
+                       [{"name": "x", "source": {**a_check("x")["source"], "workflow_from": "head"}}]):
             with self.subTest(checks):
                 self.refused("overrides", overrides_doc(add_required_checks=checks))
         for version in (True, 1.0, 2, "1", None):
@@ -264,6 +265,13 @@ class Hashes(unittest.TestCase):
                     resolve(g=global_doc(agents={"implementer": "codex", "reviewer": "claude"}))]
         self.assertEqual(len({v.config_hash for v in variants}), len(variants))
         self.assertEqual(len({v.policy_hash for v in variants}), 5)  # only the last four touch the policy
+
+    def test_a_policy_change_without_an_effective_change_still_changes_both_hashes(self):
+        o = overrides_doc(limits={"max_attempts": 2})
+        one, two = resolve(o=o), resolve(o=o, p=profile_doc(limits={"max_attempts": 2}))
+        self.assertEqual(one.doc["limits"], two.doc["limits"])
+        self.assertNotEqual(one.policy_hash, two.policy_hash)
+        self.assertNotEqual(one.config_hash, two.config_hash)
 
     def test_hash_covers_the_whole_effective_document_and_the_record_shows_it(self):
         e = resolve(o=overrides_doc(limits={"max_attempts": 2}))
