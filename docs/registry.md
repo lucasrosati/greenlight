@@ -80,8 +80,8 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   only if its columns, its `record_json` and the latest revision in its history agree. Otherwise
   the command is refused as inconsistent. Deduplication loads every project first, so an altered
   row cannot hide, and one inconsistent row stops registration. Nothing is repaired in P1.
-- **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root` or
-  `created_at`. `base_branch` and the policy fields change only through `config apply` ([policy.md](policy.md)).
+- **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root`,
+  `created_at` or `base_branch`. The policy fields change only through `config apply` ([policy.md](policy.md)).
 - **Untrusted environment and repository config:**
   - git runs without any of the caller's `GIT_*` variables, so `GIT_DIR`, `GIT_WORK_TREE` and the
     like cannot point it at another repository;
