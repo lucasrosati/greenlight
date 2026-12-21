@@ -207,7 +207,7 @@ def main(argv=None) -> int:
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except (EnvError, statefiles.StateError) as e:
+    except (EnvError, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,

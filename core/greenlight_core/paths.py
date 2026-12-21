@@ -12,7 +12,7 @@ import os
 import pathlib
 import stat
 
-from .gitio import GitError, git, has_config_include
+from .gitio import GitError, config_file, git
 
 
 class PathError(ValueError):
@@ -47,29 +47,35 @@ def authorized_roots(values, home, greenlight_home) -> list[pathlib.Path]:
 
 
 def _require_internal_metadata(checkout: pathlib.Path, env):
-    """Refuse git metadata that lives, or points, outside `checkout`. Reads no repository config first."""
+    """Refuse git metadata that lives, or points, outside `checkout`, before git runs in the repository."""
     gitdir = checkout / ".git"
     try:
-        mode = os.lstat(gitdir).st_mode
+        st = os.lstat(gitdir)
     except OSError:
         raise PathError(f"not a git repository top level (no .git directory in {checkout})") from None
-    if stat.S_ISLNK(mode):
+    if stat.S_ISLNK(st.st_mode):
         raise PathError(".git is a symlink; the repository's metadata must be inside the checkout")
-    if not stat.S_ISDIR(mode):
+    if not stat.S_ISDIR(st.st_mode):
         raise PathError(".git is a file (linked worktree, submodule or --separate-git-dir); register a main "
                         "working tree that holds its own metadata, not a worktree")
+    if st.st_uid != os.geteuid():  # git's own check is skipped when it is given an explicit --git-dir
+        raise PathError(".git belongs to another user")
     if os.path.lexists(gitdir / "commondir"):
         raise PathError(".git/commondir points to metadata outside the checkout")
-    for name in ("HEAD", "config", "config.worktree", "objects", "refs"):
+    for name in sorted(os.listdir(gitdir)):
         if not _within(_real(gitdir / name), gitdir):
             raise PathError(f".git/{name} is a symlink that leaves the checkout's metadata")
-    for name in ("config", "config.worktree"):
+    # settings that would take the identity from elsewhere; read from each file alone, includes not followed
+    for name, keys in (("config", "include(if)?|url"), ("config.worktree", "include(if)?|url|remote")):
+        if not os.path.lexists(gitdir / name):
+            continue
         try:
-            included = has_config_include(gitdir / name, env)
+            found = config_file(gitdir / name, ["--name-only", "--get-regexp", rf"^({keys})\."], env)
         except GitError:
             raise PathError(f"not a git repository with a readable .git/{name}: {checkout}") from None
-        if included:
-            raise PathError(f".git/{name} uses include.path/includeIf; its settings must not come from another file")
+        if found:
+            raise PathError(f".git/{name} sets {found.split()[0].split('.')[0]}.*; includes, URL rewrites and "
+                            "per-worktree remotes are not supported")
 
 
 def resolve_checkout(path: str, roots, greenlight_home, env) -> pathlib.Path:
@@ -86,18 +92,20 @@ def resolve_checkout(path: str, roots, greenlight_home, env) -> pathlib.Path:
     if real == root:
         raise PathError("an authorized root itself cannot be a project; register a repository inside it")
     _require_internal_metadata(real, env)
-    try:
-        bare = git(["rev-parse", "--is-bare-repository"], real, env).strip()
+    try:  # an explicit --git-dir: git must not climb to an enclosing repository
+        here = [f"--git-dir={real / '.git'}", "rev-parse"]
+        bare = git([*here, "--is-bare-repository"], real, env).strip()
+        out = git([*here, "--path-format=absolute", "--show-toplevel", "--git-common-dir"], real, env).splitlines() \
+            if bare == "false" else []
     except GitError:
         raise PathError(f"not a git repository: {real}") from None
-    if bare == "true":
+    if bare != "false":
         raise PathError("bare repositories cannot be registered")
-    out = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], real, env).splitlines()
-    if len(out) != 3:
+    if len(out) != 2:
         raise PathError("could not read the repository layout")
-    top, gitdir, common = (_real(x) for x in out)
+    top, common = (_real(x) for x in out)
     if top != real:
         raise PathError(f"not the top level of the repository (top level is {top})")
-    if gitdir != common:
-        raise PathError("this is a linked worktree; register the repository's main working tree, not a worktree")
+    if common != real / ".git":
+        raise PathError("the repository's metadata is outside the checkout (linked worktree?)")
     return real

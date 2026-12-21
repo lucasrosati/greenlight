@@ -490,6 +490,7 @@ class HostileEnvironment(Base):
     def test_unreadable_remote_config_fails_closed_not_provisional(self):
         repo = self.w.repo("a")
         self.w.git("config", "remote.origin.mirror", "not-a-bool", cwd=repo)
+        self.w.git("config", "--unset", "remote.origin.url", cwd=repo)
         p = self.register(repo, "alpha")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(self.w.db_files(), [])

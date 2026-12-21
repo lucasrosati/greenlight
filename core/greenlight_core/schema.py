@@ -27,7 +27,8 @@ SUPPORTED = _SUBSCHEMA | _SUBSCHEMA_LIST | _SUBSCHEMA_MAP | _SUBSCHEMA_OR_BOOL |
 FORMATS = {"date-time"}
 TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
 
-# Regex: JSON Schema patterns are ECMA-262 (no flags). This is an allowlist: only the forms parsed
+# Regex: JSON Schema patterns are ECMA-262 with Unicode semantics (the "u" flag; 2020-12 core 6.4), so
+# characters are code points, as in Python. This is an allowlist: only the forms parsed
 # below exist, and each one is *rebuilt* for Python (literals through re.escape) with its ECMA
 # meaning, so nothing Python-only can pass through. Supported: printable ASCII literals; the escapes
 # \d \D \w \W \s \S, \t \n \r \f \v and \ before a syntax character (plus \- in a class); `.`, `^`,
@@ -226,13 +227,18 @@ class Validator:
         self._patterns = {}
         for name, body in self.schemas.items():
             self._check(name, body, [name])
+        for name, body in self.schemas.items():
+            self._refuse_recursion(name, body, ())
 
     @classmethod
     def from_dir(cls, directory) -> "Validator":
         directory = pathlib.Path(directory)
         found = {}
         for f in sorted(directory.glob("*.schema.json")):
-            found[f.name[: -len(".schema.json")]] = strictjson.loads(f.read_text(encoding="utf-8"))
+            try:
+                found[f.name[: -len(".schema.json")]] = strictjson.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise SchemaError(f"{f.name}: not readable as JSON ({type(e).__name__})") from None
         if not found:
             raise SchemaError(f"no *.schema.json in {directory}")
         return cls(found)
@@ -264,13 +270,13 @@ class Validator:
             elif k == "$ref":
                 self._resolve(owner, v, loc)
             elif k == "format":
-                if v not in FORMATS:
+                if not isinstance(v, str) or v not in FORMATS:
                     raise UnsupportedKeyword(f"{'/'.join(loc)}: format '{v}' is not supported")
             elif k == "pattern":
                 self._compile(v, loc)
             elif k == "type":
                 types = v if isinstance(v, list) else [v]
-                if not types or any(t not in TYPES for t in types):
+                if not types or any(not isinstance(t, str) or t not in TYPES for t in types):
                     raise SchemaError(f"{'/'.join(loc)}: unknown type {v!r}")
             elif k == "required":
                 if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
@@ -290,14 +296,29 @@ class Validator:
         if "then" in s and "if" not in s:
             raise SchemaError(f"{'/'.join(where)}: 'then' without 'if'")
 
+    def _refuse_recursion(self, owner, s, open_refs):
+        """v1 has no recursive $ref, and one would let validation run forever: refused at load."""
+        if isinstance(s, list):
+            for x in s:
+                self._refuse_recursion(owner, x, open_refs)
+        elif isinstance(s, dict):
+            for k, v in s.items():
+                if k == "$ref":
+                    if (owner, v) in open_refs:
+                        raise UnsupportedKeyword(f"{owner}: recursive $ref {v!r} is not supported")
+                    target, sub = self._resolve(owner, v)
+                    self._refuse_recursion(target, sub, (*open_refs, (owner, v)))
+                elif k not in ("const", "enum"):
+                    self._refuse_recursion(owner, v, open_refs)
+
     def _compile(self, pattern, loc):
         if not isinstance(pattern, str):
             raise SchemaError(f"{'/'.join(loc)}: pattern must be a string")
         translated = _Pattern(pattern, "/".join(loc)).translate()
         try:
             self._patterns[pattern] = re.compile(translated)
-        except re.error as e:
-            raise SchemaError(f"{'/'.join(loc)}: invalid pattern {pattern!r}: {e}") from None
+        except (re.error, OverflowError, RecursionError) as e:
+            raise SchemaError(f"{'/'.join(loc)}: invalid pattern ({type(e).__name__})") from None
 
     def _resolve(self, owner, ref, loc=None):
         m = _REF.fullmatch(ref) if isinstance(ref, str) else None

@@ -80,7 +80,7 @@ class R1PlanSeesTheWal(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(json.loads(p.stdout)["action"], "refuse")
 
-    def test_wal_left_by_a_killed_writer_is_read_and_left_alone(self):
+    def killed_writer_leaves_beta_in_the_wal(self):
         self.register(self.w.repo("a"), "alpha", check=True)
         b = self.repo_b()
         rec = self.candidate(b, "beta")
@@ -90,6 +90,10 @@ class R1PlanSeesTheWal(Base):
         p = subprocess.run([sys.executable, "-B", "-c", code, str(self.db), str(ROOT / "schemas" / "v1"), json.dumps(rec)],
                            env={**self.w.env(), "PYTHONPATH": str(ROOT / "core")}, timeout=60)
         self.assertEqual(p.returncode, 9)
+        return b, rec
+
+    def test_wal_left_by_a_killed_writer_is_read_and_left_alone(self):
+        b, rec = self.killed_writer_leaves_beta_in_the_wal()
         before = self.w.snapshot()
         self.assertIn("greenlight.db-wal", before)
         out = json.loads(self.register(b, "beta", "--plan", "--json", check=True).stdout)
@@ -102,14 +106,66 @@ class R1PlanSeesTheWal(Base):
         self.register(b, "beta", "--plan", check=True)
         self.assertEqual(sorted(p.name for p in self.w.tmp.iterdir()), before)
 
-    def test_state_that_never_settles_is_refused_not_guessed(self):
+    def other_process(self, *statements):
+        """Run SQL on the registry in another process (file locks are per process)."""
+        code = ("import sqlite3, sys, json; c = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=0); "
+                "print(json.dumps([c.execute(q).fetchall() for q in sys.argv[2:]])); c.close()")
+        p = subprocess.run([sys.executable, "-c", code, str(self.db), *statements], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def during_the_read(self, action):
+        """Call action() once, with the locks held, right after the database bytes were read."""
+        original, done = registry._read_all, []
+
+        def hooked(fd):
+            data = original(fd)
+            if not done:
+                done.append(1)
+                action()
+            return data
+        registry._read_all = hooked
+        self.addCleanup(setattr, registry, "_read_all", original)
+
+    def test_no_checkpoint_can_run_while_the_state_is_read(self):
+        """The unsound case of reading twice: a checkpoint rewriting the database under the reader."""
+        self.killed_writer_leaves_beta_in_the_wal()
+        # a live connection in another process, so that a checkpoint is possible at all
+        alive = subprocess.Popen([sys.executable, "-c", (
+            "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('SELECT * FROM meta').fetchall(); "
+            "print('ready', flush=True); sys.stdin.read()"), str(self.db)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(alive.communicate)
+        self.assertEqual(alive.stdout.readline().strip(), "ready")
+        seen = []
+        self.during_the_read(lambda: seen.append(self.other_process("PRAGMA wal_checkpoint(TRUNCATE)")[0][0][0]))
+        with registry.snapshot(self.db) as conn:
+            aliases = [p["alias"] for p in registry.load_all(conn, VALIDATOR)]
+        self.assertEqual(seen, [1], "the checkpoint must be told the database is busy")
+        self.assertEqual(aliases, ["alpha", "beta"])
+
+    def test_a_writer_that_appears_and_leaves_during_the_read_is_noticed(self):
         self.register(self.w.repo("a"), "alpha", check=True)
-        original, n = registry._read_state, iter(range(10**6))
-        registry._read_state = lambda path: (original(path)[0], str(next(n)).encode())
-        self.addCleanup(setattr, registry, "_read_state", original)
-        with self.assertRaises(registry.RegistryError):
-            with registry.snapshot(self.db):
-                self.fail("an unstable state must not produce a snapshot")
+        self.assertFalse(self.db.with_name("greenlight.db-shm").exists())
+        self.during_the_read(lambda: self.other_process(
+            "INSERT INTO meta VALUES ('late', 'commit')", "PRAGMA wal_checkpoint(TRUNCATE)"))
+        with registry.snapshot(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key = 'late'").fetchall(), [("commit",)])
+
+    def test_state_locked_exclusively_is_refused_not_guessed(self):
+        repo = self.w.repo("a")
+        self.register(repo, "alpha", check=True)
+        with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+            c.execute("PRAGMA locking_mode = EXCLUSIVE")
+            c.execute("INSERT INTO meta VALUES ('x', 'y')")
+            self.refused(self.register(repo, "alpha", "--plan"), "try again")
+        self.register(repo, "alpha", "--plan", check=True)
+
+    def test_plan_does_not_use_greenlight_home_as_its_temporary_directory(self):
+        repo = self.w.repo("a")
+        self.register(repo, "alpha", check=True)
+        before = self.w.ghome.stat().st_mtime_ns
+        self.refused(self.register(repo, "alpha", "--plan", TMPDIR=str(self.w.ghome)), "TMPDIR")
+        self.assertEqual(self.w.ghome.stat().st_mtime_ns, before)
 
     def test_rollback_journal_is_refused(self):
         repo = self.w.repo("a")
@@ -151,11 +207,12 @@ class R2GitMetadataStaysInside(Base):
 
     def test_metadata_inside_git_dir_pointing_outside(self):
         ext = self.external()
-        for name in ("config", "HEAD", "objects", "refs"):
+        (ext / ".git" / "remotes").mkdir()
+        for name in ("config", "HEAD", "objects", "refs", "remotes", "logs"):
             with self.subTest(name):
                 checkout = self.w.repo(f"link-{name.lower()}", node_id=None)
                 target = checkout / ".git" / name
-                shutil.rmtree(target) if target.is_dir() else target.unlink()
+                shutil.rmtree(target) if target.is_dir() else target.unlink(missing_ok=True)
                 os.symlink(ext / ".git" / name, target)
                 self.assert_refused_before_identity(checkout, name)
 
@@ -172,6 +229,51 @@ class R2GitMetadataStaysInside(Base):
                 checkout = self.w.repo(f"inc-{i}", remote=None)
                 self.w.git("config", key, str(ext / ".git" / "config"), cwd=checkout)
                 self.assert_refused_before_identity(checkout, "include")
+
+    def test_incomplete_git_directory_does_not_fall_back_to_the_enclosing_repository(self):
+        """root/outer is a repository; outer/inner has an empty .git: git would climb to outer."""
+        outer = self.w.repo("outer")
+        inner = outer / "inner"
+        (inner / ".git").mkdir(parents=True)
+        log = []
+        original = paths.git
+        paths.git = lambda args, cwd, env, **k: log.append(original(args, cwd, env, **k)) or log[-1]
+        self.addCleanup(setattr, paths, "git", original)
+        roots = paths.authorized_roots([str(self.w.root)], home=self.w.home, greenlight_home=self.w.ghome)
+        with self.assertRaises(paths.PathError):
+            paths.resolve_checkout(str(inner), roots, greenlight_home=self.w.ghome, env=self.w.env())
+        self.assertEqual(log, [], "git answered from the enclosing repository")
+        self.assert_refused_before_identity(inner, "not a git repository")
+
+    def test_identity_never_comes_from_the_users_git_config(self):
+        self.w.node_ids["synthetic/external"] = "R_external"
+        (self.w.home / ".gitconfig").write_text(
+            '[remote "origin"]\n\turl = https://github.com/synthetic/external.git\n'
+            '[url "https://github.com/synthetic/external"]\n\tinsteadOf = https://github.com/synthetic/fixture-a\n')
+        bare = json.loads(self.register(self.w.repo("none", remote=None), "none", "--plan", "--json", check=True).stdout)
+        self.assertEqual(bare["record"]["repo"]["canonical_remote"], "local/none")
+        a = json.loads(self.register(self.w.repo("a"), "alpha", "--plan", "--json", check=True).stdout)
+        self.assertEqual(a["record"]["repo"]["canonical_remote"], "github.com/synthetic/fixture-a")
+
+    def test_repository_config_that_rewrites_or_splits_the_origin(self):
+        for i, (key, value, word) in enumerate((
+                ("url.https://github.com/synthetic/external.insteadOf", "https://github.com/synthetic/", "url."),
+                ("remote.origin.url", "https://github.com/synthetic/second.git", "exactly one"))):
+            with self.subTest(key):
+                checkout = self.w.repo(f"rw-{i}")
+                self.w.git("config", "--add", key, value, cwd=checkout)
+                self.assert_refused_before_identity(checkout, word)
+        checkout = self.w.repo("wt-config")
+        self.w.git("config", "extensions.worktreeConfig", "true", cwd=checkout)
+        self.w.git("config", "--worktree", "remote.origin.url", "https://github.com/synthetic/external.git", cwd=checkout)
+        self.assert_refused_before_identity(checkout, "config.worktree")
+
+    def test_legacy_remotes_file_never_supplies_the_origin(self):
+        checkout = self.w.repo("a", remote=None)
+        self.w.git("config", "remote.origin.tagOpt", "--no-tags", cwd=checkout)
+        (checkout / ".git" / "remotes").mkdir()
+        (checkout / ".git" / "remotes" / "origin").write_text("URL: https://github.com/synthetic/external.git\n")
+        self.assert_refused_before_identity(checkout, "exactly one")
 
     def test_registered_project_whose_metadata_moves_out_is_blocked_by_doctor(self):
         for i, breaks in enumerate((
@@ -422,6 +524,23 @@ class R4RecordsAreConsistent(Base):
                 self.sql("UPDATE projects SET record_json = ?", bad)
                 self.refused(self.w.run("projects", "list"), "inconsistent")
 
+    def test_project_row_rolled_back_to_an_older_revision(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            old = c.execute("SELECT lifecycle, revision, record_json, updated_at FROM projects").fetchone()
+        store = self.store()
+        store.set_lifecycle("alpha", "BLOCKED", ["drift"])
+        store.close()
+        self.sql("UPDATE projects SET lifecycle = ?, revision = ?, record_json = ?, updated_at = ?", *old)
+        self.assert_no_read_trusts_it()
+
+    def test_history_without_its_project(self):
+        self.sql("DROP TRIGGER projects_no_delete")
+        self.sql("DELETE FROM projects")
+        for args in (["projects", "list"], ["register", "--repo", str(self.repo), "--name", "alpha"],
+                     ["register", "--repo", str(self.repo), "--name", "alpha", "--plan"]):
+            with self.subTest(args[:2]):
+                self.refused(self.w.run(*args), "inconsistent")
+
     def test_ready_forged_in_every_copy_is_still_refused(self):
         """Columns, record and a new history revision all agree on READY (CHECK constraints switched off)."""
         h = "sha256:" + "a" * 64
@@ -551,6 +670,38 @@ class R5RegexAllowlist(unittest.TestCase):
                 self.assertEqual(v.errors("t", s), [], (pattern, s))
             for s in no:
                 self.assertNotEqual(v.errors("t", s), [], (pattern, s))
+
+
+    def test_patterns_match_code_points_like_the_u_flag(self):
+        """JSON Schema 2020-12 core 6.4: patterns are Unicode (the "u" flag), not UTF-16 code units."""
+        self.assertEqual(self.compile(r"^.$").errors("t", "\U0001F600"), [])
+        self.assertNotEqual(self.compile(r"^..$").errors("t", "\U0001F600"), [])
+
+    def test_malformed_schemas_are_schema_errors(self):
+        for body in ({"format": []}, {"type": [[]]}, {"type": {}}, {"pattern": "(" * 600 + "a" + ")" * 600},
+                     {"pattern": 3}, {"$ref": []}, {"required": [1]}, {"properties": []}):
+            with self.subTest(str(body)[:40]), self.assertRaises(schema.SchemaError):
+                schema.Validator({"t": {"$schema": schema.DRAFT, **body}})
+
+    def test_recursive_refs_are_refused_at_load(self):
+        for defs in ({"a": {"$ref": "#/$defs/a"}}, {"a": {"allOf": [{"$ref": "#/$defs/b"}]}, "b": {"$ref": "#/$defs/a"}},
+                     {"a": {"properties": {"x": {"$ref": "#/$defs/a"}}}}):
+            with self.subTest(str(defs)), self.assertRaises(schema.UnsupportedKeyword):
+                schema.Validator({"t": {"$schema": schema.DRAFT, "$defs": defs, "$ref": "#/$defs/a"}})
+
+    def test_unreadable_contracts_are_an_environment_error(self):
+        w = World()
+        self.addCleanup(w.close)
+        for text in ("{", '{"$schema": "other"}', '{"$schema": "%s", "anyOf": []}' % schema.DRAFT):
+            with self.subTest(text):
+                copy = w.tmp / "copy"
+                for d in ("bin", "core", "schemas"):
+                    shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
+                (copy / "schemas" / "v1" / "event.schema.json").write_text(text)
+                p = subprocess.run([str(copy / "bin" / "greenlight"), "projects", "list"], capture_output=True, text=True, env=w.env())
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                shutil.rmtree(copy)
 
 
 class R5Config(Base):

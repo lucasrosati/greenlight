@@ -268,7 +268,8 @@ _MIRRORED = {
     "checkout_root": lambda r: r["checkout_root"], "lifecycle": lambda r: r["lifecycle"],
     "revision": lambda r: r["revision"], "created_at": lambda r: r["created_at"], "updated_at": lambda r: r["updated_at"],
 }
-_SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.record_json FROM projects p "
+_SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.record_json, "
+           "(SELECT max(revision) FROM project_revisions h WHERE h.project_id = p.project_id) FROM projects p "
            "LEFT JOIN project_revisions v ON v.project_id = p.project_id AND v.revision = p.revision")
 
 
@@ -280,7 +281,7 @@ def _coherent_repo(repo):
 
 def _load(validator, row):
     """The record of a _SELECT row, only if columns, record_json, contract and history agree."""
-    *columns, record_json, revision_json = row
+    *columns, record_json, revision_json, latest = row
     where = f"project {columns[1]!r} is inconsistent"
     try:
         rec = strictjson.loads(record_json)
@@ -292,6 +293,8 @@ def _load(validator, row):
         raise InconsistentRecord(f"{where}: columns and record disagree on {', '.join(wrong)}")
     if record_json != revision_json:
         raise InconsistentRecord(f"{where}: the record is not the one in its history (revision {rec['revision']})")
+    if rec["revision"] != latest:
+        raise InconsistentRecord(f"{where}: its history already has revision {latest}")
     if not _coherent_repo(rec["repo"]):
         raise InconsistentRecord(f"{where}: owner/name and canonical_remote disagree")
     if rec["lifecycle"] not in P1_STORABLE:
@@ -300,6 +303,9 @@ def _load(validator, row):
 
 
 def load_all(conn, validator):
+    lost = conn.execute("SELECT project_id FROM project_revisions EXCEPT SELECT project_id FROM projects").fetchone()
+    if lost:
+        raise InconsistentRecord(f"the registry is inconsistent: {lost[0]} has a history but no project")
     return [_load(validator, r) for r in conn.execute(_SELECT + " ORDER BY p.alias")]
 
 
@@ -323,46 +329,112 @@ def find_conflicts(conn, validator, rec):
 
 
 # -------------------------------------------------------------------- reading without any effect (--plan)
-def _read_state(path):
-    """(database bytes, WAL bytes or None), read in that order."""
-    path = pathlib.Path(path)
-    statefiles.check_database(path)
-    if os.path.lexists(path.with_name(path.name + "-journal")):
-        raise RegistryError("the registry database has a rollback journal (initialization in progress or interrupted); nothing was planned")
-    main = statefiles.read(path)
+# Lock bytes of SQLite's own protocol (os_unix.c, wal.c; https://sqlite.org/walformat.html, "Locks")
+_DB_SHARED = (0x40000002, 510)  # a shared lock here: nobody can delete the WAL, or write outside WAL mode
+_SHM_CKPT = (121, 1)  # a shared lock here: nobody can checkpoint, the only way WAL mode writes the database
+
+
+class _Busy(Exception):
+    pass
+
+
+def _lock_shared(fd, region):
+    start, length = region
     try:
-        wal = statefiles.read(path.with_name(path.name + "-wal"))
-    except FileNotFoundError:
-        wal = None
-    return main, wal
+        fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB, length, start)
+    except OSError:
+        raise _Busy from None
+
+
+def _read_all(fd) -> bytes:
+    """The whole file through fd itself: closing even a dup() would drop this process's locks on it."""
+    parts, offset = [], 0
+    while part := os.pread(fd, 1 << 20, offset):
+        parts.append(part)
+        offset += len(part)
+    return b"".join(parts)
+
+
+def _read_committed(path):
+    """(database bytes, WAL bytes or None) of one committed state, or _Busy. Only reads and shared locks.
+
+    While both locks are held the database file cannot change: in WAL mode only a checkpoint writes it.
+    Then any copy of the WAL gives a commit: SQLite uses only the frames whose salts and checksums
+    continue its header, and a WAL is restarted only after all of it is in the database. Without a -shm
+    file nobody is connected; one that shows up during the read (it cannot be deleted under our lock)
+    means somebody connected, and the read is repeated with its checkpoint lock.
+    """
+    def name(suffix):
+        return path.with_name(path.name + suffix)
+
+    with contextlib.ExitStack() as fds:  # closing any descriptor of a file drops its locks: only at the end
+        def opened(p):
+            try:
+                fd = statefiles.open_checked(p, os.O_RDONLY)
+            except FileNotFoundError:
+                return None
+            fds.callback(os.close, fd)
+            return fd
+
+        statefiles.check_database(path)
+        init = opened(name(".init.lock"))  # taken exclusively while the schema is being created
+        if init is not None:
+            try:
+                fcntl.flock(init, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                raise _Busy from None
+        db = opened(path)
+        if db is None:
+            raise RegistryError("the registry database disappeared; nothing was planned")
+        _lock_shared(db, _DB_SHARED)
+        if os.path.lexists(name("-journal")):
+            raise RegistryError("the registry database has a rollback journal (interrupted initialization); nothing was planned")
+        shm = opened(name("-shm"))
+        if shm is not None:
+            _lock_shared(shm, _SHM_CKPT)
+        main = _read_all(db)
+        try:
+            wal = statefiles.read(name("-wal"))
+        except FileNotFoundError:
+            wal = None
+        if shm is None and os.path.lexists(name("-shm")):
+            raise _Busy
+        return main, wal
 
 
 @contextlib.contextmanager
-def snapshot(path, attempts=20, pause=0.05):
+def snapshot(path, attempts=40, pause=0.05):
     """A connection to a private copy of the committed state (database + WAL). GREENLIGHT_HOME is only read.
 
-    SQLite cannot read a live WAL database without effects: immutable=1 ignores the WAL (and so
-    committed records), and mode=ro may create or keep -wal/-shm. Instead the pair is read twice and
-    used only if both reads are identical. If the WAL did not change from the first read to the
-    second, the database bytes read in between can differ from a commit only by pages being
-    checkpointed out of that same WAL, which the copied WAL supplies again. If there is no WAL,
-    identical bytes mean no checkpoint wrote to the file. A state that does not settle is refused.
+    SQLite itself cannot open a live WAL database without effects: immutable=1 ignores the WAL (and so
+    committed records), and mode=ro may create or keep -wal/-shm. A state that stays locked is refused.
+    Not for a process that has the database open: closing our descriptors would drop SQLite's locks.
     """
+    path = pathlib.Path(path)
+    home = pathlib.Path(os.path.realpath(path.parent))
+
+    def outside_home(d):
+        d = pathlib.Path(os.path.realpath(d))
+        if d == home or home in d.parents:
+            raise RegistryError("the temporary directory (TMPDIR) is inside GREENLIGHT_HOME, which a plan must not write to")
+        return d
+    for v in ("TMPDIR", "TEMP", "TMP"):  # before gettempdir(), which writes a probe file in them
+        outside_home(os.environ.get(v) or "/")
+    tmp_root = outside_home(tempfile.gettempdir())
     try:
-        previous = _read_state(path)
         for _ in range(attempts):
-            current = _read_state(path)
-            if current == previous:
+            try:
+                main, wal = _read_committed(path)
                 break
-            previous = current
-            time.sleep(pause)
+            except _Busy:
+                time.sleep(pause)
         else:
-            raise RegistryError("the registry is being written and could not be read consistently; try again")
-        with tempfile.TemporaryDirectory(prefix="greenlight-plan-") as tmp:  # 0700
-            copy = pathlib.Path(tmp).resolve() / "greenlight.db"
-            copy.write_bytes(current[0])
-            if current[1] is not None:
-                copy.with_name("greenlight.db-wal").write_bytes(current[1])
+            raise RegistryError("the registry is in use and could not be read consistently; try again")
+        with tempfile.TemporaryDirectory(prefix="greenlight-plan-", dir=tmp_root) as tmp:  # 0700
+            copy = pathlib.Path(tmp) / "greenlight.db"
+            copy.write_bytes(main)
+            if wal is not None:
+                copy.with_name("greenlight.db-wal").write_bytes(wal)
             conn = sqlite3.connect(copy)
             try:
                 version = conn.execute("SELECT value FROM meta WHERE key = 'db_schema_version'").fetchone()

@@ -1,7 +1,7 @@
 """Read-only git plumbing for the Registry.
 
-Only commands that neither run hooks nor touch the network are used (`rev-parse`, `config`,
-`ls-remote --get-url`). Untrusted inputs are neutralized:
+Only commands that neither run hooks nor touch the network are used (`rev-parse`, `config --file`).
+Untrusted inputs are neutralized:
 - the caller's GIT_* variables are dropped (GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR could point git at
   another repository; GIT_TRACE*/GIT_CONFIG_PARAMETERS could log or inject config);
 - fsmonitor and hooks are disabled on the command line, which overrides the repository's config;
@@ -50,26 +50,25 @@ def git(args, cwd, env, timeout=20) -> str:
     return out
 
 
-def has_config_include(config_file, env) -> bool:
-    """Whether a config file has include.path/includeIf. Run outside any repository, without following them."""
-    if not os.path.lexists(config_file):
-        return False
-    rc, _ = run(["config", "--file", str(config_file), "--no-includes", "--name-only", "--get-regexp",
-                 r"^include(if)?\."], "/", env)
+def config_file(config, args, env):
+    """`git config` on one file only: no repository, user or system config, and no includes followed."""
+    rc, out = run(["config", "--file", str(config), "--no-includes", *args], "/", env)
     if rc not in (0, 1):
-        raise GitError(f"git config failed (exit {rc}) while checking {os.path.basename(config_file)}")
-    return rc == 0
+        raise GitError(f"git config failed (exit {rc}) while reading {os.path.basename(config)}")
+    return out if rc == 0 else None
 
 
-def origin_url(cwd, env) -> str | None:
-    """The fetch URL git would use for `origin` (insteadOf applied, no network), or None when the
-    repository has no `remote.origin.*` at all. Any other failure is an error, never "no remote"."""
-    rc, _ = run(["config", "--name-only", "--get-regexp", r"^remote\.origin\."], cwd, env)
-    if rc == 1:
+def origin_url(checkout, env) -> str | None:
+    """remote.origin.url of the checkout's own .git/config, or None when it has no `remote.origin.*`.
+
+    Read from that file alone, so the identity cannot come from the user's or system's git config
+    (remote.*, url.*.insteadOf) or from a legacy .git/remotes file. Any failure is an error, never
+    "no remote", and so is an origin without exactly one URL.
+    """
+    config = os.path.join(checkout, ".git", "config")
+    if config_file(config, ["--name-only", "--get-regexp", r"^remote\.origin\."], env) is None:
         return None
-    if rc != 0:
-        raise GitError(f"git config failed (exit {rc}) while reading remote.origin")
-    url = git(["ls-remote", "--get-url", "origin"], cwd, env).strip()
-    if not url:
-        raise GitError("remote.origin exists but has no URL")
-    return url
+    urls = (config_file(config, ["--null", "--get-all", "remote.origin.url"], env) or "").split("\0")[:-1]
+    if len(urls) != 1 or not urls[0]:
+        raise GitError("remote.origin must have exactly one URL")
+    return urls[0]

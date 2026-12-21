@@ -50,9 +50,14 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   repository and before GitHub is asked. Refused:
   - `.git` as a symlink or as a file (worktree, submodule, `git init --separate-git-dir`);
   - `.git/commondir`;
-  - `HEAD`, `config`, `config.worktree`, `objects` or `refs` resolving outside `.git`;
-  - a repository config that uses `include.path` or `includeIf`.
+  - any entry of `.git` (`HEAD`, `config`, `objects`, `refs`, `hooks`, …) that is a symlink leaving `.git`;
+  - a `.git` owned by another user, or an incomplete one (git is given that exact directory and
+    never climbs to an enclosing repository);
+  - a repository config that uses `include.path`, `includeIf` or `url.*`, or a per-worktree remote.
 - **Remote (`origin`):**
+  - `remote.origin.url` is read from the checkout's own `.git/config` and nowhere else: a remote or an
+    `insteadOf` in the user's or system's git config never defines the identity. An `origin` without
+    exactly one URL is refused;
   - `https://github.com/…`, `ssh://git@github.com/…` and `git@github.com:…` all become
     `github.com/<owner>/<name>`;
   - other hosts, look-alike hosts, `http`, `file` and local paths are refused;
@@ -72,7 +77,7 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 - **Contract:** every record is validated against `schemas/v1/project.schema.json` before it is
   written, and again when read.
 - **Consistency:** every read (`list`, `show`, `doctor`, deduplication, `--plan`) returns a project
-  only if its columns, its `record_json` and its current revision in the history agree. Otherwise
+  only if its columns, its `record_json` and the latest revision in its history agree. Otherwise
   the command is refused as inconsistent. Deduplication loads every project first, so an altered
   row cannot hide, and one inconsistent row stops registration. Nothing is repaired in P1.
 - **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root` or
@@ -110,10 +115,11 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   must be regular files of `$GREENLIGHT_HOME`. A symlink (dangling or not), a FIFO, a directory or a
   file with a second hard link is refused before anything opens it or changes its mode.
 - `config.json` is strict JSON: no duplicate keys, and `schema_version` is the integer `1`.
-- `register --plan` creates and changes nothing in `$GREENLIGHT_HOME`. It reads the database and its
-  WAL twice, uses them only if both reads are identical, and queries a private temporary copy that
-  is deleted at the end. Committed records that are still in the WAL are therefore seen. A state that
-  does not settle, or a rollback journal, is refused.
+- `register --plan` creates and changes nothing in `$GREENLIGHT_HOME`. It takes shared locks with
+  SQLite's own protocol, so no checkpoint can rewrite the database while it is read, copies the
+  database and its WAL to a private temporary directory, and queries the copy. Committed records that
+  are still in the WAL are therefore seen. If the locks cannot be had for about two seconds, if there is
+  a rollback journal, or if `TMPDIR` is inside `$GREENLIGHT_HOME`, the plan is refused.
 
 ## Contract validator
 
@@ -125,11 +131,12 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 - It rejects at load time:
   - any other keyword;
   - any `format` other than `date-time`;
-  - external `$ref`s;
+  - external or recursive `$ref`s;
   - any regex form outside an allowlist: printable ASCII literals; `\d \D \w \W \s \S`,
     `\t \n \r \f \v`, and `\` before a syntax character; `.` `^` `$`; capturing groups; `|`;
     `? * + {n} {n,} {n,m}`, optionally lazy; and classes of literals, ranges and `\d \w \s`.
-- Patterns keep their ECMA-262 meaning, the JSON Schema dialect. They are rebuilt for Python:
+- Patterns keep their ECMA-262 meaning with the `u` flag, the JSON Schema dialect: characters are code
+  points. They are rebuilt for Python:
   - `$` is the end of input (Python's `$` would also match before a final newline);
   - `.` excludes the ECMA line terminators;
   - `\d` and `\w` are ASCII;
@@ -142,8 +149,9 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 
 - Defaults for config, policy and agents are placeholders until P2. They grant no capability.
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
-- `.git/objects/info/alternates` (`git clone --shared`/`--reference`) is not refused: P1 reads no
-  objects.
+- `.git/objects/info/alternates` (`git clone --shared`/`--reference`) and symlinks deeper inside
+  `.git` are not refused: P1 reads no objects and no refs.
+- `gh` keeps the operator's proxy settings; whoever can intercept that TLS connection is trusted.
 - State files are checked before SQLite opens them by path. A swap by the same user in between is not
   detected; `$GREENLIGHT_HOME` is private to that user.
 - `--plan` reads a snapshot. A registration that commits concurrently can still change the outcome of
