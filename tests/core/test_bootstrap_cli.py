@@ -72,7 +72,7 @@ class Discover(Base):
         self.assertEqual(out["discovery_hash"], policy.digest(out["discovery"]))
         self.assertEqual(out["discovery"]["tools"], ["go"])
         text = self.discover()
-        for part in ("cli@1", "go test ./...", "go.mod", "no lint command", "no CI workflow"):
+        for part in ("cli@1", "go test ./...", "  go.mod: github.com/spf13/cobra\n", "no lint command", "no CI workflow"):
             self.assertIn(part, text)
 
     def test_an_ambiguous_stack_is_an_answer_not_an_error(self):

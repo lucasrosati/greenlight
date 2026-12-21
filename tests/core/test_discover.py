@@ -226,7 +226,7 @@ class Ambiguity(Tree):
         self.undecided({"package.json": npm(workspaces=["apps/*"])}, "unknown")
         self.undecided({"package.json": npm(workspaces=[]), "apps/web/package.json": npm(dependencies=REACT)}, "ambiguous", "web-react")
 
-        for cargo, status in (("[workspace]\nmembers = []\n", "recommended"), ('[workspace]\n[package]\nname = "x"\n', "ambiguous"), ('[package]\nname = "x"\n', "ambiguous")):
+        for cargo, status in (("[workspace]\nmembers = []\n", "recommended"), ("[profile.release]\n", "ambiguous"), ('[workspace]\n[package]\nname = "x"\n', "ambiguous"), ('[package]\nname = "x"\n', "ambiguous")):
             self.assertEqual(self.recommended({"Cargo.toml": cargo, "api/Cargo.toml": '[dependencies]\nserde = "1"\naxum = "0.8"\n'})[0], status)
 
     def test_development_dependencies_do_not_define_the_stack(self):
