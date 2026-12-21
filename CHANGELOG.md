@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Added (#18, P3):** read-only onboarding of a registered project. `bin/greenlight bootstrap discover` reports the
+  stack, the build/lint/test/verify commands and what is missing; `init --plan` prints a deterministic, hashed
+  Bootstrap Plan with the profile, the configuration `config apply` would record, and the exact text of each
+  file. Nothing of the project runs, `.env*` files are never opened and nothing is written. A profile is
+  recommended only when all the evidence agrees; otherwise a human decides with `--profile`. There is no
+  apply yet. `schemas/v1` and the legacy runner are unchanged. See [docs/bootstrap.md](docs/bootstrap.md).
 - **Added (#16, P2):** effective configuration per project from three restrict-only layers: global
   minimum policy (`policy/global.json`), versioned profiles (`policy/profiles/`) and operator overrides.
   `bin/greenlight config apply` (with `--plan`), `config show` and `config history`; deterministic

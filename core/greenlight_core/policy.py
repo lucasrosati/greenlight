@@ -13,7 +13,9 @@ import copy
 import dataclasses
 import functools
 import hashlib
+import os
 import pathlib
+import re
 
 from . import schema, strictjson
 
@@ -127,6 +129,15 @@ def read(contracts, directory, profile, version) -> dict:
     if (doc["name"], doc["version"]) != (profile, version):
         raise PolicyError(f"profile: {profile}.v{version}.json declares {doc['name']} version {doc['version']}")
     return {"global": load("global", directory / "global.json"), "profile": doc}
+
+
+def latest(directory) -> dict:
+    """The newest version of every profile shipped with Greenlight, by name."""
+    found = [re.fullmatch(r"([a-z-]+)\.v([1-9][0-9]{0,5})\.json", n) for n in os.listdir(pathlib.Path(directory) / "profiles")]
+    versions = {}
+    for m in filter(None, found):
+        versions[m[1]] = max(int(m[2]), versions.get(m[1], 0))
+    return versions
 
 
 def relaxations(above: dict, below: dict) -> list[str]:
