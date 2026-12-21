@@ -51,7 +51,7 @@ Their versions are not checked, and neither is whether `pytest` or `ruff` is ins
 A profile is **recommended** only when every component points to the same one. Otherwise no profile is chosen:
 
 - `ambiguous`: more than one profile fits, or one fits but something else could not be classified (an unknown
-  library, a framework without a profile, an unsupported or invalid manifest, a symlink that may be a directory);
+  library, a framework without a profile, an unsupported or invalid manifest, a symlink that is not to a file beside it);
 - `unknown`: nothing points to a profile, as in an empty repository.
 
 `questions` says what could not be classified.
@@ -91,7 +91,7 @@ the approved one. Any change to an input above changes the hash.
 | `CLAUDE.md` | a line `@AGENTS.md` |
 
 A skipped file is not an input: P4 leaves it alone, and only its digest is recorded when it could be read.
-Actions are `create`, `modify` (append, or replace only the block), `unchanged` and `skip` (a symlink, not UTF-8,
+Actions are `create`, `modify` (append, or replace only the block), `unchanged` and `skip` (a symlink, a second hard link, not UTF-8,
 damaged markers or CRLF inside the block, or too large). Existing text is kept. Once the files are written as shown, a new plan has nothing left to do.
 
 The plan is an internal document of the core; `schemas/v1` is unchanged. `onboarding.plan_hash` of the project
@@ -103,6 +103,8 @@ contract stays `null` until P4.
   parsed, only searched, so an invalid one is not noticed. The plan shows the evidence for a human to check.
 - Components more than two levels down are not seen, and neither are directories with the names left out above.
 - Package aliases (`"x": "npm:express@5"`, `package = "axum"`) are not resolved.
+- `bin/greenlight` itself finds `dirname` and Python through the caller's `PATH`, as in every command since P1. Do not put
+  a checkout first in it.
 - Uncommitted files count: discovery reads the working tree, not a commit.
 - No CI workflow is generated; its absence is only reported.
 - Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which P4 must catch.

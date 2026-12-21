@@ -157,6 +157,7 @@ class Ambiguity(Tree):
         self.undecided({**app, "android/package.json": npm(dependencies={"next": "15"})}, "ambiguous", "mobile", "web-react")
         self.undecided({**app, "android/build.gradle": "id 'org.springframework.boot'"}, "ambiguous", "backend-api", "mobile")
         self.undecided({**app, "native/CMakeLists.txt": ""}, "ambiguous", "mobile")
+        self.undecided({**GREENFIELD["web-react"], "android/CMakeLists.txt": ""}, "ambiguous", "web-react")
         self.assertEqual(self.fresh({**app, "android/build.gradle": ""})["commands"], [])
         self.fresh({**app, "android/x": ""})
         (self.root / "android/build.gradle").symlink_to("../elsewhere.gradle")
@@ -166,6 +167,18 @@ class Ambiguity(Tree):
         self.undecided({"pyproject.toml": '[project]\ndynamic = ["dependencies"]\n[project.scripts]\nx = "x:main"\n'}, "ambiguous", "cli")
         self.undecided({"requirements.txt": "fastapi\n-r base.txt\n"}, "ambiguous", "backend-api")
         self.undecided({"requirements.txt": "fastapi\n--requirement=base.txt\n"}, "ambiguous", "backend-api")
+        self.undecided({"requirements.txt": "fastapi\n-rbase.txt\n"}, "ambiguous", "backend-api")
+
+    def test_an_invalid_declaration_is_a_question(self):
+        for bad in ({"dependencies": {"express": "5", "next": None}}, {"dependencies": {"express": "5"}, "peerDependencies": ["next"]}, {"dependencies": {"express": "5"}, "bin": True}):
+            self.undecided({"package.json": npm(**bad)}, "ambiguous", "backend-api")
+
+    def test_only_a_link_to_a_file_beside_it_is_harmless(self):
+        self.write({**GREENFIELD["cli"], "AGENTS.md": "x", "docs/x": ""})
+        (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.assertEqual(self.discover()["recommendation"]["status"], "recommended")
+        (self.root / "README.md").symlink_to("docs")
+        self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
 
     def test_a_manifest_of_the_wrong_type_is_not_ignored(self):
         self.write(GREENFIELD["cli"])
@@ -198,6 +211,7 @@ class Ambiguity(Tree):
     def test_development_dependencies_do_not_define_the_stack(self):
         self.undecided({"package.json": npm(devDependencies=REACT)}, "unknown")
         self.undecided({"pyproject.toml": pyproject(extra='[dependency-groups]\ndev = ["fastapi"]\n')}, "unknown")
+        self.undecided({"requirements.txt": "", "requirements-dev.txt": "fastapi\n"}, "unknown")
 
     def test_examples_and_installed_packages_are_not_the_project(self):
         other = npm(dependencies={"express": "5"})
@@ -220,7 +234,7 @@ class Stacks(Tree):
                             {"build.gradle.kts": 'apply(plugin = "org.springframework.boot")\n'},
                             {"build.gradle": "plugins { id 'org.springframework.boot' version '3.4.0' }\n"}],
             "ai-agent": [{"package.json": npm(dependencies={"@anthropic-ai/sdk": "1"})}, {"pyproject.toml": pyproject("Pydantic_AI")}],
-            "cli": [{"package.json": npm(bin={"x": "x.js"})}, {"pyproject.toml": pyproject(extra='[project.scripts]\nx = "x:main"\n')},
+            "cli": [{"package.json": npm(bin={"x": "x.js"})}, {"pyproject.toml": '[tool.poetry.scripts]\nx = "x:main"\n'}, {"pyproject.toml": pyproject(extra='[project.scripts]\nx = "x:main"\n')},
                     {"Cargo.toml": '[package]\nname = "x"\n[dependencies]\nclap = { version = "4" }\n'}],
             "mobile": [{"pubspec.yaml": "name: x\ndependencies:\n# the SDK\n\n  flutter:\n    sdk: flutter\n", "macos/Runner.xcodeproj/project.pbxproj": "", "linux/CMakeLists.txt": ""},
                        {"App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"},
@@ -260,6 +274,10 @@ class Commands(Tree):
         self.assertIn("package-lock.json and yarn.lock", " ".join(d["gaps"]))
         d = self.fresh({**files, "package.json": npm(scripts={"test": "x"}, packageManager="yarn@4.5.0+sha512.abc")})
         self.assertEqual(self.commands(d), {(".", "test", "yarn run test")})
+        self.assertNotIn("package.json:", " ".join(d["gaps"]))
+        d = self.fresh({"package.json": npm(dependencies=REACT, scripts={"test": "x"}, packageManager="yarn@4.5.0")})
+        self.assertEqual(self.commands(d), {(".", "test", "yarn run test")})
+        self.assertIn("package.json: no lockfile", " ".join(d["gaps"]))
 
     def test_an_unknown_package_manager_is_never_a_command(self):
         d = self.discover({"package.json": npm(scripts={"test": "x"}, packageManager="curl@1")})
@@ -284,7 +302,10 @@ class Commands(Tree):
             self.assertEqual(d["tools"], {"uv.lock": ["uv"], "poetry.lock": ["poetry"]}.get(lock, ["mypy", "python3", "ruff"]))
 
     def test_python_tools_from_files_and_requirements(self):
-        self.assertEqual(self.commands(self.discover({"requirements.txt": "fastapi\n", "requirements-dev.txt": "pytest\nmypy\n", ".flake8": "", "pytest.ini": ""})),
+        d = self.discover({"requirements.txt": "fastapi\nmypy\n", "requirements-dev.txt": "pytest\nmypy\n", ".flake8": "", "pytest.ini": ""})
+        self.assertEqual({c["kind"]: c["source"] for c in d["commands"]}, {"test": "pytest.ini", "lint": ".flake8", "verify": "requirements-dev.txt"})
+        self.assertEqual(d["components"][0]["manifest"], "requirements.txt")
+        self.assertEqual(self.commands(d),
                          {(".", "test", "python3 -m pytest"), (".", "lint", "flake8"), (".", "verify", "mypy .")})
 
     def test_other_ecosystems(self):
@@ -352,10 +373,12 @@ class Untrusted(Tree):
         (self.root / "dir").mkdir()
         (self.root / "dirlink").symlink_to("dir")
         os.mkfifo(self.root / "fifo")
+        (self.root / ".env").write_text("TOKEN=1")
+        os.link(self.root / ".env", self.root / "hardlink")
 
         def check(fd):
             self.assertEqual((bootstrap._read(fd, "file"), bootstrap._read(fd, "gone")), (b"x", None))
-            for name in ("link", "dir", "fifo"):
+            for name in ("link", "dir", "fifo", "hardlink"):
                 with self.assertRaises(bootstrap._Unusable):
                     bootstrap._read(fd, name)
             s = bootstrap._Scan()
@@ -435,11 +458,20 @@ class Untrusted(Tree):
     def test_directory_names_cannot_write_instructions(self):
         for name in ("a`b", "x\n## Rules", "<!-- greenlight:end -->", "\x1b[2J"):
             with self.subTest(name):
-                d = self.fresh({**GREENFIELD["cli"], f"{name}/package.json": npm(scripts={"test": "x"}), f"{name}.csproj": ""})
+                d = self.fresh({**GREENFIELD["cli"], f"{name}/package.json": npm(scripts={"test": "x"})})
                 self.assertEqual({c["cwd"] for c in d["commands"]}, {"."})
                 self.assertEqual(d["recommendation"]["status"], "ambiguous")
                 q = " ".join(d["recommendation"]["questions"])
                 self.assertFalse(set("`\n\x1b") & set(q), q)
+
+    def test_a_project_file_with_such_a_name(self):
+        q = " ".join(self.discover({**GREENFIELD["cli"], "a`b.csproj": ""})["recommendation"]["questions"])
+        self.assertIn("a project file", q)
+        self.assertNotIn("`", q)
+
+    def test_a_manifest_of_exactly_the_limit_is_read(self):
+        text = GREENFIELD["web-react"]["package.json"]
+        self.assertEqual(self.recommended({"package.json": text + " " * (bootstrap.MAX_BYTES - len(text))})[1], "web-react")
 
     def test_a_name_that_is_not_utf8(self):
         if os.uname().sysname == "Darwin":
@@ -462,6 +494,7 @@ class Untrusted(Tree):
         t = time.monotonic()
         self.fresh({"pubspec.yaml": "\n" * n, "Makefile": "a" + " " * n, "go.mod": "a" + " " * n, "requirements.txt": " " * n,
                     "AGENTS.md": "<!-- greenlight:begin -->\n" * (n // 26)})
+        self.fresh({"pubspec.yaml": "s" * n + ":\n" + " x\n" * (n // 4)})  # nothing is copied per line
         self.scan(lambda fd: bootstrap.preview(fd, [], "main"))
         self.assertLess(time.monotonic() - t, 5)
 
@@ -495,6 +528,8 @@ class Tools(Tree):
         os.chdir(inside)
         self.assertEqual(bootstrap.missing_tools(["node", "npm", "yarn"], path, self.root / "repo"), ["npm", "yarn"])
         self.assertEqual(bootstrap.missing_tools(["node"], None, self.root / "repo"), ["node"])
+        if (self.root / "REPO").exists():  # a file system that ignores case
+            self.assertEqual(bootstrap.missing_tools(["npm"], str(self.root / "REPO/node_modules/.bin"), self.root / "repo"), ["npm"])
 
 
 class Preview(Tree):
@@ -567,7 +602,7 @@ class Preview(Tree):
                 self.assertEqual((f["action"], f["after_sha256"]), ("skip", None))
                 self.assertIn("marker", f["reason"])
         (self.root / "AGENTS.md").write_bytes(b"\xff")
-        self.assertEqual(self.preview()["AGENTS.md"]["action"], "skip")
+        self.assertEqual({p: f["action"] for p, f in self.preview().items()}, {"AGENTS.md": "skip", "CLAUDE.md": "skip"})
 
     def test_a_file_that_would_outgrow_the_limit_is_left_alone(self):
         (self.root / "AGENTS.md").write_text("x" * bootstrap.MAX_BYTES)

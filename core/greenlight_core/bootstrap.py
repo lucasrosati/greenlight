@@ -57,9 +57,7 @@ _TEXT = {  # manifests that are not data formats: the declarations that count
     "gradle": [(re.compile(_PLUGIN % (r"com\.android\.", r"com\.android\.", r"android\."), re.M), "android gradle plugin", "mobile"),
                (re.compile(_PLUGIN % (r"org\.springframework\.boot", r"org\.springframework\.boot", "spring"), re.M), "spring boot", "backend-api")],
     "xcode": [(re.compile(r"IPHONEOS_DEPLOYMENT_TARGET[ \t]*="), "iOS target", "mobile")],
-    "flutter": [(re.compile(r"^dependencies:flutter:sdk: flutter$", re.M), "flutter", "mobile")],
 }
-_LINKED_DOCS = {"AGENTS.md", "CLAUDE.md", "README.md"}  # links to these are common and say nothing about the stack
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)|//[^\n]*", re.S)
 _GRADLE = ("build.gradle", "build.gradle.kts")
 _UNSUPPORTED = {"Gemfile", "composer.json", "pom.xml", "mix.exs", "build.sbt", "CMakeLists.txt", "Package.swift", "deno.json"}
@@ -98,8 +96,9 @@ def _read(fd, name) -> bytes | None:
     except OSError:
         raise _Unusable("is a symlink or cannot be opened") from None
     try:
-        if not stat.S_ISREG(os.fstat(f).st_mode):
-            raise _Unusable("is not a regular file")
+        st = os.fstat(f)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:  # a second name could be that of a secret
+            raise _Unusable("is not a regular file, or has another hard link")
         with os.fdopen(f, "rb", closefd=False) as file:
             data = file.read(MAX_BYTES + 1)
     finally:
@@ -132,17 +131,16 @@ def _go_requires(text):
             yield (words[0] if inside else "".join(words[1:2])).strip('"`')
 
 
-def _yaml_paths(text):
-    """Each line of a pubspec as `section:package:entry`, for block style only."""
-    section = package = ""
+def _uses_flutter(text):
+    """dependencies / flutter / `sdk: flutter` in a pubspec, in block style only."""
+    where = []
     for line in text.splitlines():
-        entry, indent = line.strip(), len(line) - len(line.lstrip(" "))
-        if entry and not entry.startswith("#"):
-            if indent == 0:
-                section, package = entry, ""
-            elif indent == 2:
-                package = entry
-            yield section + package + entry
+        if line.strip() and not line.lstrip().startswith("#"):
+            depth = (len(line) - len(line.lstrip(" "))) // 2
+            where = [*where[:depth], line.strip()]
+            if where == ["dependencies:", "flutter:", "sdk: flutter"]:
+                return True
+    return False
 
 
 def _table(x):
@@ -196,9 +194,10 @@ class _Scan:
                 self.questions.append(f"{_at(path, _shown(name))}: is not the type of file it should be; not read")
             elif stat.S_ISDIR(mode):
                 dirs.append(name)
-            elif stat.S_ISLNK(mode) and name not in _LINKED_DOCS:
+            elif stat.S_ISLNK(mode):
                 links.append(name)
         self.names[path] = regular
+        links = [n for n in links if not _beside(fd, n, regular)]
         self.markers += [_at(path, n) for n in regular & _MARKERS]
         platforms = self.manifests(fd, path, regular, native)
         for name in dirs + links:
@@ -207,8 +206,6 @@ class _Scan:
                 continue
             if not _safe(name):
                 self.questions.append(f"{path}: has a directory or link whose name cannot be shown safely; not looked at")
-            elif name in links:
-                self.questions.append(f"{_at(path, name)}: is a symlink; not followed")
             elif bundle:
                 self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcode", native))
             else:
@@ -219,7 +216,7 @@ class _Scan:
         try:
             sub = os.open(name, _DIR, dir_fd=fd)
         except OSError:
-            self.questions.append(f"{at}: could not be opened; not looked at")
+            self.questions.append(f"{at}: is a symlink or cannot be opened; not looked at")
             return
         try:
             visit(sub, at)
@@ -292,7 +289,7 @@ class _Scan:
                     self.command(path, kind, _at(path, name), run, kind)
         if "Makefile" in names:
             self.make(fd, path)
-        for name in sorted(names):
+        for name in names:
             if (name in _UNSUPPORTED or name.endswith(_UNSUPPORTED_SUFFIX)) and not (native and name in _NATIVE):
                 self.questions.append(f"{_at(path, _shown(name))}: discovery does not support this kind of project")
         return platforms
@@ -301,8 +298,11 @@ class _Scan:
         text = self.text(fd, path, name)
         if text is None:
             return False
-        text = "\n".join(_yaml_paths(text)) if kind == "flutter" else _COMMENT.sub(" ", text)
-        signals = [(found, profile) for pattern, found, profile in _TEXT[kind] if pattern.search(text)]
+        if kind == "flutter":
+            signals = [("flutter", "mobile")] if _uses_flutter(text) else []
+        else:
+            text = _COMMENT.sub(" ", text)
+            signals = [(found, profile) for pattern, found, profile in _TEXT[kind] if pattern.search(text)]
         self.component(kind, _at(path, name), signals, neutral=native)
         return bool(signals)
 
@@ -317,8 +317,14 @@ class _Scan:
         mobile = any(p == "mobile" for _, p in signals)
         if mobile:  # react-dom is how a mobile app also renders on the web
             signals.discard(("react-dom", "web-react"))
-        if doc.get("bin"):
+        if doc.get("bin") and isinstance(doc["bin"], (str, dict)):
             signals.add(("bin", "cli"))
+        elif doc.get("bin"):
+            self.questions.append(f"{at}: bin is not valid")
+        for k in ("dependencies", "optionalDependencies", "peerDependencies"):
+            declared = doc.get(k) or {}
+            if not isinstance(declared, dict) or not all(isinstance(v, str) for v in declared.values()):
+                self.questions.append(f"{at}: {k} is not valid")
         workspace = bool(doc.get("workspaces")) or "pnpm-workspace.yaml" in self.names[path]
         self.component("npm", at, signals, neutral=workspace and not runtime)
         pm = self.package_manager(path, at, doc, bool(runtime or _table(doc.get("devDependencies"))))
@@ -328,22 +334,20 @@ class _Scan:
         return _PLATFORMS["npm"] if mobile else set()
 
     def package_manager(self, path, at, doc, installs):
+        near = (self.names.get(d, set()) & set(_LOCKS) for d in [path, *_parents(path)])  # a workspace keeps one lockfile at its root
+        locks = sorted(next(filter(None, near), ()))
+        if installs and not locks:
+            self.gaps.append(f"{at}: no lockfile")
         declared = doc.get("packageManager")
         if declared is not None:
             m = re.match(r"(npm|yarn|pnpm|bun)@", declared) if isinstance(declared, str) else None
             if not m:
                 self.gaps.append(f"{at}: packageManager is not npm, yarn, pnpm or bun; its scripts are not listed as commands")
             return m and m[1]
-        for d in [path, *_parents(path)]:  # a workspace keeps one lockfile at its root
-            locks = sorted(self.names.get(d, set()) & set(_LOCKS))
-            if len({_LOCKS[n] for n in locks}) > 1:
-                self.gaps.append(f"{at}: conflicting lockfiles {' and '.join(locks)}; its scripts are not listed as commands")
-                return None
-            if locks:
-                return _LOCKS[locks[0]]
-        if installs:
-            self.gaps.append(f"{at}: no lockfile; npm is assumed")
-        return "npm"
+        if len({_LOCKS[n] for n in locks}) > 1:
+            self.gaps.append(f"{at}: conflicting lockfiles {' and '.join(locks)}; its scripts are not listed as commands")
+            return None
+        return _LOCKS[locks[0]] if locks else "npm"
 
     def python(self, fd, path, names):
         manifest = _at(path, "pyproject.toml" if "pyproject.toml" in names else "requirements.txt")
@@ -364,7 +368,7 @@ class _Scan:
             found = {**dict.fromkeys(deps, _at(path, name)), **found}
             if name == "requirements.txt":
                 runtime |= deps
-                if re.search(r"^[ \t]*(?:-r|--requirement)\b", text, re.M):
+                if re.search(r"^[ \t]*(?:-r|--requirement)", text, re.M):
                     self.questions.append(f"{_at(path, name)}: includes another requirements file, which is not read")
         if "dependencies" in _strings(project.get("dynamic")):
             self.questions.append(f"{manifest}: its dependencies are declared elsewhere")
@@ -419,12 +423,20 @@ class _Scan:
 
     def make(self, fd, path):
         rules = re.findall(r"^([A-Za-z0-9_.][A-Za-z0-9_. \t-]*)::?(?![:=])", self.text(fd, path, "Makefile") or "", re.M)
-        for target in sorted({t for r in rules for t in r.split()} & set(_SCRIPTS)):
+        for target in {t for r in rules for t in r.split()} & set(_SCRIPTS):
             self.command(path, _SCRIPTS[target], _at(path, "Makefile"), "make", target)
 
 
 def _at(path, name):
     return name if path == "." else f"{path}/{name}"
+
+
+def _beside(fd, name, files):
+    """Whether a link names a file of its own directory, such as CLAUDE.md -> AGENTS.md. Only the link is read."""
+    try:
+        return os.readlink(name, dir_fd=fd) in files
+    except OSError:
+        return False
 
 
 def _parents(path):
@@ -462,11 +474,15 @@ def discover(fd, project_gaps=()) -> dict:
     }
 
 
+def _inside(path, checkout) -> bool:
+    """By file identity: the same directory can be spelled in more than one way."""
+    real = pathlib.Path(os.path.realpath(path))
+    return any(os.path.exists(p) and os.path.samefile(p, checkout) for p in (real, *real.parents))
+
+
 def _host_path(path, checkout) -> str:
     """PATH without relative directories and without any inside the checkout: its programs are the project's."""
-    root = pathlib.Path(os.path.realpath(checkout))
-    return os.pathsep.join(d for d in (path or "").split(os.pathsep)
-                           if os.path.isabs(d) and not pathlib.Path(os.path.realpath(d)).is_relative_to(root))
+    return os.pathsep.join(d for d in (path or "").split(os.pathsep) if os.path.isabs(d) and not _inside(d, checkout))
 
 
 def missing_tools(tools, path, checkout) -> list[str]:
@@ -534,9 +550,8 @@ def preview(fd, commands, base_branch) -> list[dict]:
             out.append(_edit(path, _read(fd, path), block, managed))
         except _Unusable as e:
             out.append(_entry(path, "skip", str(e)))
-            if path == "AGENTS.md":  # it may lead to CLAUDE.md itself
-                out.append(_entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped"))
-                break
+        if path == "AGENTS.md" and out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
+            return [*out, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
     return out
 
 
@@ -544,16 +559,16 @@ def preview(fd, commands, base_branch) -> list[dict]:
 def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
     """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
-    env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}
-    for program in ("git", gh_bin):  # the host's, never the project's
-        found = shutil.which(program, path=env["PATH"])
-        if found and pathlib.Path(os.path.realpath(found)).is_relative_to(root):
-            raise BootstrapError(f"{os.path.basename(program)} is a program inside the checkout; it is not run")
     try:
         fd = os.open(root, _DIR)
     except OSError as e:
         raise BootstrapError(f"the checkout of '{rec['alias']}' cannot be opened ({e.strerror})") from None
     try:
+        env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}
+        for program in ("git", gh_bin):  # the host's, never the project's
+            found = shutil.which(program, path=env["PATH"])
+            if found and _inside(found, root):
+                raise BootstrapError(f"{os.path.basename(program)} is a program inside the checkout; it is not run")
         reasons = identity.recheck(rec, roots, home, env, gh_bin)
         if reasons:
             raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
