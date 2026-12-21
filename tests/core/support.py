@@ -1,0 +1,122 @@
+"""Test worlds for the core: temporary HOME and GREENLIGHT_HOME, an authorized root with synthetic
+git repositories, and a fail-closed `gh` shim. Nothing reads the caller's HOME, credentials or network."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CLI = ROOT / "bin" / "greenlight"
+
+GH_SHIM = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    # Fail-closed gh stand-in: answers only `api repos/<owner>/<name> --jq .node_id` from SHIM_NODE_IDS.
+    import json, os, sys
+    log = os.environ.get("SHIM_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(" ".join(sys.argv[1:]) + "\\n")
+    a = sys.argv[1:]
+    ids = json.loads(os.environ.get("SHIM_NODE_IDS", "{}"))
+    # exactly: api --hostname github.com repos/<owner>/<name> --jq .node_id (the host is pinned)
+    if len(a) == 6 and a[:3] == ["api", "--hostname", "github.com"] and a[3].startswith("repos/") \
+            and a[4:] == ["--jq", ".node_id"]:
+        repo = a[3][len("repos/"):]
+        if repo in ids:
+            print(ids[repo])
+            sys.exit(0)
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("SHIM_REFUSED"):
+        with open(os.environ["SHIM_REFUSED"], "a") as f:
+            f.write(" ".join(a) + "\\n")
+    print("gh-shim: refused", file=sys.stderr)
+    sys.exit(97)
+''')
+
+
+class World:
+    """One isolated world. Call close() (tests use addCleanup)."""
+
+    def __init__(self, node_ids=None, roots=("dev",)):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-")).resolve()
+        self.home = self.tmp / "home"
+        self.ghome = self.tmp / "state" / "greenlight"
+        self.bin = self.tmp / "bin"
+        for d in (self.home, self.bin):
+            d.mkdir(parents=True)
+        self.roots = []
+        for r in roots:
+            p = self.tmp / r
+            p.mkdir(parents=True)
+            self.roots.append(p)
+        self.root = self.roots[0] if self.roots else None
+        self.node_ids = dict(node_ids or {})
+        gh = self.bin / "gh"
+        gh.write_text(GH_SHIM)
+        gh.chmod(0o755)
+        self.refused = self.tmp / "gh-refused.log"
+        self.gitconfig = self.tmp / "gitconfig"
+        self.gitconfig.write_text("[user]\n\tname = greenlight-test\n\temail = test@example.invalid\n"
+                                  "[init]\n\tdefaultBranch = main\n")
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------------ environment
+    def env(self, **extra):
+        path = os.pathsep.join([str(self.bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+                                os.path.dirname(shutil.which("git")),
+                                os.path.dirname(sys.executable)])
+        e = {
+            "PATH": path, "HOME": str(self.home), "TMPDIR": str(self.tmp), "LANG": "C", "LC_ALL": "C",
+            "GREENLIGHT_HOME": str(self.ghome), "GREENLIGHT_PYTHON": sys.executable,
+            "GH_BIN": str(self.bin / "gh"),
+            "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
+            "SHIM_NODE_IDS": json.dumps(self.node_ids), "SHIM_REFUSED": str(self.refused),
+        }
+        e.update(extra)
+        return e
+
+    def configure(self, roots=None):
+        self.ghome.mkdir(parents=True, exist_ok=True)
+        cfg = {"schema_version": 1, "authorized_roots": [str(r) for r in (roots if roots is not None else self.roots)]}
+        (self.ghome / "config.json").write_text(json.dumps(cfg))
+
+    def run(self, *args, check=False, **extra):
+        p = subprocess.run([str(CLI), *args], capture_output=True, text=True, env=self.env(**extra), timeout=60)
+        if check and p.returncode != 0:
+            raise AssertionError(f"greenlight {' '.join(args)} -> {p.returncode}\n{p.stdout}\n{p.stderr}")
+        return p
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=self.env(),
+                              check=True).stdout.strip()
+
+    # ------------------------------------------------------------------ fixtures
+    def repo(self, rel, remote="https://github.com/synthetic/fixture-a.git", node_id="R_synthA", commit=True):
+        path = self.root / rel if not os.path.isabs(str(rel)) else pathlib.Path(rel)
+        path.mkdir(parents=True)
+        self.git("init", "-q", str(path))
+        if commit:
+            (path / "README.md").write_text("synthetic fixture\n")
+            self.git("add", "README.md", cwd=path)
+            self.git("commit", "-q", "-m", "fixture", cwd=path)
+        if remote:
+            self.git("remote", "add", "origin", remote, cwd=path)
+        if remote and node_id:
+            from greenlight_core import canon  # noqa: PLC0415 — only to key the shim
+            r = canon.canonical_remote(remote)
+            self.node_ids[f"{r.owner}/{r.name}"] = node_id
+        return path
+
+    def db_files(self):
+        return sorted(p for p in self.ghome.glob("greenlight.db*")) if self.ghome.exists() else []
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in self.db_files()}

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Added (#14, P1):** the Project Registry and the single CLI `bin/greenlight` (`register`
+  with `--plan`, `projects list/show`, `doctor`). Python ≥ 3.11 standard library only, SQLite in
+  WAL mode outside repositories, one transaction with unique keys for deduplication, append-only
+  revisions, no path to `READY`. Paths must resolve inside an explicitly authorized root (no
+  traversal, external symlinks, linked worktrees or bare repositories); remotes canonicalize to
+  `github.com/<owner>/<name>` and credentials in URLs are never kept. Every record is validated
+  by a stdlib validator for the exact JSON Schema subset of `schemas/v1`, which rejects anything
+  else; the 57-case conformance matrix from A2 is now data in `tests/contracts/v1-cases.json`.
+  See [docs/registry.md](docs/registry.md). The legacy runner is unchanged.
 - **Tests (#13):** the open findings F2–F6 of the v0.3.1 baseline are reproduced against the
   unchanged runner by `tests/harness/findings-xfail.sh`, as explicit expected failures: each one
   reports `xfail` only when the defect is positively observed, XPASS (secure behavior observed)

@@ -24,6 +24,10 @@ jobs:
           shellcheck -S error tests/contracts/check-schemas.sh
       - name: schemas and examples are structurally consistent
         run: bash tests/contracts/check-schemas.sh
+      - name: Python >= 3.11 for the core
+        run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
+      - name: contract validator and the 57-case conformance matrix (stdlib, no ajv)
+        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest -v tests.core.test_schema
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -36,14 +40,18 @@ jobs:
       # `bash -n a b c` only parses a (the rest become its arguments): check each script on its own
       - name: bash -n (each script)
         run: |
-          for f in greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh; do
+          for f in greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh bin/greenlight; do
             bash -n "$f" || { echo "::error file=$f::syntax error"; exit 1; }
             echo "ok $f"
           done
       - name: shellcheck (errors only)
-        run: shellcheck -S error -x greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh
+        run: shellcheck -S error -x greenlight.sh lib/checks.sh lib/orca.sh examples/smoke/*.sh scripts/*.sh tests/harness/lib.sh tests/harness/legacy-e2e.sh tests/harness/findings-xfail.sh tests/harness/shims/gh tests/harness/shims/claude tests/contracts/check-schemas.sh tests/ci/check-no-persisted-credentials.test.sh bin/greenlight
       - name: credential check unit (synthetic repos)
         run: bash tests/ci/check-no-persisted-credentials.test.sh
+      - name: Python >= 3.11 for the core
+        run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
+      - name: core (Project Registry) tests (temporary HOME, fail-closed gh shim, no network)
+        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest discover -v -s tests/core -t tests/core
       - name: lib/checks.sh unit (stubbed GitHub calls)
         run: bash examples/smoke/checks-unit.sh
       - name: legacy runner end-to-end (offline harness, fail-closed shims, no credentials)
@@ -68,3 +76,7 @@ jobs:
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (bash 3.2)
         run: bash tests/harness/findings-xfail.sh
+      - name: Python >= 3.11 for the core
+        run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
+      - name: core (Project Registry) tests on macOS (bin/greenlight under bash 3.2)
+        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest discover -v -s tests/core -t tests/core

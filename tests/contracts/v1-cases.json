@@ -1,0 +1,1504 @@
+{
+  "description": "Contract conformance matrix for schemas/v1 (57 cases from A2, #11). Each case applies `patch` to schemas/v1/examples/<example>.example.json and states whether the result must be valid. Verdicts are part of the contract, not the output of any validator.",
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "project example",
+      "schema": "project",
+      "example": "project",
+      "patch": [],
+      "valid": true
+    },
+    {
+      "name": "event example",
+      "schema": "event",
+      "example": "event",
+      "patch": [],
+      "valid": true
+    },
+    {
+      "name": "checkpoint example",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [],
+      "valid": true
+    },
+    {
+      "name": "project: missing project_id",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "remove",
+          "path": [
+            "project_id"
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: unknown field (e.g. token)",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "token"
+          ],
+          "value": "x"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: credential that is not a ref",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "credentials",
+            "worker"
+          ],
+          "value": "ghp_secret"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: automatic merge mode",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "merge",
+            "mode"
+          ],
+          "value": "auto-low"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: two concurrent implementations",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "limits",
+            "max_concurrent_implementations"
+          ],
+          "value": 2
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: READY without verified onboarding",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "lifecycle"
+          ],
+          "value": "READY"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: READY with everything proved",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "lifecycle"
+          ],
+          "value": "READY"
+        },
+        {
+          "op": "set",
+          "path": [
+            "onboarding",
+            "state"
+          ],
+          "value": "verified"
+        },
+        {
+          "op": "set",
+          "path": [
+            "onboarding",
+            "doctor",
+            "observed_at"
+          ],
+          "value": "2026-12-20T12:00:00Z"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "project: BLOCKED without reasons",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "lifecycle"
+          ],
+          "value": "BLOCKED"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: non-provisional without node_id",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "node_id"
+          ],
+          "value": null
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: provisional local repo",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "host"
+          ],
+          "value": "local"
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "node_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "owner"
+          ],
+          "value": "local"
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "name"
+          ],
+          "value": "draft"
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "canonical_remote"
+          ],
+          "value": "local/draft"
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "provisional"
+          ],
+          "value": true
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "project: remote not canonical (https, .git)",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "canonical_remote"
+          ],
+          "value": "https://github.com/Synthetic/fixture.git"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: required check without source",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "policy",
+            "required_checks"
+          ],
+          "value": [
+            {
+              "name": "lint"
+            }
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: relative checkout root",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "checkout_root"
+          ],
+          "value": "fixtures/x"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: not sanitized",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "sanitized"
+          ],
+          "value": false
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: unknown type",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "merge.done"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: transition to unknown state",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "to"
+          ],
+          "value": "APPROVED"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: run event without run_id",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "run_id"
+          ],
+          "value": null
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: host heartbeat without project",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "idempotency_key"
+          ],
+          "value": "host:-:runner.heartbeat:2026-12-20T12:30:00Z"
+        },
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "runner.heartbeat"
+        },
+        {
+          "op": "set",
+          "path": [
+            "project_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "repo"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "run_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "ticket"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "phase"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "runner.heartbeat/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "event: effect without effect_key",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "effect.intent"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "kind"
+          ],
+          "value": "pr.create"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: idempotency key with spaces",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "idempotency_key"
+          ],
+          "value": "a b"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: authorizes a transition",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "authorizes_transition"
+          ],
+          "value": true
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: IMPLEMENTED with review passed",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "gates",
+            "review"
+          ],
+          "value": "pass"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: invented sha for uncommitted code",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "head_sha"
+          ],
+          "value": "HEAD"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: uncommitted work, head_sha null",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "head_sha"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "diff_sha256"
+          ],
+          "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+        },
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "untracked_sha256"
+          ],
+          "value": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+        },
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "changed_files"
+          ],
+          "value": 2
+        },
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "untracked_files"
+          ],
+          "value": 1
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "project: check from a workflow not bound to the base",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "policy",
+            "required_checks"
+          ],
+          "value": [
+            {
+              "name": "lint",
+              "source": {
+                "app_slug": "github-actions",
+                "workflow_path": ".github/workflows/ci.yml"
+              }
+            }
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: GitHub identity with a local remote",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "canonical_remote"
+          ],
+          "value": "local/fixture"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: provisional identity with a GitHub node id",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "provisional"
+          ],
+          "value": true
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: DRAFT -> READY before any run",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "idempotency_key"
+          ],
+          "value": "prj_01jfsynthfxtre0000000000ab:-:phase.transition:1-READY"
+        },
+        {
+          "op": "set",
+          "path": [
+            "run_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "phase"
+          ],
+          "value": "READY"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "from"
+          ],
+          "value": "DRAFT"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "to"
+          ],
+          "value": "READY"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "reason"
+          ],
+          "value": "spec approved"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "event: IMPLEMENTING without run_id",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "run_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "to"
+          ],
+          "value": "IMPLEMENTING"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: registry event without project",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "registry.registered"
+        },
+        {
+          "op": "set",
+          "path": [
+            "project_id"
+          ],
+          "value": null
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "registry.registered/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: transition claiming another payload schema",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "usage.observed/1"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: transition smuggling a token field",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "token"
+          ],
+          "value": "x"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: untyped payload with a transcript key",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "usage.observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "usage.observed/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "Transcript"
+          ],
+          "value": "..."
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: usage payload with token counts is allowed",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "usage.observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "usage.observed/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "input_tokens"
+          ],
+          "value": 10
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "output_tokens"
+          ],
+          "value": 3
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "event: payload key github_token",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "usage.observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "usage.observed/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "github_token"
+          ],
+          "value": "x"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: dirty tree without diff digest",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "changed_files"
+          ],
+          "value": 2
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: untracked files without digest",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "uncommitted",
+            "untracked_files"
+          ],
+          "value": 1
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: observed tokens, unknown cost reported as 0",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "quality"
+          ],
+          "value": "observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "input_tokens"
+          ],
+          "value": 10
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "output_tokens"
+          ],
+          "value": 5
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "source"
+          ],
+          "value": "claude -p result"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "cost_usd"
+          ],
+          "value": 0
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: observed tokens without source",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "quality"
+          ],
+          "value": "observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "input_tokens"
+          ],
+          "value": 10
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "output_tokens"
+          ],
+          "value": 5
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: estimated cost with its price source",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "cost_quality"
+          ],
+          "value": "estimated"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "cost_usd"
+          ],
+          "value": 0.12
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "cost_source"
+          ],
+          "value": "price table 2026-12, API billing"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "project: trusted check without a workflow path",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "policy",
+            "required_checks"
+          ],
+          "value": [
+            {
+              "name": "lint",
+              "source": {
+                "app_slug": "github-actions",
+                "workflow_path": null,
+                "workflow_from": "base"
+              }
+            }
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "project: canonical remote ending in .git",
+      "schema": "project",
+      "example": "project",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "repo",
+            "canonical_remote"
+          ],
+          "value": "github.com/synthetic/fixture.git"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: nested credential key in an untyped payload",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "usage.observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "usage.observed/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "meta"
+          ],
+          "value": {
+            "access_token": "x"
+          }
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: checkpoint.written with an unknown classification",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "checkpoint.written"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "checkpoint.written/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "checkpoint_id"
+          ],
+          "value": "ckp_01jfsynthckp000000000000ef"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "classification"
+          ],
+          "value": "DONE"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "event: checkpoint.written with IMPLEMENTED",
+      "schema": "event",
+      "example": "event",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "type"
+          ],
+          "value": "checkpoint.written"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload_schema"
+          ],
+          "value": "checkpoint.written/1"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "from"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "to"
+          ]
+        },
+        {
+          "op": "remove",
+          "path": [
+            "payload",
+            "reason"
+          ]
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "checkpoint_id"
+          ],
+          "value": "ckp_01jfsynthckp000000000000ef"
+        },
+        {
+          "op": "set",
+          "path": [
+            "payload",
+            "classification"
+          ],
+          "value": "IMPLEMENTED"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "checkpoint: observed usage without token counts",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "quality"
+          ],
+          "value": "observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "source"
+          ],
+          "value": "claude -p result"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: usage without quality",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "remove",
+          "path": [
+            "usage",
+            "quality"
+          ]
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: unknown usage reported as 0",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "input_tokens"
+          ],
+          "value": 0
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: observed usage with numbers",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "quality"
+          ],
+          "value": "observed"
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "input_tokens"
+          ],
+          "value": 1200
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "output_tokens"
+          ],
+          "value": 300
+        },
+        {
+          "op": "set",
+          "path": [
+            "usage",
+            "source"
+          ],
+          "value": "claude -p result.usage"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "checkpoint: IMPLEMENTED with verification passed",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "gates",
+            "verification"
+          ],
+          "value": "pass"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: BLOCKED without blockers",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "phase"
+          ],
+          "value": "BLOCKED"
+        },
+        {
+          "op": "set",
+          "path": [
+            "classification"
+          ],
+          "value": "BLOCKED"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: classification DONE does not exist",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "classification"
+          ],
+          "value": "DONE"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: absolute worktree path",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "git",
+            "worktree_id"
+          ],
+          "value": "/Users/x/wt"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "checkpoint: fourth attempt",
+      "schema": "checkpoint",
+      "example": "checkpoint",
+      "patch": [
+        {
+          "op": "set",
+          "path": [
+            "attempt"
+          ],
+          "value": 4
+        }
+      ],
+      "valid": false
+    }
+  ]
+}

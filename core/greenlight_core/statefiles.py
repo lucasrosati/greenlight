@@ -1,0 +1,70 @@
+"""Greenlight's own state files: regular files of GREENLIGHT_HOME, nothing else (ADR-0003).
+
+SQLite, chmod and open() follow symlinks, so a link named greenlight.db could make Greenlight write to
+(or change the mode of) a file inside a repository. Every state file is therefore checked with lstat
+before anything opens it: a symlink (dangling or not), a non-regular file, or a file with another hard
+link is refused. GREENLIGHT_HOME itself is already a realpath and private (0700); a same-user swap
+between this check and SQLite's own open() is outside what P1 can detect.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import stat
+
+DB_SUFFIXES = ("", "-wal", "-shm", "-journal", ".init.lock")
+
+
+class StateError(RuntimeError):
+    """The state directory is not safe to use (exit code 2)."""
+
+
+def _refuse(path, st):
+    if stat.S_ISLNK(st.st_mode):
+        why = "is a symlink"
+    elif not stat.S_ISREG(st.st_mode):
+        why = "is not a regular file"
+    elif st.st_nlink > 1:  # 0 is a -wal/-shm being deleted by its last user, not a link
+        why = "has another hard link"
+    else:
+        return
+    raise StateError(f"state file {path} {why}; Greenlight only uses regular files of its own directory")
+
+
+def check(path) -> os.stat_result | None:
+    """lstat of a safe state file, or None when nothing (not even a dangling link) has that name."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    _refuse(path, st)
+    return st
+
+
+def check_database(db) -> os.stat_result | None:
+    """Check the database and all its companions; the database's own lstat, or None if it does not exist."""
+    db = pathlib.Path(db)
+    return [check(db.with_name(db.name + s)) for s in DB_SUFFIXES][0]
+
+
+def open_checked(path, flags) -> int:
+    """os.open that never follows a symlink, never blocks on a FIFO, and checks what it opened."""
+    check(path)
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise StateError(f"state file {path} could not be opened ({e.strerror})") from None
+    try:
+        _refuse(path, os.fstat(fd))
+    except StateError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read(path) -> bytes:
+    """The content of a state file (FileNotFoundError when it does not exist)."""
+    with os.fdopen(open_checked(path, os.O_RDONLY), "rb") as f:
+        return f.read()
