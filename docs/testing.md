@@ -46,7 +46,8 @@ the contract validator with the 57-case matrix (`tests/contracts/v1-cases.json`)
 canonicalization, path authorization, and `bin/greenlight` end to end in isolated worlds
 (temporary `HOME` and `GREENLIGHT_HOME`, synthetic repositories inside an authorized root, a
 fail-closed `gh` shim, no network), including concurrent and deterministically interleaved
-registrations.
+registrations. `test_policy.py` and `test_config_cli.py` cover the policy layers ([policy.md](policy.md)):
+monotonicity against an independent oracle, hashes, drift, tampered rows and isolation between projects.
 
 ```bash
 PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discover -s tests/core -t tests/core

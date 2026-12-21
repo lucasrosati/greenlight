@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "ai-agent",
+  "version": 1,
+  "restrict": {
+    "capabilities": [
+      "branch-push",
+      "pr-open",
+      "verify-local",
+      "eval-shadow"
+    ]
+  }
+}

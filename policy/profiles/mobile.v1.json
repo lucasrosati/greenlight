@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "mobile",
+  "version": 1,
+  "restrict": {
+    "capabilities": [
+      "branch-push",
+      "pr-open",
+      "verify-local",
+      "ios-simulator"
+    ]
+  }
+}

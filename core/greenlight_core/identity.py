@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 
-from . import canon, gitio, ids, paths
+from . import canon, gitio, ids, paths, policy
 
 _NODE_ID = re.compile(r"R_[A-Za-z0-9_-]+")
 _GH_REDIRECTS = {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO"}
@@ -73,14 +73,8 @@ def candidate(path, alias, roots, greenlight_home, env, gh_bin, lifecycle) -> di
         "lifecycle": lifecycle,
         "repo": repo,
         "base_branch": "main",
-        # P1 defaults; effective config and policy are P2 (nothing here grants a capability)
         "checkout_root": str(checkout),
-        "config": {"profile": {"name": "generic", "version": 1}, "approved_hash": None, "effective_config_hash": None},
-        "policy": {"policy_hash": None, "capabilities": [], "required_checks": []},
-        "agents": {"implementer": "claude", "reviewer": "codex"},
-        "limits": {"max_concurrent_implementations": 1, "max_attempts": 3, "task_timeout_s": 3600},
-        "merge": {"mode": "human-only"},
-        "credentials": {"worker": None, "gate": None},
+        **policy.unconfigured(),
         "onboarding": {"state": "none", "plan_hash": None, "doctor": {"status": "ok", "observed_at": t, "reasons": []}},
         "blocked_reasons": [],
         "created_at": t,

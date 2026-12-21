@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "web-react",
+  "version": 1,
+  "restrict": {
+    "capabilities": [
+      "branch-push",
+      "pr-open",
+      "verify-local",
+      "playwright"
+    ]
+  }
+}

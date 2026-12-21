@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Added (#16, P2):** effective configuration per project from three restrict-only layers: global
+  minimum policy (`policy/global.json`), versioned profiles (`policy/profiles/`) and operator overrides.
+  `bin/greenlight config apply` (with `--plan`), `config show` and `config history`; deterministic
+  `policy_hash` and `effective_config_hash`; append-only configuration history recomputed on every
+  read; `doctor` blocks a configured project when the policy in force is not the applied one. No
+  layer can add a capability, raise a limit, drop a check or set a merge mode, a credential or
+  autonomy, and a valid configuration is not an approval. `schemas/v1` and the legacy runner are
+  unchanged. See [docs/policy.md](docs/policy.md).
 - **Added (#14, P1):** the Project Registry and the single CLI `bin/greenlight` (`register`
   with `--plan`, `projects list/show`, `doctor`). Python ≥ 3.11 standard library only, SQLite in
   WAL mode outside repositories, one transaction with unique keys for deduplication, append-only

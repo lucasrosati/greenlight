@@ -1,8 +1,8 @@
-"""`bin/greenlight` commands for P1: register (--plan), projects list/show, doctor.
+"""`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file).
-Registration is explicit per project and never makes a project READY.
+Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ import re
 import sqlite3
 import sys
 
-from . import VERSION, canon, gitio, identity, paths, registry, schema, statefiles, strictjson
+from . import VERSION, canon, gitio, identity, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
+POLICY = SCHEMAS.parents[1] / "policy"
 _ALIAS = re.compile(r"[a-z][a-z0-9-]{1,39}")  # fullmatch: no trailing newline
 
 
@@ -27,6 +28,13 @@ def _alias(value):
     if not _ALIAS.fullmatch(value):
         raise argparse.ArgumentTypeError("alias must match ^[a-z][a-z0-9-]{1,39}$")
     return value
+
+
+def _profile(value):
+    m = re.fullmatch(r"([a-z][a-z-]*)@([1-9][0-9]{0,5})", value)
+    if not m:
+        raise argparse.ArgumentTypeError("profile must be <name>@<version>, for example cli@1")
+    return m.group(1), int(m.group(2))
 
 
 def greenlight_home(env) -> pathlib.Path:
@@ -143,25 +151,16 @@ def cmd_doctor(a, env, home, validator):
     if store is None:
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
     try:
-        rec = store.get(a.project)
+        rec, inputs = store.get_config(a.project)
         reasons = identity.recheck(rec, roots, home, env, env.get("GH_BIN", "gh"))
-        t = registry.ids.now()
+        if inputs is not None:
+            reasons += policy.drift(validator, POLICY, inputs)
+        rec = store.record_doctor(rec, reasons)
         if reasons:
-            def block(r):
-                r["lifecycle"] = "BLOCKED"
-                r["blocked_reasons"] = reasons
-                r["onboarding"]["doctor"] = {"status": "failing", "observed_at": t, "reasons": reasons}
-            rec = store.update(rec["project_id"], block, "doctor: blocked")
             status, note = "failing", "BLOCKED until an explicit operator decision"
         elif rec["lifecycle"] == "BLOCKED":
-            def observe(r):
-                r["onboarding"]["doctor"] = {"status": "ok", "observed_at": t, "reasons": []}
-            rec = store.update(rec["project_id"], observe, "doctor: ok while blocked")
             status, note = "ok", "checks pass, but the project stays BLOCKED: unblocking needs an explicit operator decision (not available in P1)"
         else:
-            def observe(r):
-                r["onboarding"]["doctor"] = {"status": "ok", "observed_at": t, "reasons": []}
-            rec = store.update(rec["project_id"], observe, "doctor: ok")
             status, note = "ok", "REGISTERED (not READY: onboarding and approval come later)"
     finally:
         store.close()
@@ -170,8 +169,71 @@ def cmd_doctor(a, env, home, validator):
     return 0 if status == "ok" and rec["lifecycle"] == "REGISTERED" else 1
 
 
+def _read_overrides(home, validator, project_id):
+    """The operator's file for exactly this project: never the target repository, the environment or the cwd."""
+    try:
+        data = statefiles.read(home / f"overrides-{project_id}.json")
+    except FileNotFoundError:
+        return None
+    return policy.parse(validator, "overrides", data)
+
+
+def cmd_config_apply(a, env, home, validator):
+    db = home / "greenlight.db"
+    if statefiles.check_database(db) is None:
+        raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
+    shipped = policy.read(validator, POLICY, *a.profile)
+    if a.plan:
+        with registry.snapshot(db) as conn:
+            rec, _ = registry.load_one(conn, validator, a.project)
+            action, rec, inputs = registry.next_config(conn, validator, a.project, shipped, _read_overrides(home, validator, rec["project_id"]))
+        fields = policy.record_fields(policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]))
+    else:
+        store = registry.Store(db, validator, create=False)
+        try:
+            overrides = _read_overrides(home, validator, store.get(a.project)["project_id"])
+            action, rec = store.apply_config(a.project, shipped, overrides)
+        finally:
+            store.close()
+        action, fields = {"apply": "applied"}.get(action, action), rec
+    out = {"action": action, "project_id": rec["project_id"], "alias": rec["alias"], "lifecycle": rec["lifecycle"], "approved": False,
+           "policy_hash": fields["policy"]["policy_hash"], "effective_config_hash": fields["config"]["effective_config_hash"],
+           **{k: fields["policy"][k] for k in ("capabilities", "required_checks")}, "limits": fields["limits"]}
+    if a.plan:
+        out["writes"] = "none"
+    _print(out, a.json) if a.json else print(
+        f"{'plan: ' if a.plan else ''}{action}: '{rec['alias']}' {out['effective_config_hash']} "
+        f"({rec['lifecycle']}; {'nothing written; ' if a.plan else ''}a valid configuration is not an approval)")
+    return 0
+
+
+def _with_store(a, home, validator, fn):
+    store = _open_existing(home, validator)
+    if store is None:
+        raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
+    try:
+        _print(fn(store), True)
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_config_show(a, env, home, validator):
+    def show(store):
+        rec, inputs = store.get_config(a.project)
+        e = inputs and policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
+        return {"project_id": rec["project_id"], "alias": rec["alias"], "lifecycle": rec["lifecycle"], "configured": inputs is not None,
+                "approved": False, "policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"],
+                "overrides": inputs and inputs["overrides"], "effective": e and e.doc}
+    return _with_store(a, home, validator, show)
+
+
+def cmd_config_history(a, env, home, validator):
+    return _with_store(a, home, validator, lambda store: registry.config_history(store.db, validator, a.project))
+
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="greenlight", description="Greenlight control plane (P1: Project Registry).")
+    p = argparse.ArgumentParser(prog="greenlight", description="Greenlight control plane (Project Registry, configuration and policy).")
     p.add_argument("--version", action="version", version=f"greenlight {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("register", help="register one explicitly authorized repository (never READY)")
@@ -193,6 +255,18 @@ def build_parser():
     d.add_argument("--project", required=True, help="alias or project_id")
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_doctor)
+    c = sub.add_parser("config", help="effective configuration of a project (never an approval)")
+    csub = c.add_subparsers(dest="ccmd", required=True)
+    ca = csub.add_parser("apply", help="global policy + profile + $GREENLIGHT_HOME/overrides-<project_id>.json")
+    ca.add_argument("--project", required=True, help="alias or project_id")
+    ca.add_argument("--profile", required=True, type=_profile, metavar="NAME@VERSION")
+    ca.add_argument("--plan", action="store_true", help="resolve and show the result; write nothing")
+    ca.add_argument("--json", action="store_true")
+    ca.set_defaults(fn=cmd_config_apply)
+    for name, fn in (("show", cmd_config_show), ("history", cmd_config_history)):
+        cs = csub.add_parser(name)
+        cs.add_argument("--project", required=True, help="alias or project_id")
+        cs.set_defaults(fn=fn)
     return p
 
 
@@ -211,7 +285,7 @@ def main(argv=None) -> int:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,
-            registry.RegistryError, schema.ContractError) as e:
+            policy.PolicyError, registry.RegistryError, schema.ContractError) as e:
         print(f"greenlight: refused: {e}", file=sys.stderr)
         return 1
     except OSError as e:

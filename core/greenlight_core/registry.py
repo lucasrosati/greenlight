@@ -8,6 +8,7 @@ enforced by triggers). P1 has no path to READY: the code refuses it and a CHECK 
 
 Reads trust nothing by halves: a row is returned only if its relational columns, its record_json and
 the append-only revision it claims to be all say the same thing; otherwise InconsistentRecord.
+The policy-controlled fields are also recomputed from the inputs in `config_revisions` (P2).
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import tempfile
 import threading
 import time
 
-from . import ids, statefiles, strictjson
+from . import ids, policy, statefiles, strictjson
 
 DB_SCHEMA_VERSION = "1"
 
@@ -60,6 +61,22 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   BEGIN SELECT RAISE(ABORT, 'project_revisions is append-only'); END""",
 """CREATE TRIGGER IF NOT EXISTS projects_no_delete BEFORE DELETE ON projects
   BEGIN SELECT RAISE(ABORT, 'projects are archived, never deleted'); END""",
+# inputs (global, profile, overrides) of the configuration that project revision introduced
+"""CREATE TABLE IF NOT EXISTS config_revisions (
+  project_id  TEXT NOT NULL,
+  revision    INTEGER NOT NULL,
+  inputs_json TEXT NOT NULL,
+  PRIMARY KEY (project_id, revision),
+  FOREIGN KEY (project_id, revision) REFERENCES project_revisions(project_id, revision)
+)""",
+"""CREATE TRIGGER IF NOT EXISTS config_revisions_no_update BEFORE UPDATE ON config_revisions
+  BEGIN SELECT RAISE(ABORT, 'config_revisions is append-only'); END""",
+"""CREATE TRIGGER IF NOT EXISTS config_revisions_no_delete BEFORE DELETE ON config_revisions
+  BEGIN SELECT RAISE(ABORT, 'config_revisions is append-only'); END""",
+# INSERT OR REPLACE deletes the old row without firing the delete triggers
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision OR rowid = NEW.rowid)
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("project_revisions", "config_revisions")),
 ]
 
 
@@ -169,10 +186,11 @@ class Store:
 
     def get(self, ref: str):
         """By exact alias or exact project_id only (never by remote, path or partial name)."""
-        row = self.db.execute(_SELECT + " WHERE p.alias = ? OR p.project_id = ?", (ref, ref)).fetchone()
-        if row is None:
-            raise NotFound(f"no project with alias or project_id {ref!r}")
-        return _load(self.validator, row)
+        return load_one(self.db, self.validator, ref)[0]
+
+    def get_config(self, ref: str):
+        """(record, inputs of its configuration or None)."""
+        return load_one(self.db, self.validator, ref)
 
     # ---------------------------------------------------------------- writes
     def _append(self, rec, reason):
@@ -216,6 +234,8 @@ class Store:
         self.validator.check("project", rec)
         if not _coherent_repo(rec["repo"]):
             raise InconsistentRecord("the new record is inconsistent: owner/name and canonical_remote disagree")
+        if not _same_json({k: rec[k] for k in policy.CONTROLLED}, policy.unconfigured()):
+            raise RegistryError("a project is registered without a configuration; use config apply")
         with self.tx():
             action, existing, reasons = self.find_conflicts(rec)
             if action == "refuse":
@@ -237,22 +257,54 @@ class Store:
             before = rec["lifecycle"]
             new = strictjson.loads(strictjson.dumps(rec))
             mutate(new)
-            changed = [f for f in _IMMUTABLE if new.get(f) != rec[f]]
+            changed = [f for f in _IMMUTABLE if not _same_json(new.get(f), rec[f])]
             if changed:
                 raise ImmutableField(f"an update cannot change {', '.join(changed)} of '{rec['alias']}'")
             if (before, new["lifecycle"]) not in P1_TRANSITIONS:
                 raise LifecycleError(f"transition {before} -> {new['lifecycle']} is not available in P1")
-            new["revision"] = rec["revision"] + 1
-            new["updated_at"] = ids.now()
-            self.validator.check("project", new)
-            cur = self.db.execute("UPDATE projects SET lifecycle = ?, revision = ?, record_json = ?, updated_at = ? "
-                            "WHERE project_id = ? AND revision = ?",
-                            (new["lifecycle"], new["revision"], strictjson.dumps(new), new["updated_at"],
-                             new["project_id"], rec["revision"]))
-            if cur.rowcount != 1:
-                raise RegistryError(f"'{rec['alias']}' changed while it was being updated")
-            self._append(new, reason)
+            self._write_revision(rec, new, reason)
             return new
+
+    def _write_revision(self, rec, new, reason):
+        """Store `new` as the revision after `rec`. Inside the caller's transaction."""
+        new["revision"] = rec["revision"] + 1
+        new["updated_at"] = ids.now()
+        self.validator.check("project", new)
+        cur = self.db.execute("UPDATE projects SET lifecycle = ?, revision = ?, record_json = ?, updated_at = ? "
+                              "WHERE project_id = ? AND revision = ?",
+                              (new["lifecycle"], new["revision"], strictjson.dumps(new), new["updated_at"],
+                               new["project_id"], rec["revision"]))
+        if cur.rowcount != 1:
+            raise RegistryError(f"'{rec['alias']}' changed while it was being updated")
+        self._append(new, reason)
+
+    def apply_config(self, ref, shipped, overrides):
+        """Record a configuration as a new revision. The lifecycle and approved_hash are never touched."""
+        with self.tx():
+            action, rec, inputs = next_config(self.db, self.validator, ref, shipped, overrides)
+            if action == "apply":
+                rec = self._write_config(rec, inputs)
+            return action, rec
+
+    def _write_config(self, rec, inputs):
+        e = policy.resolve(self.validator, inputs, rec["project_id"], rec["base_branch"])
+        new = {**rec, **policy.record_fields(e)}
+        # what doctor observed was about the previous configuration
+        new["onboarding"] = {**rec["onboarding"], "doctor": {"status": "unknown", "observed_at": None, "reasons": []}}
+        self._write_revision(rec, new, _APPLIED)
+        self.db.execute("INSERT INTO config_revisions VALUES (?, ?, ?)",
+                        (new["project_id"], new["revision"], strictjson.dumps(inputs)))
+        return new
+
+    def record_doctor(self, rec, reasons):
+        """Store what doctor observed about `rec`; BLOCKED when there are reasons, never unblocked."""
+        def observe(r):
+            if r["revision"] != rec["revision"]:
+                raise RegistryError(f"'{rec['alias']}' changed during the check; run doctor again")
+            r["onboarding"]["doctor"] = {"status": "failing" if reasons else "ok", "observed_at": ids.now(), "reasons": reasons}
+            if reasons:
+                r["lifecycle"], r["blocked_reasons"] = "BLOCKED", reasons
+        return self.update(rec["project_id"], observe, "doctor: blocked" if reasons else "doctor: ok")
 
     def set_lifecycle(self, ref, lifecycle, reasons):
         if lifecycle not in P1_STORABLE or lifecycle == "DISCOVERED":
@@ -264,7 +316,10 @@ class Store:
         return self.update(ref, mutate, f"lifecycle -> {lifecycle}")
 
 
-_IMMUTABLE = ("project_id", "alias", "repo", "checkout_root", "created_at")
+_APPLIED = "config applied"
+
+# identity, plus what only apply_config may change
+_IMMUTABLE = ("project_id", "alias", "repo", "checkout_root", "created_at", "base_branch", *policy.CONTROLLED)
 
 # column -> where the same value lives in the record
 _MIRRORED = {
@@ -274,8 +329,30 @@ _MIRRORED = {
     "revision": lambda r: r["revision"], "created_at": lambda r: r["created_at"], "updated_at": lambda r: r["updated_at"],
 }
 _SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.record_json, "
-           "(SELECT max(revision) FROM project_revisions h WHERE h.project_id = p.project_id) FROM projects p "
-           "LEFT JOIN project_revisions v ON v.project_id = p.project_id AND v.revision = p.revision")
+           "(SELECT max(revision) FROM project_revisions h WHERE h.project_id = p.project_id), "
+           "c.revision, c.inputs_json FROM projects p "
+           "LEFT JOIN project_revisions v ON v.project_id = p.project_id AND v.revision = p.revision "
+           "LEFT JOIN config_revisions c ON c.project_id = p.project_id AND c.revision = "
+           "(SELECT max(revision) FROM config_revisions k WHERE k.project_id = p.project_id)")
+
+
+def _same_json(a, b):
+    """The same JSON text: Python also calls 1, 1.0 and True equal, and their hashes differ."""
+    return strictjson.dumps(a) == strictjson.dumps(b)
+
+
+def _check_config(validator, rec, inputs_json, where):
+    """The stored inputs, only if recomputing them gives exactly the policy fields of `rec`."""
+    try:
+        inputs = None if inputs_json is None else strictjson.loads(inputs_json)
+        fields = policy.unconfigured() if inputs_json is None else policy.record_fields(
+            policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]))
+    except (TypeError, ValueError) as e:  # ValueError covers PolicyError
+        raise InconsistentRecord(f"{where}: its configuration is not valid ({e})") from None
+    wrong = [k for k in policy.CONTROLLED if not _same_json(rec[k], fields[k])]
+    if wrong:
+        raise InconsistentRecord(f"{where}: {', '.join(wrong)} do not follow from its configuration history")
+    return inputs
 
 
 def _coherent_repo(repo):
@@ -285,8 +362,8 @@ def _coherent_repo(repo):
 
 
 def _load(validator, row):
-    """The record of a _SELECT row, only if columns, record_json, contract and history agree."""
-    *columns, record_json, revision_json, latest = row
+    """(record, config inputs or None) of a _SELECT row, only if columns, record, contract and history agree."""
+    *columns, record_json, revision_json, latest, config_revision, inputs_json = row
     where = f"project {columns[1]!r} is inconsistent"
     try:
         rec = strictjson.loads(record_json)
@@ -304,14 +381,74 @@ def _load(validator, row):
         raise InconsistentRecord(f"{where}: owner/name and canonical_remote disagree")
     if rec["lifecycle"] not in P1_STORABLE:
         raise InconsistentRecord(f"{where}: lifecycle {rec['lifecycle']} cannot exist in P1")
-    return rec
+    if config_revision is not None and config_revision > rec["revision"]:
+        raise InconsistentRecord(f"{where}: its configuration history already has revision {config_revision}")
+    return rec, _check_config(validator, rec, inputs_json, where)
+
+
+def load_one(conn, validator, ref):
+    row = conn.execute(_SELECT + " WHERE p.alias = ? OR p.project_id = ?", (ref, ref)).fetchone()
+    if row is None:
+        raise NotFound(f"no project with alias or project_id {ref!r}")
+    return _load(validator, row)
 
 
 def load_all(conn, validator):
     lost = conn.execute("SELECT project_id FROM project_revisions EXCEPT SELECT project_id FROM projects").fetchone()
     if lost:
         raise InconsistentRecord(f"the registry is inconsistent: {lost[0]} has a history but no project")
-    return [_load(validator, r) for r in conn.execute(_SELECT + " ORDER BY p.alias")]
+    return [_load(validator, r)[0] for r in conn.execute(_SELECT + " ORDER BY p.alias")]
+
+
+def next_config(conn, validator, ref, shipped, overrides):
+    """("apply" or "unchanged", current record, inputs) for a configuration; raises when it is refused.
+
+    `shipped` is the global policy and profile in force; every document ever applied on this host is
+    compared with it, whichever project used it.
+    """
+    rec, current = load_one(conn, validator, ref)
+    inputs = {**shipped, "overrides": overrides}
+    for (known,) in conn.execute("SELECT DISTINCT inputs_json FROM config_revisions"):
+        try:
+            known = strictjson.loads(known)
+            known = {k: policy.checked(validator, k, known[k]) for k in ("global", "profile")}
+        except (TypeError, KeyError, ValueError) as e:  # ValueError covers PolicyError
+            raise InconsistentRecord(f"the configuration history of this registry is inconsistent ({e})") from None
+        policy.refuse_reissued(shipped, known)
+    new = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
+    if current is not None:
+        old = policy.resolve(validator, current, rec["project_id"], rec["base_branch"])
+        relaxed = policy.relaxations(old.doc, new.doc)
+        if relaxed:
+            raise RegistryError(f"less restrictive than the current configuration of '{rec['alias']}': {'; '.join(relaxed)}. "
+                                "That needs a human approval, which is not available yet")
+    return "unchanged" if inputs == current else "apply", rec, inputs
+
+
+def config_history(conn, validator, ref):
+    """Every configuration of a project, oldest first, each one checked against the record it produced."""
+    rec, _ = load_one(conn, validator, ref)
+    lost = conn.execute("SELECT revision FROM project_revisions WHERE project_id = ? AND reason = ? EXCEPT "
+                        "SELECT revision FROM config_revisions WHERE project_id = ?", (rec["project_id"], _APPLIED, rec["project_id"])).fetchone()
+    if lost:
+        raise InconsistentRecord(f"project {rec['alias']!r} is inconsistent: the configuration applied in revision {lost[0]} is missing")
+    out = []
+    for revision, inputs_json, record_json, actor, at in conn.execute(
+            "SELECT c.revision, c.inputs_json, r.record_json, r.actor, r.recorded_at FROM config_revisions c "
+            "LEFT JOIN project_revisions r USING (project_id, revision) WHERE c.project_id = ? ORDER BY c.revision", (rec["project_id"],)):
+        where = f"project {rec['alias']!r} is inconsistent: revision {revision}"
+        try:
+            then = strictjson.loads(record_json)
+            validator.check("project", then)
+        except (TypeError, ValueError) as e:
+            raise InconsistentRecord(f"{where}: its record is not valid ({e})") from None
+        if (then["project_id"], then["revision"]) != (rec["project_id"], revision):
+            raise InconsistentRecord(f"{where}: its record belongs to another project or revision")
+        inputs = _check_config(validator, then, inputs_json, where)
+        out.append({"revision": revision, "recorded_at": at, "actor": actor, "global_version": inputs["global"]["version"],
+                    "profile": then["config"]["profile"], "overrides": inputs["overrides"],
+                    "policy_hash": then["policy"]["policy_hash"], "effective_config_hash": then["config"]["effective_config_hash"]})
+    return out
 
 
 def find_conflicts(conn, validator, rec):
@@ -465,6 +602,8 @@ def snapshot(path, attempts=40, pause=0.05):
                 version = conn.execute("SELECT value FROM meta WHERE key = 'db_schema_version'").fetchone()
                 if version is None or version[0] != DB_SCHEMA_VERSION:
                     raise RegistryError("the registry database schema is missing or not supported")
+                for stmt in _DDL:  # only in the copy: a database last written by P1 has no config_revisions
+                    conn.execute(stmt)
                 yield conn
             finally:
                 conn.close()

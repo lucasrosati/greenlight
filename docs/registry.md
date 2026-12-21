@@ -80,8 +80,8 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   only if its columns, its `record_json` and the latest revision in its history agree. Otherwise
   the command is refused as inconsistent. Deduplication loads every project first, so an altered
   row cannot hide, and one inconsistent row stops registration. Nothing is repaired in P1.
-- **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root` or
-  `created_at`.
+- **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root`,
+  `created_at` or `base_branch`. The policy fields change only through `config apply` ([policy.md](policy.md)).
 - **Untrusted environment and repository config:**
   - git runs without any of the caller's `GIT_*` variables, so `GIT_DIR`, `GIT_WORK_TREE` and the
     like cannot point it at another repository;
@@ -100,7 +100,7 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 |---|---|
 | `DISCOVERED` | the record shown by `register --plan` (never stored) |
 | `REGISTERED` | after `register` |
-| `BLOCKED` | `doctor` found drift: the checkout moved or disappeared, or the remote, node id or provisional status changed |
+| `BLOCKED` | `doctor` found drift: the checkout moved or disappeared, or the remote, node id or provisional status changed; or the policy of a configured project changed ([policy.md](policy.md)) |
 
 - There is no command to `READY`. The store refuses it, and a `CHECK` constraint forbids it in the database.
 - `doctor` never unblocks a project. Unblocking needs an explicit operator decision, which is not available in P1.
@@ -151,7 +151,7 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 
 ## Limits (P1)
 
-- Defaults for config, policy and agents are placeholders until P2. They grant no capability.
+- Config, policy and limits are placeholders without capabilities until `config apply` ([policy.md](policy.md)).
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
 - `.git/objects/info/alternates` (`git clone --shared`/`--reference`) and symlinks deeper inside
   `.git` are not refused: P1 reads no objects and no refs.
