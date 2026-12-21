@@ -197,7 +197,7 @@ class _Scan:
             elif stat.S_ISLNK(mode):
                 links.append(name)
         self.names[path] = regular
-        links = [n for n in links if not _beside(fd, n, regular)]
+        links = [n for n in links if n in _MARKERS or not _beside(fd, n, regular)]
         self.markers += [_at(path, n) for n in regular & _MARKERS]
         platforms = self.manifests(fd, path, regular, native)
         for name in dirs + links:

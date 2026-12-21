@@ -195,6 +195,9 @@ class Ambiguity(Tree):
         self.write({**GREENFIELD["cli"], "AGENTS.md": "x", "docs/x": ""})
         (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
         self.assertEqual(self.discover()["recommendation"]["status"], "recommended")
+        (self.root / "uv.lock").symlink_to("AGENTS.md")  # a lockfile decides commands, whatever it links to
+        self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
+        (self.root / "uv.lock").unlink()
         (self.root / "README.md").symlink_to("docs")
         self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
 
