@@ -46,6 +46,12 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   - the top level of a repository's main working tree.
   - Refused: subdirectories, linked (execution) worktrees, bare repositories, anything under
     `$GREENLIGHT_HOME`, and symlinks that resolve outside the root.
+- **Git metadata:** it must live inside the checkout. This is checked before git runs in the
+  repository and before GitHub is asked. Refused:
+  - `.git` as a symlink or as a file (worktree, submodule, `git init --separate-git-dir`);
+  - `.git/commondir`;
+  - `HEAD`, `config`, `config.worktree`, `objects` or `refs` resolving outside `.git`;
+  - a repository config that uses `include.path` or `includeIf`.
 - **Remote (`origin`):**
   - `https://github.com/…`, `ssh://git@github.com/…` and `git@github.com:…` all become
     `github.com/<owner>/<name>`;
@@ -65,6 +71,12 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
   - a taken alias.
 - **Contract:** every record is validated against `schemas/v1/project.schema.json` before it is
   written, and again when read.
+- **Consistency:** every read (`list`, `show`, `doctor`, deduplication, `--plan`) returns a project
+  only if its columns, its `record_json` and its current revision in the history agree. Otherwise
+  the command is refused as inconsistent. Deduplication loads every project first, so an altered
+  row cannot hide, and one inconsistent row stops registration. Nothing is repaired in P1.
+- **Immutable fields:** an update cannot change `project_id`, `alias`, `repo`, `checkout_root` or
+  `created_at`.
 - **Untrusted environment and repository config:**
   - git runs without any of the caller's `GIT_*` variables, so `GIT_DIR`, `GIT_WORK_TREE` and the
     like cannot point it at another repository;
@@ -94,19 +106,30 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 
 - `$GREENLIGHT_HOME/greenlight.db` is SQLite in WAL mode. The directory is `0700` and the file `0600`.
 - A file lock (`greenlight.db.init.lock`) serializes the schema initialization across processes.
-- `register --plan` reads the database through an immutable read-only connection. It creates no file and changes none.
+- State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, and `config.json`)
+  must be regular files of `$GREENLIGHT_HOME`. A symlink (dangling or not), a FIFO, a directory or a
+  file with a second hard link is refused before anything opens it or changes its mode.
+- `config.json` is strict JSON: no duplicate keys, and `schema_version` is the integer `1`.
+- `register --plan` creates and changes nothing in `$GREENLIGHT_HOME`. It reads the database and its
+  WAL twice, uses them only if both reads are identical, and queries a private temporary copy that
+  is deleted at the end. Committed records that are still in the WAL are therefore seen. A state that
+  does not settle, or a rollback journal, is refused.
 
 ## Contract validator
 
 - `core/greenlight_core/schema.py` implements exactly the JSON Schema 2020-12 subset that
   `schemas/v1` uses.
+- Documents must be JSON values at any depth, including where the contract is open: no
+  `NaN`/`Infinity`, no non-string keys, no other Python types. The core reads and writes JSON only
+  through `strictjson.py` (`allow_nan=False`, duplicate keys refused).
 - It rejects at load time:
   - any other keyword;
   - any `format` other than `date-time`;
   - external `$ref`s;
-  - regex constructs without an exact equivalent: `(?…)`, backreferences, `\p`, `\b`, `\B`,
-    `\A`, `\Z`, `\z`, possessive quantifiers, and negated shorthands inside a class.
-- Patterns keep their ECMA-262 meaning, the JSON Schema dialect. They are translated for Python:
+  - any regex form outside an allowlist: printable ASCII literals; `\d \D \w \W \s \S`,
+    `\t \n \r \f \v`, and `\` before a syntax character; `.` `^` `$`; capturing groups; `|`;
+    `? * + {n} {n,} {n,m}`, optionally lazy; and classes of literals, ranges and `\d \w \s`.
+- Patterns keep their ECMA-262 meaning, the JSON Schema dialect. They are rebuilt for Python:
   - `$` is the end of input (Python's `$` would also match before a final newline);
   - `.` excludes the ECMA line terminators;
   - `\d` and `\w` are ASCII;
@@ -119,6 +142,10 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
 
 - Defaults for config, policy and agents are placeholders until P2. They grant no capability.
 - A renamed repository, or a checkout moved to another path, is refused, not reconciled.
+- `.git/objects/info/alternates` (`git clone --shared`/`--reference`) is not refused: P1 reads no
+  objects.
+- State files are checked before SQLite opens them by path. A swap by the same user in between is not
+  detected; `$GREENLIGHT_HOME` is private to that user.
 - `--plan` reads a snapshot. A registration that commits concurrently can still change the outcome of
   the real `register`, which decides inside its own transaction.
 - The path is re-checked after the identity is read, not inside the database transaction. Two swaps

@@ -1,20 +1,19 @@
 """`bin/greenlight` commands for P1: register (--plan), projects list/show, doctor.
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing);
-2 usage or environment (no config, unsupported Python, state inside a repository).
+2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file).
 Registration is explicit per project and never makes a project READY.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import pathlib
 import re
 import sqlite3
 import sys
 
-from . import VERSION, canon, gitio, identity, paths, registry, schema
+from . import VERSION, canon, gitio, identity, paths, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
 _ALIAS = re.compile(r"[a-z][a-z0-9-]{1,39}")  # fullmatch: no trailing newline
@@ -38,7 +37,7 @@ def greenlight_home(env) -> pathlib.Path:
         p = pathlib.Path(base) / "greenlight"
     if not p.is_absolute():
         raise EnvError("GREENLIGHT_HOME must be an absolute path")
-    real = paths._real_or_nearest(p)  # noqa: SLF001 — shared helper
+    real = pathlib.Path(os.path.realpath(p))  # also resolves a dangling symlink to its target
     for d in [real, *real.parents]:
         if (d / ".git").exists():
             raise EnvError(f"GREENLIGHT_HOME ({real}) is inside the git repository {d}; keep the state outside repositories")
@@ -47,14 +46,17 @@ def greenlight_home(env) -> pathlib.Path:
 
 def load_roots(home: pathlib.Path, env):
     cfg = home / "config.json"
-    if not cfg.is_file():
-        raise EnvError(f"no {cfg}: create it with {{\"schema_version\": 1, \"authorized_roots\": [\"/absolute/dir\"]}} "
-                       f"(registration needs explicitly authorized_roots)")
     try:
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = statefiles.read(cfg)
+    except FileNotFoundError:
+        raise EnvError(f"no {cfg}: create it with {{\"schema_version\": 1, \"authorized_roots\": [\"/absolute/dir\"]}} "
+                       f"(registration needs explicitly authorized_roots)") from None
+    try:
+        data = strictjson.loads(text.decode("utf-8"))
+    except ValueError:
         raise EnvError(f"{cfg} is not valid JSON") from None
-    if not isinstance(data, dict) or data.get("schema_version") != 1 or set(data) - {"schema_version", "authorized_roots"}:
+    version = data.get("schema_version") if isinstance(data, dict) else None
+    if type(version) is not int or version != 1 or set(data) - {"schema_version", "authorized_roots"}:
         raise EnvError(f"{cfg} must be {{\"schema_version\": 1, \"authorized_roots\": [...]}} with no other keys")
     try:
         return paths.authorized_roots(data.get("authorized_roots"), home=env.get("HOME", "/"), greenlight_home=home)
@@ -63,13 +65,11 @@ def load_roots(home: pathlib.Path, env):
 
 
 def _print(obj, as_json):
-    if as_json:
-        print(json.dumps(obj, indent=2, sort_keys=True))
-    elif isinstance(obj, list):
+    if isinstance(obj, list) and not as_json:
         for p in obj:
             print(f"{p['alias']:<24} {p['lifecycle']:<11} {p['repo']['canonical_remote']:<44} {p['project_id']}")
     else:
-        print(json.dumps(obj, indent=2, sort_keys=True))
+        print(strictjson.dumps(obj, indent=2))
 
 
 def _summary(rec):
@@ -85,12 +85,9 @@ def cmd_register(a, env, home, validator):
         rec = identity.candidate(a.repo, a.name, roots, home, env, gh, lifecycle="DISCOVERED")
         validator.check("project", rec)
         action, existing, reasons = "create", None, []
-        if db.exists():
-            conn = registry.open_readonly_snapshot(db)
-            try:
-                action, existing, reasons = registry.find_conflicts(conn, validator, {**rec, "lifecycle": "REGISTERED"})
-            finally:
-                conn.close()
+        if statefiles.check_database(db) is not None:
+            with registry.snapshot(db) as conn:
+                action, existing, reasons = registry.find_conflicts(conn, validator, rec)
         out = {"action": action, "record": existing or rec, "reasons": reasons, "writes": "none",
                "note": "plan only: nothing was written; project_id is assigned when registering"}
         _print(out, a.json) if a.json else print(
@@ -112,16 +109,18 @@ def cmd_register(a, env, home, validator):
 
 def _open_existing(home, validator):
     db = home / "greenlight.db"
-    if not db.exists():
+    if statefiles.check_database(db) is None:
         return None
     return registry.Store(db, validator, create=False)
 
 
 def cmd_list(a, env, home, validator):
     store = _open_existing(home, validator)
-    projects = [] if store is None else store.list()
-    if store:
-        store.close()
+    try:
+        projects = [] if store is None else store.list()
+    finally:
+        if store:
+            store.close()
     _print(projects, a.json)
     return 0
 
@@ -208,13 +207,16 @@ def main(argv=None) -> int:
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except EnvError as e:
+    except (EnvError, statefiles.StateError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,
             registry.RegistryError, schema.ContractError) as e:
         print(f"greenlight: refused: {e}", file=sys.stderr)
         return 1
+    except OSError as e:
+        print(f"greenlight: the state directory could not be used ({type(e).__name__}: {e.strerror})", file=sys.stderr)
+        return 2
     except sqlite3.Error as e:
         print(f"greenlight: refused: registry database unavailable ({type(e).__name__}: {e})", file=sys.stderr)
         return 1

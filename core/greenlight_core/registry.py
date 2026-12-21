@@ -5,18 +5,22 @@ is validated against schemas/v1/project.schema.json before it is written. Regist
 `BEGIN IMMEDIATE` transaction with unique keys on alias, node_id, canonical remote and checkout, so
 racing registrations cannot create a second project. History is append-only (`project_revisions`,
 enforced by triggers). P1 has no path to READY: the code refuses it and a CHECK constraint forbids it.
+
+Reads trust nothing by halves: a row is returned only if its relational columns, its record_json and
+the append-only revision it claims to be all say the same thing; otherwise InconsistentRecord.
 """
 from __future__ import annotations
 
 import contextlib
 import fcntl
 import getpass
-import json
 import os
 import pathlib
 import sqlite3
+import tempfile
+import time
 
-from . import ids
+from . import ids, statefiles, strictjson
 
 DB_SCHEMA_VERSION = "1"
 
@@ -73,6 +77,14 @@ class LifecycleError(RegistryError):
     pass
 
 
+class ImmutableField(RegistryError):
+    pass
+
+
+class InconsistentRecord(RegistryError):
+    """A stored project whose columns, record and history disagree. Never returned, never repaired here."""
+
+
 def _actor():
     try:
         return getpass.getuser()
@@ -86,27 +98,38 @@ class Store:
     def __init__(self, path, validator, create=True):
         self.path = pathlib.Path(path)
         self.validator = validator
-        if not self.path.exists():
-            if not create:
-                raise NotFound("no registry database yet")
+        if create:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+        if statefiles.check_database(self.path) is None and not create:
+            raise NotFound("no registry database yet")
         if create:
             os.chmod(self.path.parent, 0o700)
-            os.chmod(self.path, 0o600)
-        self.db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
-        self.db.execute("PRAGMA busy_timeout = 15000")
-        self.db.execute("PRAGMA foreign_keys = ON")
-        # Switching to WAL and creating the schema is serialized across processes with a file lock:
-        # SQLite's busy handler does not cover the journal-mode switch on a brand-new database.
-        lock_path = self.path.with_name(self.path.name + ".init.lock")
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        # Creating the file, switching to WAL and creating the schema are serialized across processes with
+        # a file lock: SQLite's busy handler does not cover the journal-mode switch on a new database.
+        lock_fd = statefiles.open_checked(self.path.with_name(self.path.name + ".init.lock"), os.O_CREAT | os.O_RDWR)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            self._init_schema()
+            self._open(create)
         finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
+            os.close(lock_fd)  # releases the lock
+
+    def _open(self, create):
+        st = statefiles.check_database(self.path)
+        if st is None:
+            if not create:
+                raise NotFound("no registry database yet")
+            os.close(statefiles.open_checked(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR))
+        elif create and st.st_mode & 0o077:
+            os.chmod(self.path, 0o600)
+        # never create by path here: the file exists and was checked
+        self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=15, isolation_level=None)
+        try:
+            self.db.execute("PRAGMA busy_timeout = 15000")
+            self.db.execute("PRAGMA foreign_keys = ON")
+            self._init_schema()
+        except BaseException:
+            self.db.close()
+            raise
 
     def _init_schema(self):
         mode = self.db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
@@ -136,25 +159,20 @@ class Store:
             self.db.execute("COMMIT")
 
     # ---------------------------------------------------------------- reads
-    def _load(self, row):
-        rec = json.loads(row[0])
-        self.validator.check("project", rec)  # a record that no longer validates is not trusted
-        return rec
-
     def list(self):
-        return [self._load(r) for r in self.db.execute("SELECT record_json FROM projects ORDER BY alias")]
+        return load_all(self.db, self.validator)
 
     def get(self, ref: str):
         """By exact alias or exact project_id only (never by remote, path or partial name)."""
-        row = self.db.execute("SELECT record_json FROM projects WHERE alias = ? OR project_id = ?", (ref, ref)).fetchone()
+        row = self.db.execute(_SELECT + " WHERE p.alias = ? OR p.project_id = ?", (ref, ref)).fetchone()
         if row is None:
             raise NotFound(f"no project with alias or project_id {ref!r}")
-        return self._load(row)
+        return _load(self.validator, row)
 
     # ---------------------------------------------------------------- writes
     def _append(self, rec, reason):
         self.db.execute("INSERT INTO project_revisions VALUES (?, ?, ?, ?, ?, ?)",
-                        (rec["project_id"], rec["revision"], json.dumps(rec, sort_keys=True), _actor(), reason,
+                        (rec["project_id"], rec["revision"], strictjson.dumps(rec), _actor(), reason,
                          ids.now()))
 
     @staticmethod
@@ -191,6 +209,8 @@ class Store:
         if rec["lifecycle"] != "REGISTERED":
             raise LifecycleError("register stores REGISTERED only")
         self.validator.check("project", rec)
+        if not _coherent_repo(rec["repo"]):
+            raise InconsistentRecord("the new record is inconsistent: owner/name and canonical_remote disagree")
         with self.tx():
             action, existing, reasons = self.find_conflicts(rec)
             if action == "refuse":
@@ -200,7 +220,7 @@ class Store:
             self.db.execute(
                 "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rec["project_id"], rec["alias"], rec["repo"]["node_id"], rec["repo"]["canonical_remote"],
-                 rec["checkout_root"], rec["lifecycle"], rec["revision"], json.dumps(rec, sort_keys=True),
+                 rec["checkout_root"], rec["lifecycle"], rec["revision"], strictjson.dumps(rec),
                  rec["created_at"], rec["updated_at"]))
             self._append(rec, "registered")
             return "created", rec
@@ -210,17 +230,22 @@ class Store:
         with self.tx():
             rec = self.get(ref)
             before = rec["lifecycle"]
-            new = json.loads(json.dumps(rec))
+            new = strictjson.loads(strictjson.dumps(rec))
             mutate(new)
+            changed = [f for f in _IMMUTABLE if new.get(f) != rec[f]]
+            if changed:
+                raise ImmutableField(f"an update cannot change {', '.join(changed)} of '{rec['alias']}'")
             if (before, new["lifecycle"]) not in P1_TRANSITIONS:
                 raise LifecycleError(f"transition {before} -> {new['lifecycle']} is not available in P1")
             new["revision"] = rec["revision"] + 1
             new["updated_at"] = ids.now()
             self.validator.check("project", new)
-            self.db.execute("UPDATE projects SET lifecycle = ?, revision = ?, record_json = ?, updated_at = ? "
+            cur = self.db.execute("UPDATE projects SET lifecycle = ?, revision = ?, record_json = ?, updated_at = ? "
                             "WHERE project_id = ? AND revision = ?",
-                            (new["lifecycle"], new["revision"], json.dumps(new, sort_keys=True), new["updated_at"],
+                            (new["lifecycle"], new["revision"], strictjson.dumps(new), new["updated_at"],
                              new["project_id"], rec["revision"]))
+            if cur.rowcount != 1:
+                raise RegistryError(f"'{rec['alias']}' changed while it was being updated")
             self._append(new, reason)
             return new
 
@@ -234,13 +259,61 @@ class Store:
         return self.update(ref, mutate, f"lifecycle -> {lifecycle}")
 
 
+_IMMUTABLE = ("project_id", "alias", "repo", "checkout_root", "created_at")
+
+# column -> where the same value lives in the record
+_MIRRORED = {
+    "project_id": lambda r: r["project_id"], "alias": lambda r: r["alias"],
+    "node_id": lambda r: r["repo"]["node_id"], "canonical_remote": lambda r: r["repo"]["canonical_remote"],
+    "checkout_root": lambda r: r["checkout_root"], "lifecycle": lambda r: r["lifecycle"],
+    "revision": lambda r: r["revision"], "created_at": lambda r: r["created_at"], "updated_at": lambda r: r["updated_at"],
+}
+_SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.record_json FROM projects p "
+           "LEFT JOIN project_revisions v ON v.project_id = p.project_id AND v.revision = p.revision")
+
+
+def _coherent_repo(repo):
+    """The contract cannot relate fields: owner/name must spell the canonical remote."""
+    canonical = f"local/{repo['name']}" if repo["provisional"] else f"github.com/{repo['owner']}/{repo['name']}"
+    return repo["canonical_remote"] == canonical
+
+
+def _load(validator, row):
+    """The record of a _SELECT row, only if columns, record_json, contract and history agree."""
+    *columns, record_json, revision_json = row
+    where = f"project {columns[1]!r} is inconsistent"
+    try:
+        rec = strictjson.loads(record_json)
+        validator.check("project", rec)
+    except (TypeError, ValueError) as e:  # ValueError covers ContractError
+        raise InconsistentRecord(f"{where}: its record is not valid ({e})") from None
+    wrong = [c for (c, of), value in zip(_MIRRORED.items(), columns) if of(rec) != value]
+    if wrong:
+        raise InconsistentRecord(f"{where}: columns and record disagree on {', '.join(wrong)}")
+    if record_json != revision_json:
+        raise InconsistentRecord(f"{where}: the record is not the one in its history (revision {rec['revision']})")
+    if not _coherent_repo(rec["repo"]):
+        raise InconsistentRecord(f"{where}: owner/name and canonical_remote disagree")
+    if rec["lifecycle"] not in P1_STORABLE:
+        raise InconsistentRecord(f"{where}: lifecycle {rec['lifecycle']} cannot exist in P1")
+    return rec
+
+
+def load_all(conn, validator):
+    return [_load(validator, r) for r in conn.execute(_SELECT + " ORDER BY p.alias")]
+
+
 def find_conflicts(conn, validator, rec):
-    """Existing rows that share any identity key with rec, and the decision: create, unchanged or refuse."""
-    rows = conn.execute(
-        "SELECT record_json FROM projects WHERE alias = ? OR canonical_remote = ? OR checkout_root = ? "
-        "OR (node_id IS NOT NULL AND node_id = ?)",
-        (rec["alias"], rec["repo"]["canonical_remote"], rec["checkout_root"], rec["repo"]["node_id"])).fetchall()
-    existing = [_load(validator, r) for r in rows]
+    """Projects that share any identity key with rec, and the decision: create, unchanged or refuse.
+
+    Every project is loaded (and so checked) before any is compared: filtering in SQL would let a row
+    with altered columns hide from deduplication.
+    """
+    def key(r):
+        return r["alias"], r["repo"]["canonical_remote"], r["checkout_root"], r["repo"]["node_id"]
+
+    existing = [e for e in load_all(conn, validator)
+                if any(a is not None and a == b for a, b in zip(key(e), key(rec)))]
     if not existing:
         return "create", None, []
     reasons = [r for r in (Store._identity_conflict(e, rec) for e in existing) if r]
@@ -249,13 +322,54 @@ def find_conflicts(conn, validator, rec):
     return "refuse", None, reasons or ["the identity matches more than one registered project"]
 
 
-def _load(validator, row):
-    rec = json.loads(row[0])
-    validator.check("project", rec)
-    return rec
+# -------------------------------------------------------------------- reading without any effect (--plan)
+def _read_state(path):
+    """(database bytes, WAL bytes or None), read in that order."""
+    path = pathlib.Path(path)
+    statefiles.check_database(path)
+    if os.path.lexists(path.with_name(path.name + "-journal")):
+        raise RegistryError("the registry database has a rollback journal (initialization in progress or interrupted); nothing was planned")
+    main = statefiles.read(path)
+    try:
+        wal = statefiles.read(path.with_name(path.name + "-wal"))
+    except FileNotFoundError:
+        wal = None
+    return main, wal
 
 
-def open_readonly_snapshot(path):
-    """A connection that cannot write or create files (immutable), for --plan."""
-    uri = pathlib.Path(path).resolve().as_uri() + "?mode=ro&immutable=1"
-    return sqlite3.connect(uri, uri=True)
+@contextlib.contextmanager
+def snapshot(path, attempts=20, pause=0.05):
+    """A connection to a private copy of the committed state (database + WAL). GREENLIGHT_HOME is only read.
+
+    SQLite cannot read a live WAL database without effects: immutable=1 ignores the WAL (and so
+    committed records), and mode=ro may create or keep -wal/-shm. Instead the pair is read twice and
+    used only if both reads are identical. If the WAL did not change from the first read to the
+    second, the database bytes read in between can differ from a commit only by pages being
+    checkpointed out of that same WAL, which the copied WAL supplies again. If there is no WAL,
+    identical bytes mean no checkpoint wrote to the file. A state that does not settle is refused.
+    """
+    try:
+        previous = _read_state(path)
+        for _ in range(attempts):
+            current = _read_state(path)
+            if current == previous:
+                break
+            previous = current
+            time.sleep(pause)
+        else:
+            raise RegistryError("the registry is being written and could not be read consistently; try again")
+        with tempfile.TemporaryDirectory(prefix="greenlight-plan-") as tmp:  # 0700
+            copy = pathlib.Path(tmp).resolve() / "greenlight.db"
+            copy.write_bytes(current[0])
+            if current[1] is not None:
+                copy.with_name("greenlight.db-wal").write_bytes(current[1])
+            conn = sqlite3.connect(copy)
+            try:
+                version = conn.execute("SELECT value FROM meta WHERE key = 'db_schema_version'").fetchone()
+                if version is None or version[0] != DB_SCHEMA_VERSION:
+                    raise RegistryError("the registry database schema is missing or not supported")
+                yield conn
+            finally:
+                conn.close()
+    except OSError as e:
+        raise RegistryError(f"the registry could not be read consistently ({type(e).__name__}); nothing was planned") from None

@@ -12,6 +12,7 @@ Only commands that neither run hooks nor touch the network are used (`rev-parse`
 """
 from __future__ import annotations
 
+import os
 import subprocess
 
 _SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
@@ -47,6 +48,17 @@ def git(args, cwd, env, timeout=20) -> str:
     if rc != 0:
         raise GitError(f"git {args[0]} failed (exit {rc})")
     return out
+
+
+def has_config_include(config_file, env) -> bool:
+    """Whether a config file has include.path/includeIf. Run outside any repository, without following them."""
+    if not os.path.lexists(config_file):
+        return False
+    rc, _ = run(["config", "--file", str(config_file), "--no-includes", "--name-only", "--get-regexp",
+                 r"^include(if)?\."], "/", env)
+    if rc not in (0, 1):
+        raise GitError(f"git config failed (exit {rc}) while checking {os.path.basename(config_file)}")
+    return rc == 0
 
 
 def origin_url(cwd, env) -> str | None:

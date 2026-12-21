@@ -8,9 +8,10 @@ skipped silently. Conformance is pinned by tests/contracts/v1-cases.json and tes
 from __future__ import annotations
 
 import datetime
-import json
 import pathlib
 import re
+
+from . import strictjson
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -26,70 +27,119 @@ SUPPORTED = _SUBSCHEMA | _SUBSCHEMA_LIST | _SUBSCHEMA_MAP | _SUBSCHEMA_OR_BOOL |
 FORMATS = {"date-time"}
 TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
 
-# Regex: JSON Schema patterns are ECMA-262 (no flags). They are translated to Python with the same
-# meaning for this subset: `$` = end of input (Python's also matches before a final newline), `.` =
-# any char but ECMA line terminators, \d \w ASCII, \s/\S = the ECMA whitespace set. Constructs
-# without an exact equivalent here are refused: `(?…)` groups, backreferences, \p \b \B \A \Z \z,
-# possessive quantifiers, and negated shorthands inside a class.
-_ECMA_WS = "\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-_ECMA_LT = "\n\r\u2028\u2029"
-_SHORT = {"d": ("0-9", False), "w": ("A-Za-z0-9_", False), "s": (_ECMA_WS, False),
-          "D": ("0-9", True), "W": ("A-Za-z0-9_", True), "S": (_ECMA_WS, True)}
-_FORBIDDEN_ESC = set("123456789pPkKgGbBAZz")
+# Regex: JSON Schema patterns are ECMA-262 (no flags). This is an allowlist: only the forms parsed
+# below exist, and each one is *rebuilt* for Python (literals through re.escape) with its ECMA
+# meaning, so nothing Python-only can pass through. Supported: printable ASCII literals; the escapes
+# \d \D \w \W \s \S, \t \n \r \f \v and \ before a syntax character (plus \- in a class); `.`, `^`,
+# `$`; capturing groups; `|`; ? * + {n} {n,} {n,m}, optionally lazy; classes of literals, a-b ranges
+# and \d \w \s. Everything else is refused.
+_ECMA_WS = r"\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_SHORTHAND = {"d": "0-9", "w": "A-Za-z0-9_", "s": _ECMA_WS}
+_CONTROL = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "v": "\v"}
+_SYNTAX = set("^$\\.*+?()[]{}|/")
+_BRACES = re.compile(r"\{([0-9]{1,4})(?:(,)([0-9]{1,4})?)?\}")
 
 
-def _ecma_to_python(pattern: str, where: str) -> str:
-    out, i, in_class = [], 0, False
-    while i < len(pattern):
-        c = pattern[i]
-        if c == "\\":
-            if i + 1 >= len(pattern):
-                raise SchemaError(f"{where}: pattern ends with a backslash")
-            e = pattern[i + 1]
-            if e in _FORBIDDEN_ESC:
-                raise UnsupportedKeyword(f"{where}: regex escape \\{e} is outside the portable subset")
-            if e in _SHORT:
-                chars, negated = _SHORT[e]
-                if in_class:
-                    if negated:
-                        raise UnsupportedKeyword(f"{where}: negated shorthand \\{e} inside a class is not supported")
-                    nxt = pattern[i + 2:i + 3]
-                    if (out and out[-1] == "-" and len(out) >= 2 and out[-2] not in ("[", "^")) or \
-                            (nxt == "-" and pattern[i + 3:i + 4] not in ("]", "")):
-                        raise UnsupportedKeyword(f"{where}: shorthand \\{e} as a range bound inside a class is not supported")
-                    out.append(chars)
-                else:
-                    out.append(f"[{'^' if negated else ''}{chars}]")
+class _Pattern:
+    def __init__(self, pattern: str, where: str):
+        self.p, self.i, self.where = pattern, 0, where
+
+    def bad(self, what):
+        raise UnsupportedKeyword(f"{self.where}: {what} in pattern {self.p!r} is outside the portable regex subset")
+
+    def next(self):
+        if self.i >= len(self.p):
+            self.bad("an unterminated construct")
+        c = self.p[self.i]
+        if not " " <= c <= "~":
+            self.bad("a character other than printable ASCII")
+        self.i += 1
+        return c
+
+    def peek(self):
+        return self.p[self.i:self.i + 1]
+
+    def escape(self, in_class):
+        """After a backslash: (literal character, None) or (None, class content)."""
+        e = self.next()
+        if e in _SYNTAX or (in_class and e == "-"):
+            return e, None
+        if e in _CONTROL:
+            return _CONTROL[e], None
+        if e in _SHORTHAND:
+            return None, _SHORTHAND[e]
+        if not in_class and e.lower() in _SHORTHAND:
+            return None, "^" + _SHORTHAND[e.lower()]
+        self.bad(f"escape \\{e}")
+
+    def class_(self):
+        out = ["["]
+        if self.peek() == "^":
+            self.i += 1
+            out.append("^")
+        items = 0
+        while (c := self.next()) != "]":
+            lit, short = self.escape(True) if c == "\\" else (c, None)
+            # an unescaped '-' here is not between two bounds: literal only at the start or the end
+            if c == "-" and items and self.peek() != "]":
+                self.bad("an ambiguous '-'")
+            items += 1
+            if self.peek() == "-" and self.p[self.i + 1:self.i + 2] not in ("", "]") and c != "-":
+                self.i += 1
+                c2 = self.next()
+                hi, short2 = self.escape(True) if c2 == "\\" else (c2, None)
+                if short or short2 or lit > hi:
+                    self.bad("an invalid range")
+                out.append(f"{re.escape(lit)}-{re.escape(hi)}")
             else:
-                out.append(pattern[i:i + 2])
-            i += 2
-            continue
-        if in_class:
-            if c == "]":
-                in_class = False
-            out.append(c)
-        elif c == "[":
-            in_class = True
-            out.append(c)
-            if pattern[i + 1:i + 2] == "^":
-                out.append("^")
-                i += 1
-            if pattern[i + 1:i + 2] == "]":  # a leading ']' is a literal in Python but ends an ECMA class
-                raise UnsupportedKeyword(f"{where}: a class starting with ']' is not portable")
-        elif c == "(" and pattern[i + 1:i + 2] == "?":
-            raise UnsupportedKeyword(f"{where}: '(?' groups are outside the portable subset")
-        elif c == "$":
-            out.append(r"\Z")
-        elif c == ".":
-            out.append(f"[^{_ECMA_LT}]")
-        elif c in "*+?}" and pattern[i + 1:i + 2] == "+":
-            raise UnsupportedKeyword(f"{where}: possessive quantifiers are outside the portable subset")
+                out.append(short or re.escape(lit))
+        if not items:
+            self.bad("an empty class")
+        return "".join(out) + "]"
+
+    def quantifier(self):
+        if self.peek() in ("?", "*", "+") and self.peek():
+            q = self.next()
+        elif self.peek() == "{":
+            m = _BRACES.match(self.p, self.i)
+            if not m or (m.group(3) and int(m.group(1)) > int(m.group(3))):
+                self.bad("an invalid {n,m}")
+            self.i, q = m.end(), m.group(0)
         else:
-            out.append(c)
-        i += 1
-    if in_class:
-        raise SchemaError(f"{where}: unterminated character class")
-    return "".join(out)
+            return ""
+        if self.peek() == "?":  # lazy, same meaning in both dialects
+            q += self.next()
+        return q  # a second quantifier (repeated or possessive) is refused by translate() as unescaped
+
+    def translate(self) -> str:
+        out, depth = [], 0
+        while self.i < len(self.p):
+            c = self.next()
+            if c in "^$|(":  # what follows is never a quantifier, so `(?`, `^*`, `|+` are refused below
+                depth += c == "("
+                out.append({"^": r"\A", "$": r"\Z"}.get(c, c))
+                continue
+            if c == ")":
+                depth -= 1
+                if depth < 0:
+                    self.bad("an unbalanced ')'")
+                atom = c
+            elif c == "[":
+                atom = self.class_()
+            elif c == ".":
+                atom = r"[^\n\r\u2028\u2029]"
+            elif c == "\\":
+                lit, chars = self.escape(False)
+                atom = f"[{chars}]" if lit is None else re.escape(lit)
+            elif c in "?*+{}]":
+                self.bad(f"a '{c}' with nothing to apply to")
+            else:
+                atom = re.escape(c)
+            out.append(atom + self.quantifier())
+        if depth:
+            self.bad("an unbalanced '('")
+        return "".join(out)
+
 
 _REF = re.compile(r"(?P<file>[a-z]+\.schema\.json)?#/\$defs/(?P<name>[A-Za-z0-9_]+)")
 _DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
@@ -116,9 +166,7 @@ def _is_number(x):
 
 
 def _json_equal(a, b):
-    """JSON equality: 1 == 1.0, but true != 1 and false != 0."""
-    if isinstance(a, bool) or isinstance(b, bool):
-        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    """JSON equality: 1 == 1.0, but true != 1 and false != 0 (_is_number excludes bool)."""
     if _is_number(a) and _is_number(b):
         return a == b
     if isinstance(a, dict) and isinstance(b, dict):
@@ -169,6 +217,8 @@ class Validator:
         for name, body in schemas.items():
             if not isinstance(body, dict):
                 raise SchemaError(f"{name}: a schema must be an object")
+            if any(strictjson.problems(body)):
+                raise SchemaError(f"{name}: not a JSON document")
             if body.get("$schema") != DRAFT:
                 raise SchemaError(f"{name}: $schema must be {DRAFT}")
             self.schemas[name] = body
@@ -182,7 +232,7 @@ class Validator:
         directory = pathlib.Path(directory)
         found = {}
         for f in sorted(directory.glob("*.schema.json")):
-            found[f.name[: -len(".schema.json")]] = json.loads(f.read_text(encoding="utf-8"))
+            found[f.name[: -len(".schema.json")]] = strictjson.loads(f.read_text(encoding="utf-8"))
         if not found:
             raise SchemaError(f"no *.schema.json in {directory}")
         return cls(found)
@@ -243,7 +293,7 @@ class Validator:
     def _compile(self, pattern, loc):
         if not isinstance(pattern, str):
             raise SchemaError(f"{'/'.join(loc)}: pattern must be a string")
-        translated = _ecma_to_python(pattern, "/".join(loc))
+        translated = _Pattern(pattern, "/".join(loc)).translate()
         try:
             self._patterns[pattern] = re.compile(translated)
         except re.error as e:
@@ -262,8 +312,10 @@ class Validator:
     def errors(self, schema_name, doc) -> list[str]:
         if schema_name not in self.schemas:
             raise SchemaError(f"unknown schema {schema_name!r}")
-        out: list[str] = []
-        self._validate(schema_name, self.schemas[schema_name], doc, [], out)
+        # first the JSON data model, everywhere in the document (also where the schema is open)
+        out = [f"{_ptr(p)}: {m}" for p, m in strictjson.problems(doc)]
+        if not out:
+            self._validate(schema_name, self.schemas[schema_name], doc, [], out)
         return out
 
     def check(self, schema_name, doc):
@@ -292,9 +344,9 @@ class Validator:
                 out.append(f"{p}: expected type {'/'.join(types)}")
                 return
         if "const" in s and not _json_equal(x, s["const"]):
-            out.append(f"{p}: must equal {json.dumps(s['const'])}")
+            out.append(f"{p}: must equal {strictjson.dumps(s['const'])}")
         if "enum" in s and not any(_json_equal(x, e) for e in s["enum"]):
-            out.append(f"{p}: must be one of {json.dumps(s['enum'])}")
+            out.append(f"{p}: must be one of {strictjson.dumps(s['enum'])}")
         if isinstance(x, str):
             if "minLength" in s and len(x) < s["minLength"]:
                 out.append(f"{p}: shorter than {s['minLength']}")
