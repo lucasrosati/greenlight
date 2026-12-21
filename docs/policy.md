@@ -105,6 +105,8 @@ capability, and `config show` reports `"configured": false`.
 - A configuration that is tighter than intended cannot be loosened until approvals exist. Use `--plan` first.
 - Agents cannot be switched per project: that needs a new global policy version and, for a project already
   configured, an approval.
+- `doctor` reads the policy files one after the other. Someone swapping them during that moment can hide a
+  change from that run, not from the next one.
 - Whoever can write `$GREENLIGHT_HOME` or Greenlight's own checkout as the same OS user can forge a
   consistent history. That is an open precondition for autonomy (spec §12, ADR-0005).
 - A Greenlight from P1 can still open the database, and its `doctor` does not check policy drift.

@@ -130,7 +130,9 @@ class Apply(Base):
 
     def test_a_database_from_p1_is_used_as_it_is(self):
         self.sql("DROP TABLE config_revisions")
+        before = self.w.snapshot()
         self.assertEqual(json.loads(self.apply("alpha", "cli@1", "--plan", check=True).stdout)["action"], "apply")
+        self.assertEqual(self.w.snapshot(), before)  # not even the new table
         self.assertEqual(self.record()["revision"], 1)
         self.assertEqual(self.doctor()[0], 0)
         self.assertEqual(json.loads(self.apply(check=True).stdout)["action"], "applied")
@@ -228,23 +230,28 @@ class Revisions(Base):
         result = []
 
         def second():
-            s = registry.Store(self.db, V)
+            s = registry.Store(self.db, V)  # before the other transaction starts: opening also waits for it
+            opened.set()
             try:
-                started.set()
+                go.wait(10)
                 result.append(s.apply_config("alpha", loose, None))
             except registry.RegistryError as e:
                 result.append(e)
             finally:
                 s.close()
-        started = threading.Event()
+        opened, go = threading.Event(), threading.Event()
         t = threading.Thread(target=second)
+        t.start()
+        self.assertTrue(opened.wait(10))
         with first.tx():
             action, rec, inputs = registry.next_config(first.db, V, "alpha", loose, tight)
             first._write_config(rec, inputs)
-            t.start()
-            self.assertFalse(started.wait(0.3) and result)
+            go.set()
+            t.join(0.5)
+            self.assertEqual(result, [])
         t.join(30)
         self.assertIsInstance(result[0], registry.RegistryError)
+        self.assertIn("less restrictive", str(result[0]))  # it saw the new revision, not a stale one
         self.assertEqual(self.record()["limits"]["max_attempts"], 1)
 
 
@@ -352,6 +359,14 @@ class Drift(Base):
         self.register("b", "beta")
         self.edit("global.json", lambda d: d["limits"].update(max_attempts=2))
         self.refused(self.apply("beta", "mobile@1"), "version")
+
+    def test_every_document_ever_applied_is_remembered_not_only_the_latest(self):
+        self.apply(check=True)
+        for x, alias in (("b", "beta"), ("c", "gamma")):
+            self.register(x, alias)
+        self.apply("beta", "mobile@1", check=True)
+        self.edit("profiles/cli.v1.json", lambda d: d["restrict"].update(capabilities=["pr-open"]))
+        self.refused(self.apply("gamma"), "cli", "version")
 
     def test_missing_or_invalid_policy_blocks(self):
         for i, damage in enumerate((lambda: (self.copy / "policy" / "profiles" / "cli.v1.json").unlink(),

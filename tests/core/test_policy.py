@@ -94,8 +94,20 @@ class Layers(unittest.TestCase):
             self.refused("lint", "source", o=overrides_doc(add_required_checks=[other]))
         self.refused("lint", "source", g=global_doc(required_checks=[a_check("lint"), a_check("lint", app="x")]))
 
+    def test_a_check_name_cannot_forge_lines_in_a_message(self):
+        name = "lint\nrefused: nothing\x1b[2J"
+        tight = resolve(o=overrides_doc(add_required_checks=[a_check(name)])).doc
+        with self.assertRaises(policy.PolicyError) as c:
+            resolve(o=overrides_doc(add_required_checks=[a_check(name), a_check(name, app="x")]))
+        for text in (str(c.exception), *policy.relaxations(tight, resolve().doc)):
+            self.assertTrue(text.isprintable(), repr(text))
+
     def test_adding_the_same_check_again_changes_nothing(self):
         self.assertEqual(resolve(o=overrides_doc(add_required_checks=[a_check("lint")])).doc["required_checks"], [a_check("lint")])
+
+    def test_checks_are_in_canonical_order_whichever_layer_added_them(self):
+        e = resolve(o=overrides_doc(add_required_checks=[a_check("build")]))
+        self.assertEqual([c["name"] for c in e.doc["required_checks"]], ["build", "lint"])
 
     def test_overrides_of_another_project_are_refused(self):
         self.refused("project_id", o=overrides_doc(pid=PID2))
@@ -152,6 +164,9 @@ class Layers(unittest.TestCase):
         before = copy.deepcopy(inputs)
         first = policy.resolve(V, inputs, PID, "main")
         fields = policy.record_fields(first)
+        fields["policy"]["capabilities"].append("x")
+        fields["limits"]["max_attempts"] = 42
+        self.assertEqual(first.config_hash, policy.digest(first.doc))
         for d in (first.doc, fields):
             (d.get("policy") or d)["capabilities"].append("tampered")
             d["limits"]["max_attempts"] = 99
@@ -328,7 +343,7 @@ class Shipped(unittest.TestCase):
             f.write_bytes(raw(profile_doc()))
             self.assertEqual(policy.read(V, t, "cli", 1)["profile"], profile_doc())
             for name in ("../cli", "cli/../cli", "CLI"):
-                with self.assertRaises(policy.PolicyError):
+                with self.assertRaisesRegex(policy.PolicyError, "unknown profile"):
                     policy.read(V, t, name, 1)
 
 

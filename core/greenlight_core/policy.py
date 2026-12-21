@@ -135,7 +135,7 @@ def relaxations(above: dict, below: dict) -> list[str]:
     extra = sorted(set(below["capabilities"]) - set(above["capabilities"]))
     if extra:
         out.append(f"capabilities adds {', '.join(extra)}")
-    lost = [c["name"] for c in above["required_checks"] if c not in below["required_checks"]]
+    lost = [repr(c["name"]) for c in above["required_checks"] if c not in below["required_checks"]]
     if lost:
         out.append(f"required_checks drops or changes {', '.join(lost)}")
     for k, limit in above["limits"].items():
@@ -162,16 +162,15 @@ def _one_source_per_check(body, name):
     names = [c["name"] for c in body["required_checks"]]
     for n in names:
         if names.count(n) > 1:
-            raise PolicyError(f"{name}: required check '{n}' has more than one source")
+            raise PolicyError(f"{name}: required check {n!r} has more than one source")
 
 
 def resolve(contracts, inputs, project_id, base_branch) -> Effective:
-    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs`."""
+    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs` (_checked copies them)."""
     if not isinstance(inputs, dict) or set(inputs) != set(KINDS):
         raise PolicyError("the inputs must be exactly global, profile and overrides")
     g, p = (_checked(contracts, k, inputs[k]) for k in ("global", "profile"))
     body = {k: g[k] for k in ("capabilities", "required_checks", "agents", "limits", "merge")}
-    _one_source_per_check(body, "global")
     if g["agents"]["implementer"] == g["agents"]["reviewer"]:
         raise PolicyError("global: the reviewer must be a different agent from the implementer")
     body = _restrict(body, p, "profile")
@@ -182,8 +181,8 @@ def resolve(contracts, inputs, project_id, base_branch) -> Effective:
         body = _restrict(body, o, "overrides")
     body["required_checks"] = sorted(body["required_checks"], key=_canonical)
     policy_hash = digest({"kind": "policy", "schema_version": 1, "global": g, "profile": p})
-    doc = copy.deepcopy({"kind": "effective-config", "schema_version": 1, "project_id": project_id, "base_branch": base_branch,
-                         "profile": {"name": p["name"], "version": p["version"]}, "policy_hash": policy_hash, **body})
+    doc = {"kind": "effective-config", "schema_version": 1, "project_id": project_id, "base_branch": base_branch,
+                         "profile": {"name": p["name"], "version": p["version"]}, "policy_hash": policy_hash, **body}
     return Effective(doc, policy_hash, digest(doc))
 
 
