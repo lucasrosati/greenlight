@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "backend-api",
+  "version": 1,
+  "restrict": {
+    "capabilities": [
+      "branch-push",
+      "pr-open",
+      "verify-local",
+      "disposable-db"
+    ]
+  }
+}

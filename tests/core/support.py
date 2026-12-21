@@ -59,6 +59,7 @@ class World:
         gh = self.bin / "gh"
         gh.write_text(GH_SHIM)
         gh.chmod(0o755)
+        self.cli = CLI
         self.refused = self.tmp / "gh-refused.log"
         self.gitconfig = self.tmp / "gitconfig"
         self.gitconfig.write_text("[user]\n\tname = greenlight-test\n\temail = test@example.invalid\n"
@@ -88,8 +89,16 @@ class World:
         cfg = {"schema_version": 1, "authorized_roots": [str(r) for r in (roots if roots is not None else self.roots)]}
         (self.ghome / "config.json").write_text(json.dumps(cfg))
 
+    def own_checkout(self):
+        """Run from a private copy of Greenlight, so a test can change the policy files it ships."""
+        copy = self.tmp / "greenlight-copy"
+        for d in ("bin", "core", "schemas", "policy"):
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
+        self.cli = copy / "bin" / "greenlight"
+        return copy
+
     def run(self, *args, check=False, **extra):
-        p = subprocess.run([str(CLI), *args], capture_output=True, text=True, env=self.env(**extra), timeout=60)
+        p = subprocess.run([str(self.cli), *args], capture_output=True, text=True, env=self.env(**extra), timeout=60)
         if check and p.returncode != 0:
             raise AssertionError(f"greenlight {' '.join(args)} -> {p.returncode}\n{p.stdout}\n{p.stderr}")
         return p

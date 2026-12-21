@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "generic",
+  "version": 1,
+  "restrict": {
+    "capabilities": [
+      "branch-push",
+      "pr-open"
+    ]
+  }
+}

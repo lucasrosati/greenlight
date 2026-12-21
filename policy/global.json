@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "version": 1,
+  "capabilities": [
+    "branch-push",
+    "pr-open",
+    "verify-local",
+    "eval-shadow",
+    "playwright",
+    "disposable-db",
+    "ios-simulator"
+  ],
+  "required_checks": [],
+  "agents": {
+    "implementer": "claude",
+    "reviewer": "codex"
+  },
+  "limits": {
+    "max_concurrent_implementations": 1,
+    "max_attempts": 3,
+    "task_timeout_s": 3600
+  },
+  "merge": {
+    "mode": "human-only"
+  }
+}
