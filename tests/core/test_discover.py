@@ -143,6 +143,8 @@ class Ambiguity(Tree):
 
     def test_words_that_are_not_declarations_are_not_signals(self):
         for files in ({"pubspec.yaml": "description: |\n  flutter:\n    sdk: flutter\n"}, {"pubspec.yaml": "dev_dependencies:\n  flutter:\n    sdk: flutter\n"},
+                      {"pubspec.yaml": "description: |\n dependencies:\n  flutter:\n    sdk: flutter\n"}, {"pubspec.yaml": " dependencies:\n  flutter:\n   sdk: flutter\n"},
+                      {"pubspec.yaml": "dependencies:\n  flutter:\n  sdk: flutter\n"}, {"pubspec.yaml": "dependencies:\n  x:\n    flutter:\n      sdk: flutter\n"},
                       {"build.gradle": "// not id 'com.android.application'\n/* id 'com.android.library'\n*/ plugins { id 'java' }\n"},
                       {"build.gradle": 'description = "uses com.android.application"\n'}, {"build.gradle": """description = "example: id 'com.android.application'"\n"""},
                       {"package.json": '{"dependencies": {"next": null}}'}, {"go.mod": "module x\nrequire (\n)\nexclude (\n\tgithub.com/spf13/cobra v1.8.0\n)\n"}, {"build.gradle": "/* id 'com.android.library'"},
@@ -237,6 +239,7 @@ class Stacks(Tree):
             "cli": [{"package.json": npm(bin={"x": "x.js"})}, {"pyproject.toml": '[tool.poetry.scripts]\nx = "x:main"\n'}, {"pyproject.toml": pyproject(extra='[project.scripts]\nx = "x:main"\n')},
                     {"Cargo.toml": '[package]\nname = "x"\n[dependencies]\nclap = { version = "4" }\n'}],
             "mobile": [{"pubspec.yaml": "name: x\ndependencies:\n# the SDK\n\n  flutter:\n    sdk: flutter\n", "macos/Runner.xcodeproj/project.pbxproj": "", "linux/CMakeLists.txt": ""},
+                       {"pubspec.yaml": "dependencies:\n  x: ^1\n  flutter:\n   sdk: flutter\n"},
                        {"App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"},
                        {"build.gradle.kts": "alias(libs.plugins.android.application) apply false\n", "app/build.gradle.kts": 'id("com.android.application")\n'}],
         }

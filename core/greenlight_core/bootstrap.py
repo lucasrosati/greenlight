@@ -136,9 +136,9 @@ def _uses_flutter(text):
     where = []
     for line in text.splitlines():
         if line.strip() and not line.lstrip().startswith("#"):
-            depth = (len(line) - len(line.lstrip(" "))) // 2
-            where = [*where[:depth], line.strip()]
-            if where == ["dependencies:", "flutter:", "sdk: flutter"]:
+            indent = len(line) - len(line.lstrip(" "))
+            where = [*(w for w in where if w[0] < indent), (indent, line.strip())]
+            if where[0][0] == 0 and [entry for _, entry in where] == ["dependencies:", "flutter:", "sdk: flutter"]:
                 return True
     return False
 
