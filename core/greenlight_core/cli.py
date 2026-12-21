@@ -266,14 +266,15 @@ def _describe(found, missing):
     evidence = [f"  {c['manifest']}: {', '.join(s['found'] for s in c['signals']) or 'no known signal'}" for c in found["components"]]
     commands = [f"  {c['kind']}: {shlex.join(c['argv'])} (in {c['cwd']}, from {c['source']})" for c in found["commands"]]
     return ["stack:", *(evidence or ["  nothing found"]), "commands (not run):", *(commands or ["  none"]),
-            *(f"missing on this host: {t}" for t in missing), *(f"missing: {g}" for g in found["gaps"]),
+            *(f"missing on this host: {t}" for t in missing), *(f"gap: {g}" for g in found["gaps"]),
             *(f"question: {q}" for q in found["recommendation"]["questions"])]
 
 
 def _option(conn, validator, rec, name, version, overrides):
     """One profile as `config apply` would judge it now; "refused" with the reason when P2 would refuse it."""
     out = {"profile": {"name": name, "version": version}, "action": "refused", "reason": None,
-           "policy_hash": None, "effective_config_hash": None, "capabilities": []}
+           "policy_hash": None, "effective_config_hash": None, "capabilities": [],
+           "overrides_hash": None if overrides is None else policy.digest(overrides)}
     try:
         shipped = policy.read(validator, POLICY, name, version)
         action, rec, inputs = registry.next_config(conn, validator, rec["project_id"], shipped, overrides)

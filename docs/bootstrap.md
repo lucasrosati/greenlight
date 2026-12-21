@@ -21,7 +21,7 @@ or environment. `bootstrap discover` exits `0` even when the stack is ambiguous:
 - **Writes nothing**, neither in the repository nor in `$GREENLIGHT_HOME`. The Registry and the effective
   configuration are read from the private temporary copy described in [registry.md](registry.md#storage).
 - **Opens no `.env*` file.** Only the manifests listed below, `AGENTS.md` and `CLAUDE.md` are opened, and a
-  symlink is never opened through.
+  symlink is never followed. Directories of `PATH` inside the checkout are ignored.
 - **Repeats no content.** The output has only paths, digests, and names Greenlight already knows. Script
   bodies, dependency URLs, unknown dependencies and the text of an existing `AGENTS.md` are never printed.
 
@@ -31,7 +31,8 @@ matches its record is refused.
 ## Discovery
 
 It looks at the top level and two levels below it, so `apps/web` is seen. Hidden directories, installed
-packages, build output, `examples`, `fixtures` and `testdata` are left out.
+packages, build output, `examples`, `fixtures` and `testdata` are left out. So is a directory with its own `.git`:
+it is another repository, and the plan says so.
 
 | Ecosystem | Manifest | Commands |
 |---|---|---|
@@ -49,9 +50,11 @@ Their versions are not checked, and neither is whether `pytest` or `ruff` is ins
 
 A profile is **recommended** only when every component points to the same one. Otherwise no profile is chosen:
 
-- `ambiguous`: more than one profile fits, or something in the repository could not be classified (an unknown
-  library, a framework without a profile, an unsupported manifest, an invalid or linked file);
-- `unknown`: nothing identifies the stack, as in an empty repository.
+- `ambiguous`: more than one profile fits, or one fits but something else could not be classified (an unknown
+  library, a framework without a profile, an unsupported or invalid manifest, a symlink that may be a directory);
+- `unknown`: nothing points to a profile, as in an empty repository.
+
+`questions` says what could not be classified.
 
 `init --plan` then answers `needs-decision`, with every profile, its evidence, its capabilities and what
 `config apply` would say about it. A human decides with `--profile`. The choice is not remembered.
@@ -70,7 +73,7 @@ A plan is `blocked` when the project is `BLOCKED` or when `config apply` would r
 | Part | Binds |
 |---|---|
 | `project` | `project_id`, alias, checkout, base branch, repository identity |
-| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash` (so also the overrides) |
+| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash` ; digest of the operator's overrides |
 | `discovery` | components, commands, gaps, recommendation, and the path and sha256 of each manifest read |
 | `files` | for each file: action, exact text to write, and its digest before and after |
 
@@ -88,7 +91,7 @@ the approved one. Any change to an input above changes the hash.
 | `CLAUDE.md` | a line `@AGENTS.md` |
 
 Actions are `create`, `modify` (append, or replace only the block), `unchanged` and `skip` (a symlink, not UTF-8,
-or damaged markers). Existing text is kept. Once the files are written as shown, a new plan has nothing left to do.
+damaged markers or CRLF inside the block, or too large). Existing text is kept. Once the files are written as shown, a new plan has nothing left to do.
 
 The plan is an internal document of the core; `schemas/v1` is unchanged. `onboarding.plan_hash` of the project
 contract stays `null` until P4.
@@ -97,6 +100,7 @@ contract stays `null` until P4.
 
 - Detection works by known names, so a stack can be misread. The plan shows the evidence for a human to check.
 - Components more than two levels down are not seen, and neither are directories with the names left out above.
+- Package aliases (`"x": "npm:express@5"`, `package = "axum"`) are not resolved.
 - Uncommitted files count: discovery reads the working tree, not a commit.
 - No CI workflow is generated; its absence is only reported.
 - Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which P4 must catch.

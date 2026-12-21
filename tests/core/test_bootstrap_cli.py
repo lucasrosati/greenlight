@@ -169,6 +169,8 @@ class Plan(Base):
         changed("its content")
         self.write({"CLAUDE.md": "x\n"})
         changed("the other file")
+        self.overrides(self.a)
+        changed("an overrides file that restricts nothing")
         self.overrides(self.a, limits={"max_attempts": 2})
         changed("the overrides")
         self.apply(check=True)
@@ -318,6 +320,15 @@ class ReadOnly(Base):
             self.assertEqual(self.everything(), before)
         self.assertFalse(canary.exists())
         self.assertFalse(self.w.refused.exists())
+
+    def test_a_git_or_gh_in_the_checkout_is_not_run(self):
+        canary = self.trap()
+        for name in ("git", "gh"):
+            shutil.copy(self.repo / "run.sh", self.repo / name)
+        for path in (".", "", str(self.repo)):
+            p = self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, PATH=f"{path}{os.pathsep}{self.w.env()['PATH']}", GH_BIN="gh")
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(canary.exists())
 
     def test_only_manifests_are_opened_and_only_git_and_gh_started(self):
         self.trap()

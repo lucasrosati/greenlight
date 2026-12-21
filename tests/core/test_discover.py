@@ -136,6 +136,45 @@ class Ambiguity(Tree):
         self.undecided({"package.json": npm(dependencies={"vue": "3", "express": "5"})}, "ambiguous", "backend-api")
         self.undecided({"package.json": npm(dependencies={"svelte": "5"})}, "unknown")
 
+    def test_optional_and_platform_dependencies_count(self):
+        self.undecided({"package.json": npm(dependencies={"next": "15"}, optionalDependencies={"express": "5"})}, "ambiguous", "backend-api", "web-react")
+        self.undecided({"pyproject.toml": pyproject("fastapi", extra='[project.optional-dependencies]\nx = ["typer"]\n')}, "ambiguous", "backend-api", "cli")
+        self.undecided({"Cargo.toml": '[package]\n[dependencies]\naxum = "1"\n[target."cfg(unix)".dependencies]\nclap = "4"\n'}, "ambiguous", "backend-api", "cli")
+
+    def test_words_that_are_not_declarations_are_not_signals(self):
+        for files in ({"pubspec.yaml": "description: |\n  flutter:\n    sdk: flutter\n"}, {"pubspec.yaml": "dev_dependencies:\n  flutter:\n    sdk: flutter\n"},
+                      {"build.gradle": "// not id 'com.android.application'\n/* id 'com.android.library'\n*/ plugins { id 'java' }\n"},
+                      {"build.gradle": 'description = "uses com.android.application"\n'}, {"build.gradle": "/* id 'com.android.library'"},
+                      {"App.xcodeproj/project.pbxproj": "// IPHONEOS_DEPLOYMENT_TARGET\n"},
+                      {"go.mod": "module x\nexclude (\n\tgithub.com/spf13/cobra v1.8.0\n)\nreplace github.com/spf13/cobra v1.8.0 => ../x\n"}):
+            with self.subTest(files):
+                self.undecided(files, "unknown")
+
+    def test_a_platform_folder_is_part_of_the_app_but_not_a_hiding_place(self):
+        app = {"package.json": npm(dependencies={"expo": "54"})}
+        self.assertEqual(self.recommended({**app, "android/CMakeLists.txt": "", "ios/X.xcodeproj/project.pbxproj": "", "android/app/build.gradle": ""})[1], "mobile")
+        self.undecided({**app, "android/package.json": npm(dependencies={"next": "15"})}, "ambiguous", "mobile", "web-react")
+        self.undecided({**app, "android/build.gradle": "id 'org.springframework.boot'"}, "ambiguous", "backend-api", "mobile")
+        self.undecided({**app, "native/CMakeLists.txt": ""}, "ambiguous", "mobile")
+        self.assertEqual(self.fresh({**app, "android/build.gradle": ""})["commands"], [])
+
+    def test_a_manifest_of_the_wrong_type_is_not_ignored(self):
+        self.write(GREENFIELD["cli"])
+        for name, make in (("package.json", pathlib.Path.mkdir), ("Side.csproj", lambda p: p.symlink_to("go.mod")), ("Gemfile", lambda p: p.symlink_to("nowhere"))):
+            with self.subTest(name):
+                p = self.root / name
+                make(p)
+                r = self.discover()["recommendation"]
+                self.assertEqual(r["status"], "ambiguous")
+                self.assertIn(name, " ".join(r["questions"]))
+                p.rmdir() if p.is_dir() else p.unlink()
+
+    def test_another_repository_inside_is_not_part_of_this_one(self):
+        d = self.discover({**GREENFIELD["cli"], "beta/.git/HEAD": "", "beta/package.json": npm(dependencies=REACT), "sub/.git": "gitdir: x", "sub/Gemfile": ""})
+        self.assertEqual((d["recommendation"]["profile"], [f["path"] for f in d["files"]]), ("cli", ["go.mod"]))
+        self.assertIn("beta: is another repository", " ".join(d["gaps"]))
+        self.assertIn("sub: is another repository", " ".join(d["gaps"]))
+
     def test_react_alone_is_not_a_web_app(self):
         self.undecided({"package.json": npm(dependencies={"react": "19"})}, "unknown")
 
@@ -238,7 +277,7 @@ class Commands(Tree):
                          {(".", "build", "go build ./..."), (".", "test", "go test ./..."), (".", "verify", "go vet ./..."), (".", "lint", "golangci-lint run")})
         self.assertEqual(self.commands(self.fresh({"Cargo.toml": "[package]\n", "clippy.toml": ""})),
                          {(".", "build", "cargo build"), (".", "test", "cargo test"), (".", "verify", "cargo check"), (".", "lint", "cargo clippy")})
-        self.assertEqual(self.commands(self.fresh({"pubspec.yaml": "sdk: flutter\n"})), {(".", "test", "flutter test"), (".", "lint", "flutter analyze")})
+        self.assertEqual(self.commands(self.fresh({"pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n"})), {(".", "test", "flutter test"), (".", "lint", "flutter analyze")})
         d = self.fresh({"build.gradle": "", "gradlew": ""})
         self.assertEqual((self.commands(d), d["tools"]), ({(".", "build", "./gradlew build"), (".", "test", "./gradlew test")}, ["java"]))
         self.assertEqual(self.fresh({"build.gradle": ""})["tools"], ["gradle", "java"])
@@ -246,6 +285,13 @@ class Commands(Tree):
     def test_make_targets(self):
         d = self.discover({"Makefile": "build: x\n\tcc\ntest lint:\n\t./run\nCHECK := 1\ncheck := 2\nverify::\n\ttrue\n.PHONY: build\n"})
         self.assertEqual(self.commands(d), {(".", "build", "make build"), (".", "test", "make test"), (".", "lint", "make lint"), (".", "verify", "make verify")})
+        self.assertEqual(self.fresh({"Makefile": "all:\n\ttest: helper\n"})["commands"], [])
+
+    def test_only_a_regular_file_is_a_workflow(self):
+        self.write({"x": ""})
+        (self.root / ".github/workflows/dir.yml").mkdir(parents=True)
+        (self.root / ".github/workflows/link.yml").symlink_to("../../x")
+        self.assertIn("no CI workflow", " ".join(self.discover()["gaps"]))
 
     def test_missing_commands_and_ci_are_gaps(self):
         gaps = " ".join(self.discover()["gaps"])
@@ -293,11 +339,18 @@ class Untrusted(Tree):
         self.write(GREENFIELD["cli"])
         (self.root / "package.json").symlink_to(outside / "package.json")
         (self.root / "web").symlink_to(outside)
+        (self.root / "README.md").symlink_to("go.mod")
+        followed = []
+        real = os.stat
+        self.addCleanup(setattr, os, "stat", real)
+        os.stat = lambda *a, **kw: followed.append(a) if kw.get("follow_symlinks", True) and a[0] in ("web", "README.md", "package.json") else real(*a, **kw)
         d = self.discover()
         self.assertEqual([f["path"] for f in d["files"]], ["go.mod"])
         self.assertEqual(d["recommendation"]["status"], "ambiguous")
         self.assertIn("package.json", " ".join(d["recommendation"]["questions"]))
         self.assertIn("web", " ".join(d["recommendation"]["questions"]))
+        self.assertNotIn("README", " ".join(d["recommendation"]["questions"]))
+        self.assertEqual(followed, [])
 
     def test_a_fifo_or_a_directory_does_not_hang(self):
         os.mkfifo(self.root / "package.json")
@@ -357,6 +410,8 @@ class Untrusted(Tree):
         self.addCleanup(setattr, bootstrap, "MAX_ENTRIES", old)
         with self.assertRaises(bootstrap.BootstrapError):
             self.discover()
+        with self.assertRaises(bootstrap.BootstrapError):
+            self.fresh({f".github/workflows/{i}.yml": "" for i in range(12)})
 
 
 class Tools(Tree):
@@ -445,6 +500,13 @@ class Preview(Tree):
                 self.assertEqual((f["action"], f["after_sha256"]), ("skip", None))
                 self.assertIn("marker", f["reason"])
         (self.root / "AGENTS.md").write_bytes(b"\xff")
+        self.assertEqual(self.preview()["AGENTS.md"]["action"], "skip")
+
+    def test_a_file_that_would_outgrow_the_limit_is_left_alone(self):
+        (self.root / "AGENTS.md").write_text("x" * bootstrap.MAX_BYTES)
+        f = self.preview()["AGENTS.md"]
+        self.assertEqual((f["action"], f["after_sha256"]), ("skip", None))
+        (self.root / "AGENTS.md").write_text("x" * (bootstrap.MAX_BYTES + 1))
         self.assertEqual(self.preview()["AGENTS.md"]["action"], "skip")
 
     def test_links_between_the_two_files_are_left_alone(self):

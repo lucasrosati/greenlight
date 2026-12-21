@@ -52,12 +52,14 @@ _PYTHON = _signals(backend_api="fastapi flask django starlette litestar",
 _GO = _signals(backend_api="github.com/gin-gonic/gin github.com/labstack/echo github.com/go-chi/chi github.com/gofiber/fiber",
                cli="github.com/spf13/cobra github.com/urfave/cli")
 _RUST = _signals(backend_api="axum actix-web rocket warp", cli="clap")
-_TEXT = {  # manifests that are not data formats: one known marker each
-    "pubspec.yaml": [(re.compile(r"^[ \t]*sdk:[ \t]*flutter[ \t]*$", re.M), "flutter", "mobile")],
-    "gradle": [(re.compile(r"com\.android\.|libs\.plugins\.android\."), "android gradle plugin", "mobile"),
-               (re.compile(r"org\.springframework\.boot"), "spring boot", "backend-api")],
-    "xcodeproj": [(re.compile(r"IPHONEOS_DEPLOYMENT_TARGET"), "iOS target", "mobile")],
+_PLUGIN = r"""(?:\bid|\bplugin:|\bclasspath)[ \t(]*["']%s|\balias\([ \t]*libs\.plugins\.%s"""
+_TEXT = {  # manifests that are not data formats: the declarations that count
+    "gradle": [(re.compile(_PLUGIN % (r"com\.android\.", r"android\.")), "android gradle plugin", "mobile"),
+               (re.compile(_PLUGIN % (r"org\.springframework\.boot", "spring")), "spring boot", "backend-api")],
+    "xcode": [(re.compile(r"IPHONEOS_DEPLOYMENT_TARGET[ \t]*="), "iOS target", "mobile")],
+    "flutter": [(re.compile(r"^dependencies:flutter:sdk: flutter$", re.M), "flutter", "mobile")],
 }
+_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)|//[^\n]*", re.S)
 _GRADLE = ("build.gradle", "build.gradle.kts")
 _UNSUPPORTED = {"Gemfile", "composer.json", "pom.xml", "mix.exs", "build.sbt", "CMakeLists.txt", "Package.swift", "deno.json"}
 _UNSUPPORTED_SUFFIX = (".csproj", ".fsproj", ".sln")
@@ -66,7 +68,8 @@ _MANIFESTS = {"package.json", "pyproject.toml", "requirements.txt", "requirement
 _LOCKS = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm", "bun.lock": "bun", "bun.lockb": "bun"}
 _MARKERS = {*_LOCKS, "pnpm-workspace.yaml", "uv.lock", "poetry.lock", "pytest.ini", "ruff.toml", ".ruff.toml", ".flake8", "mypy.ini",
             ".golangci.yml", ".golangci.yaml", "clippy.toml", ".clippy.toml", "gradlew"}
-# folders a cross-platform framework generates inside its own project
+# folders a cross-platform framework generates inside its own project, and the manifests that are its own there
+_NATIVE = {*_GRADLE, "gradlew", "CMakeLists.txt", "Package.swift"}
 _PLATFORMS = {"npm": {"android", "ios"}, "flutter": {"android", "ios", "macos", "linux", "windows", "web"}}
 _SCRIPTS = {"build": "build", "lint": "lint", "test": "test", "verify": "verify", "validate": "verify", "check": "verify",
             "typecheck": "verify", "type-check": "verify"}
@@ -107,12 +110,47 @@ def _safe(name):
     return name.isprintable() and not set("`<") & set(name)
 
 
+def _project_file(name):
+    return name in _MANIFESTS or name.endswith(_UNSUPPORTED_SUFFIX)
+
+
+def _go_requires(text):
+    """The direct dependencies of a go.mod."""
+    inside = False
+    for line in text.splitlines():
+        code, _, comment = line.partition("//")
+        words = code.replace("(", " ( ").split()
+        if words[:2] == ["require", "("]:
+            inside = True
+        elif words[:1] == [")"]:
+            inside = False
+        elif words and comment.strip() != "indirect" and (inside or words[0] == "require"):
+            yield words[0] if inside else "".join(words[1:2])
+
+
+def _yaml_paths(text):
+    """Each line of a pubspec as `section:package:entry`, for block style only."""
+    section = package = ""
+    for line in text.splitlines():
+        entry, indent = line.strip(), len(line) - len(line.lstrip(" "))
+        if entry and not entry.startswith("#"):
+            if indent == 0:
+                section, package = entry, ""
+            elif indent == 2:
+                package = entry
+            yield section + package + entry
+
+
 def _table(x):
     return x if isinstance(x, dict) else {}
 
 
 def _strings(x):
     return [v for v in x if isinstance(v, str)] if isinstance(x, list) else []
+
+
+def _shown(name):
+    return name if _safe(name) else "a project file"
 
 
 def _requirement(line):
@@ -127,11 +165,19 @@ class _Scan:
         self.components, self.files, self.markers, self.commands, self.gaps, self.questions = [], [], [], [], [], []
 
     # ---------------------------------------------------------------- walking
-    def walk(self, fd, path=".", depth=0):
+    def list(self, fd):
         listed = sorted(os.listdir(fd))
         self.entries += len(listed)
         if self.entries > MAX_ENTRIES:
             raise BootstrapError(f"the first levels of the repository have more than {MAX_ENTRIES} entries; discovery refuses to guess")
+        return listed
+
+    def walk(self, fd, path=".", depth=0, native=False):
+        """`native`: inside a platform folder of a mobile app, whose native projects are the app's own."""
+        listed = self.list(fd)
+        if depth and ".git" in listed:
+            self.gaps.append(f"{path}: is another repository; not looked at")
+            return
         regular, dirs, links = set(), [], []
         for name in listed:
             try:
@@ -140,28 +186,29 @@ class _Scan:
                 continue
             if stat.S_ISREG(mode):
                 regular.add(name)
+            elif _project_file(name):
+                if not (native and name in _NATIVE):
+                    self.questions.append(f"{_at(path, _shown(name))}: is not a regular file; not read")
             elif stat.S_ISDIR(mode):
                 dirs.append(name)
-            elif name in _MANIFESTS:
-                self.questions.append(f"{_at(path, name)}: is a symlink or a special file; not read")
-            elif stat.S_ISLNK(mode):
+            elif stat.S_ISLNK(mode) and not name.endswith(".md"):
                 links.append(name)
         self.names[path] = regular
         self.markers += [_at(path, n) for n in regular & _MARKERS]
-        skipped = _SKIPPED | self.manifests(fd, path, regular)
+        platforms = self.manifests(fd, path, regular, native)
         for name in dirs + links:
             project = name.endswith(".xcodeproj")  # a manifest that is a directory
-            if name.startswith(".") or name in skipped or depth == MAX_DEPTH and not project:
+            if name.startswith(".") or name in _SKIPPED or depth == MAX_DEPTH and not project:
                 continue
             if not _safe(name):
                 self.questions.append(f"{path}: has a directory or link whose name cannot be shown safely; not looked at")
             elif name in links:
-                if _is_dir(fd, name):
-                    self.questions.append(f"{_at(path, name)}: is a symlink to a directory; not followed")
+                self.questions.append(f"{_at(path, name)}: is a symlink; not followed")
             elif project:
-                self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcodeproj"))
+                self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcode", native))
             else:
-                self.enter(fd, name, _at(path, name), lambda sub, at: self.walk(sub, at, depth + 1))
+                inner = native or name in platforms
+                self.enter(fd, name, _at(path, name), lambda sub, at: self.walk(sub, at, depth + 1, inner))  # noqa: B023 — called now
 
     def enter(self, fd, name, at, visit):
         try:
@@ -176,14 +223,14 @@ class _Scan:
 
     def workflows(self, fd):
         def names(sub, at):
-            found = [n for n in sorted(os.listdir(sub)) if re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", n)]
-            self.markers += [f"{at}/{n}" for n in found]
+            self.markers += [f"{at}/{n}" for n in self.list(sub) if re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", n)
+                             and stat.S_ISREG(os.stat(n, dir_fd=sub, follow_symlinks=False).st_mode)]
         try:
             hidden = os.open(".github", _DIR, dir_fd=fd)
         except OSError:
             return
         try:
-            if "workflows" in os.listdir(hidden):
+            if "workflows" in self.list(hidden):
                 self.enter(hidden, "workflows", ".github/workflows", names)
         finally:
             os.close(hidden)
@@ -215,8 +262,8 @@ class _Scan:
     def command(self, path, kind, source, *argv):
         self.commands.append({"kind": kind, "cwd": path, "argv": list(argv), "source": source})
 
-    def manifests(self, fd, path, names) -> set:
-        """Every manifest of one directory; returns the generated platform folders to leave out below it."""
+    def manifests(self, fd, path, names, native) -> set:
+        """Every manifest of one directory; returns the platform folders of the mobile app it is, if it is one."""
         platforms = set()
         if "package.json" in names:
             platforms |= self.npm(fd, path)
@@ -228,30 +275,30 @@ class _Scan:
             self.go(fd, path, names)
         if "Cargo.toml" in names:
             self.rust(fd, path, names)
-        if "pubspec.yaml" in names and self.marked(fd, path, "pubspec.yaml", "pubspec.yaml"):
+        if "pubspec.yaml" in names and self.marked(fd, path, "pubspec.yaml", "flutter", False):
             platforms |= _PLATFORMS["flutter"]
             self.command(path, "test", _at(path, "pubspec.yaml"), "flutter", "test")
             self.command(path, "lint", _at(path, "pubspec.yaml"), "flutter", "analyze")
         for name in _GRADLE:
             if name in names:
-                self.marked(fd, path, name, "gradle")
+                self.marked(fd, path, name, "gradle", native)
                 run = "./gradlew" if "gradlew" in names else "gradle"
-                for kind in ("build", "test"):
+                for kind in () if native else ("build", "test"):
                     self.command(path, kind, _at(path, name), run, kind)
         if "Makefile" in names:
             self.make(fd, path)
         for name in sorted(names):
-            if name in _UNSUPPORTED or name.endswith(_UNSUPPORTED_SUFFIX):
-                shown = name if _safe(name) else "a project file"
-                self.questions.append(f"{_at(path, shown)}: discovery does not support this kind of project")
+            if (name in _UNSUPPORTED or name.endswith(_UNSUPPORTED_SUFFIX)) and not (native and name in _NATIVE):
+                self.questions.append(f"{_at(path, _shown(name))}: discovery does not support this kind of project")
         return platforms
 
-    def marked(self, fd, path, name, kind):
+    def marked(self, fd, path, name, kind, native):
         text = self.text(fd, path, name)
         if text is None:
             return False
+        text = "\n".join(_yaml_paths(text)) if kind == "flutter" else _COMMENT.sub(" ", text)
         signals = [(found, profile) for pattern, found, profile in _TEXT[kind] if pattern.search(text)]
-        self.component(kind.partition(".")[0], _at(path, name), signals)
+        self.component(kind, _at(path, name), signals, neutral=native)
         return bool(signals)
 
     def npm(self, fd, path) -> set:
@@ -259,7 +306,7 @@ class _Scan:
         doc = self.text(fd, path, "package.json", lambda t: _object(strictjson.loads(t)))
         if doc is None:
             return set()
-        runtime = {**_table(doc.get("dependencies")), **_table(doc.get("peerDependencies"))}
+        runtime = {d for k in ("dependencies", "optionalDependencies", "peerDependencies") for d in _table(doc.get(k))}
         signals = {(d, _NPM[d]) for d in runtime if d in _NPM}
         mobile = any(p == "mobile" for _, p in signals)
         if mobile:  # react-dom is how a mobile app also renders on the web
@@ -297,8 +344,9 @@ class _Scan:
         doc = self.text(fd, path, "pyproject.toml", tomllib.loads) if "pyproject.toml" in names else {}
         project, tool = _table(_table(doc).get("project")), _table(_table(doc).get("tool"))
         poetry = _table(tool.get("poetry"))
-        runtime = {_requirement(r) for r in [*_strings(project.get("dependencies")), *_table(poetry.get("dependencies"))]}
-        groups = [*_table(project.get("optional-dependencies")).values(), *_table(_table(doc).get("dependency-groups")).values()]
+        extras = [r for g in _table(project.get("optional-dependencies")).values() for r in _strings(g)]
+        runtime = {_requirement(r) for r in [*_strings(project.get("dependencies")), *extras, *_table(poetry.get("dependencies"))]}
+        groups = list(_table(_table(doc).get("dependency-groups")).values())
         groups += [list(_table(_table(g).get("dependencies"))) for g in _table(poetry.get("group")).values()]
         found = {d: manifest for d in [*runtime, *(_requirement(r) for g in groups for r in _strings(g))]}
         for name in ("requirements.txt", "requirements-dev.txt"):
@@ -335,7 +383,7 @@ class _Scan:
         if text is None:
             return
         at = _at(path, "go.mod")
-        direct = re.findall(r"^[ \t]*(?:require[ \t]+)?([^\s()]+)[ \t]+v\S+[ \t]*$", text, re.M)  # `// indirect` does not match
+        direct = set(_go_requires(text))
         self.component("go", at, {(s, p) for s, p in _GO.items() for m in direct if m == s or m.startswith(s + "/")})
         for kind, verb in (("build", "build"), ("test", "test"), ("verify", "vet")):
             self.command(path, kind, at, "go", verb, "./...")
@@ -347,7 +395,8 @@ class _Scan:
         if doc is None:
             return
         at = _at(path, "Cargo.toml")
-        self.component("rust", at, {(d, _RUST[d]) for d in _table(doc.get("dependencies")) if d in _RUST},
+        tables = [doc, *map(_table, _table(doc.get("target")).values())]
+        self.component("rust", at, {(d, _RUST[d]) for t in tables for d in _table(t.get("dependencies")) if d in _RUST},
                        neutral="workspace" in doc and "package" not in doc)
         for kind, verb in (("build", "build"), ("test", "test"), ("verify", "check")):
             self.command(path, kind, at, "cargo", verb)
@@ -355,7 +404,7 @@ class _Scan:
             self.command(path, "lint", _at(path, config), "cargo", "clippy")
 
     def make(self, fd, path):
-        rules = re.findall(r"^([A-Za-z0-9_. \t-]+)::?(?![:=])", self.text(fd, path, "Makefile") or "", re.M)
+        rules = re.findall(r"^([A-Za-z0-9_.][A-Za-z0-9_. \t-]*)::?(?![:=])", self.text(fd, path, "Makefile") or "", re.M)
         for target in sorted({t for r in rules for t in r.split()} & set(_SCRIPTS)):
             self.command(path, _SCRIPTS[target], _at(path, "Makefile"), "make", target)
 
@@ -372,13 +421,6 @@ def _object(doc):
     if not isinstance(doc, dict):
         raise ValueError
     return doc
-
-
-def _is_dir(fd, name):
-    try:
-        return stat.S_ISDIR(os.stat(name, dir_fd=fd).st_mode)
-    except OSError:
-        return False
 
 
 def discover(fd, project_gaps=()) -> dict:
@@ -406,11 +448,16 @@ def discover(fd, project_gaps=()) -> dict:
     }
 
 
+def _host_path(path, checkout) -> str:
+    """PATH without relative directories and without any inside the checkout: its programs are the project's."""
+    root = pathlib.Path(os.path.realpath(checkout))
+    return os.pathsep.join(d for d in (path or "").split(os.pathsep)
+                           if os.path.isabs(d) and not pathlib.Path(os.path.realpath(d)).is_relative_to(root))
+
+
 def missing_tools(tools, path, checkout) -> list[str]:
     """The tools the host does not have. Looked up only: running one could run something of the project."""
-    root = pathlib.Path(os.path.realpath(checkout))
-    dirs = [d for d in (path or "").split(os.pathsep) if os.path.isabs(d) and not pathlib.Path(os.path.realpath(d)).is_relative_to(root)]
-    return [t for t in tools if not shutil.which(t, path=os.pathsep.join(dirs))]
+    return [t for t in tools if not shutil.which(t, path=_host_path(path, checkout))]
 
 
 # -------------------------------------------------------------------- the files P4 would write
@@ -458,6 +505,8 @@ def _edit(path, old, block, managed):
         new, change = text + added, "append"
     if new == text:
         return _entry(path, "unchanged", "already up to date", old, old)
+    if len(new.encode("utf-8")) > MAX_BYTES:
+        return _entry(path, "skip", "would become too large", old)
     return _entry(path, "modify", "the rest of the file is kept", old, new.encode("utf-8"), change, added)
 
 
@@ -479,6 +528,7 @@ def preview(fd, commands, base_branch) -> list[dict]:
 def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
     """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
+    env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}  # git and gh are the host's
     try:
         fd = os.open(root, _DIR)
     except OSError as e:
@@ -509,7 +559,7 @@ def plan(rec, discovery, files, option) -> dict:
         "project": {"project_id": rec["project_id"], "alias": rec["alias"], "checkout_root": rec["checkout_root"],
                     "base_branch": rec["base_branch"], "repo": rec["repo"]},
         "profile": option["profile"],
-        "config": {"action": option["action"],
+        "config": {"action": option["action"], "overrides_hash": option["overrides_hash"],
                    "current": {"policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"]},
                    "proposed": {"policy_hash": option["policy_hash"], "effective_config_hash": option["effective_config_hash"]}},
         "discovery": discovery, "discovery_hash": policy.digest(discovery),
