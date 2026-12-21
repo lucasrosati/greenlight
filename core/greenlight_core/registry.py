@@ -122,6 +122,8 @@ class Store:
             os.close(statefiles.open_checked(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR))
         elif create and st.st_mode & 0o077:
             os.chmod(self.path, 0o600)
+        with _ONE_READER:
+            _OPEN_STORES.add(self)
         # never create by path here: the file exists and was checked
         self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=15, isolation_level=None)
         try:
@@ -129,7 +131,7 @@ class Store:
             self.db.execute("PRAGMA foreign_keys = ON")
             self._init_schema()
         except BaseException:
-            self.db.close()
+            self.close()
             raise
 
     def _init_schema(self):
@@ -147,6 +149,7 @@ class Store:
 
     def close(self):
         self.db.close()
+        _OPEN_STORES.discard(self)
 
     @contextlib.contextmanager
     def tx(self):
@@ -333,7 +336,10 @@ def find_conflicts(conn, validator, rec):
 # Lock bytes of SQLite's own protocol (os_unix.c, wal.c; https://sqlite.org/walformat.html, "Locks")
 _DB_SHARED = (0x40000002, 510)  # a shared lock here: nobody can delete the WAL, or write outside WAL mode
 _SHM_WRITE_CKPT = (120, 2)  # shared locks here: nobody can commit (append to or restart the WAL) or checkpoint
-_ONE_READER = threading.Lock()  # POSIX locks belong to the process: a second reader would drop the first one's
+# POSIX locks belong to the process, and closing any descriptor of a file drops them all: within one
+# process a snapshot excludes other snapshots and any open Store.
+_ONE_READER = threading.Lock()
+_OPEN_STORES = set()
 
 
 class _Busy(Exception):
@@ -410,7 +416,6 @@ def snapshot(path, attempts=40, pause=0.05):
 
     SQLite itself cannot open a live WAL database without effects: immutable=1 ignores the WAL (and so
     committed records), and mode=ro may create or keep -wal/-shm. A state that stays locked is refused.
-    Not for a process that has the database open: closing our descriptors would drop SQLite's locks.
     """
     path = pathlib.Path(path)
     home = pathlib.Path(os.path.realpath(path.parent))
@@ -423,6 +428,8 @@ def snapshot(path, attempts=40, pause=0.05):
         for _ in range(attempts):
             try:
                 with _ONE_READER:
+                    if _OPEN_STORES:
+                        raise RegistryError("this process has the registry open; a snapshot would drop its locks")
                     main, wal = _read_committed(path)
                 break
             except _Busy:

@@ -191,6 +191,22 @@ class R1PlanSeesTheWal(Base):
         [t.join() for t in threads]
         self.assertEqual(most, [1, 1, 1])
 
+    def test_snapshot_is_refused_in_a_process_that_has_the_registry_open(self):
+        """Its descriptors would downgrade and then drop the open connection's own POSIX locks."""
+        self.register(self.w.repo("a"), "alpha", check=True)
+        store = registry.Store(self.db, VALIDATOR)
+        with store.tx():
+            with self.assertRaises(registry.RegistryError) as ctx, registry.snapshot(self.db):
+                pass
+            self.assertIn("this process", str(ctx.exception))
+            code = ("import sqlite3, sys\ntry: sqlite3.connect(sys.argv[1], isolation_level=None, timeout=0).execute('BEGIN IMMEDIATE')\n"
+                    "except sqlite3.OperationalError as e: print(e)")
+            p = subprocess.run([sys.executable, "-c", code, str(self.db)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.stdout.strip(), "database is locked", p.stderr)
+        store.close()
+        with registry.snapshot(self.db) as conn:
+            self.assertEqual(len(registry.load_all(conn, VALIDATOR)), 1)
+
     def test_a_writer_that_appears_and_leaves_during_the_read_is_noticed(self):
         self.register(self.w.repo("a"), "alpha", check=True)
         self.assertFalse(self.db.with_name("greenlight.db-shm").exists())
