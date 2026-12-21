@@ -321,7 +321,7 @@ class Lifecycle(Base):
             "approved": lambda r: r["config"].update(approved_hash=h), "hash": lambda r: r["config"].update(effective_config_hash=h),
             "profile": lambda r: r["config"]["profile"].update(name="mobile"), "policy": lambda r: r["policy"].update(policy_hash=h),
             "caps": lambda r: r["policy"].update(capabilities=["playwright"]), "checks": lambda r: r["policy"].update(required_checks=[a_check("x")]),
-            "limits": lambda r: r["limits"].update(max_attempts=1), "budget": lambda r: r["limits"].update(budget={}),
+            "limits": lambda r: r["limits"].update(max_attempts=1), "float": lambda r: r["limits"].update(max_attempts=3.0), "budget": lambda r: r["limits"].update(budget={}),
             "merge": lambda r: r["merge"].update(mode="shadow"), "credentials": lambda r: r["credentials"].update(worker="ref:x"),
             "agents": lambda r: r["agents"].update(reviewer="claude"), "base": lambda r: r.update(base_branch="x"),
         }
@@ -486,7 +486,7 @@ class Tampering(Base):
 
     def test_policy_fields_of_the_record(self):
         original = self.record()
-        for change in (lambda r: r["limits"].update(max_attempts=3), lambda r: r["policy"].update(capabilities=["playwright"]),
+        for change in (lambda r: r["limits"].update(max_attempts=3), lambda r: r["limits"].update(max_attempts=1.0), lambda r: r["policy"].update(capabilities=["playwright"]),
                        lambda r: r["config"].update(approved_hash="sha256:" + "a" * 64), lambda r: r["config"].update(approved_hash=r["config"]["effective_config_hash"]),
                        lambda r: r["merge"].update(mode="shadow"), lambda r: r["credentials"].update(worker="ref:x"),
                        lambda r: r["config"].update(effective_config_hash=None), lambda r: r["policy"].update(policy_hash="sha256:" + "b" * 64),
@@ -526,6 +526,12 @@ class Tampering(Base):
         self.apply(check=True)
         self.tamper("UPDATE config_revisions SET inputs_json = (SELECT inputs_json FROM config_revisions WHERE revision = 3) WHERE revision = 2")
         self.refused(self.w.run("config", "history", "--project", "alpha"), "inconsistent")
+
+    def test_history_with_a_missing_entry_is_refused(self):
+        self.overrides(self.a, limits={"max_attempts": 1, "task_timeout_s": 60})
+        self.apply(check=True)
+        self.tamper("DELETE FROM config_revisions WHERE revision = 2")
+        self.refused(self.w.run("config", "history", "--project", "alpha"), "inconsistent", "2")
 
     def test_history_is_append_only(self):
         for s in ("UPDATE config_revisions SET inputs_json = '{}'", "DELETE FROM config_revisions",

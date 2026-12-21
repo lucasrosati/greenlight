@@ -234,7 +234,7 @@ class Store:
         self.validator.check("project", rec)
         if not _coherent_repo(rec["repo"]):
             raise InconsistentRecord("the new record is inconsistent: owner/name and canonical_remote disagree")
-        if _controlled(rec) != policy.unconfigured():
+        if not _same_json({k: rec[k] for k in policy.CONTROLLED}, policy.unconfigured()):
             raise RegistryError("a project is registered without a configuration; use config apply")
         with self.tx():
             action, existing, reasons = self.find_conflicts(rec)
@@ -257,7 +257,7 @@ class Store:
             before = rec["lifecycle"]
             new = strictjson.loads(strictjson.dumps(rec))
             mutate(new)
-            changed = [f for f in _IMMUTABLE if new.get(f) != rec[f]]
+            changed = [f for f in _IMMUTABLE if not _same_json(new.get(f), rec[f])]
             if changed:
                 raise ImmutableField(f"an update cannot change {', '.join(changed)} of '{rec['alias']}'")
             if (before, new["lifecycle"]) not in P1_TRANSITIONS:
@@ -291,7 +291,7 @@ class Store:
         new = {**rec, **policy.record_fields(e)}
         # what doctor observed was about the previous configuration
         new["onboarding"] = {**rec["onboarding"], "doctor": {"status": "unknown", "observed_at": None, "reasons": []}}
-        self._write_revision(rec, new, "config applied")
+        self._write_revision(rec, new, _APPLIED)
         self.db.execute("INSERT INTO config_revisions VALUES (?, ?, ?)",
                         (new["project_id"], new["revision"], strictjson.dumps(inputs)))
         return new
@@ -316,6 +316,8 @@ class Store:
         return self.update(ref, mutate, f"lifecycle -> {lifecycle}")
 
 
+_APPLIED = "config applied"
+
 # identity, plus what only apply_config may change
 _IMMUTABLE = ("project_id", "alias", "repo", "checkout_root", "created_at", "base_branch", *policy.CONTROLLED)
 
@@ -334,8 +336,9 @@ _SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.r
            "(SELECT max(revision) FROM config_revisions k WHERE k.project_id = p.project_id)")
 
 
-def _controlled(rec):
-    return {k: rec[k] for k in policy.CONTROLLED}
+def _same_json(a, b):
+    """The same JSON text: Python also calls 1, 1.0 and True equal, and their hashes differ."""
+    return strictjson.dumps(a) == strictjson.dumps(b)
 
 
 def _check_config(validator, rec, inputs_json, where):
@@ -346,7 +349,7 @@ def _check_config(validator, rec, inputs_json, where):
             policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]))
     except (TypeError, ValueError) as e:  # ValueError covers PolicyError
         raise InconsistentRecord(f"{where}: its configuration is not valid ({e})") from None
-    wrong = [k for k in policy.CONTROLLED if rec[k] != fields[k]]
+    wrong = [k for k in policy.CONTROLLED if not _same_json(rec[k], fields[k])]
     if wrong:
         raise InconsistentRecord(f"{where}: {', '.join(wrong)} do not follow from its configuration history")
     return inputs
@@ -425,6 +428,10 @@ def next_config(conn, validator, ref, shipped, overrides):
 def config_history(conn, validator, ref):
     """Every configuration of a project, oldest first, each one checked against the record it produced."""
     rec, _ = load_one(conn, validator, ref)
+    lost = conn.execute("SELECT revision FROM project_revisions WHERE project_id = ? AND reason = ? EXCEPT "
+                        "SELECT revision FROM config_revisions WHERE project_id = ?", (rec["project_id"], _APPLIED, rec["project_id"])).fetchone()
+    if lost:
+        raise InconsistentRecord(f"project {rec['alias']!r} is inconsistent: the configuration applied in revision {lost[0]} is missing")
     out = []
     for revision, inputs_json, record_json, actor, at in conn.execute(
             "SELECT c.revision, c.inputs_json, r.record_json, r.actor, r.recorded_at FROM config_revisions c "
