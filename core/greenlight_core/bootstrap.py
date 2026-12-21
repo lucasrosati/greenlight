@@ -440,7 +440,7 @@ def _beside(fd, name, files):
 
 
 def _parents(path):
-    return [] if path == "." else [str(p) for p in pathlib.PurePosixPath(path).parents]
+    return [str(p) for p in pathlib.PurePosixPath(path).parents]
 
 
 def _object(doc):
@@ -550,7 +550,7 @@ def preview(fd, commands, base_branch) -> list[dict]:
             out.append(_edit(path, _read(fd, path), block, managed))
         except _Unusable as e:
             out.append(_entry(path, "skip", str(e)))
-        if path == "AGENTS.md" and out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
+        if out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
             return [*out, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
     return out
 

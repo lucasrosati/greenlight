@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -91,6 +93,19 @@ class Greenfield(Tree):
     def test_an_empty_repository_asks_instead_of_falling_back_to_generic(self):
         for files in ({}, {"README.md": "docs only\n"}):
             self.undecided(files, "unknown")
+            self.assertIn("nothing in the repository", self.discover()["recommendation"]["questions"][0])
+
+    def test_the_order_of_sets_never_shows(self):
+        """Python orders sets of strings differently in each process."""
+        self.write({**GREENFIELD["mobile"], "package.json": npm(dependencies={**REACT, "next": "1", "express": "1", "openai": "1", "ai": "1", "vue": "1"}), "yarn.lock": "",
+                    "py/requirements.txt": "ruff\npytest\n", "py/requirements-dev.txt": "ruff\npytest\n", "go.mod": "", ".golangci.yml": "", ".golangci.yaml": "",
+                    "Cargo.toml": "[package]\n", "clippy.toml": "", ".clippy.toml": "", "Gemfile": "", "pom.xml": "", "Makefile": "build test lint check verify:\n"})
+        code = ("import os, sys\nfrom greenlight_core import bootstrap, policy\nfd = os.open(sys.argv[1], os.O_RDONLY)\n"
+                "print(policy.digest([bootstrap.discover(fd)]))")
+        core = str(pathlib.Path(bootstrap.__file__).parents[1])
+        seen = {subprocess.run([sys.executable, "-B", "-c", code, str(self.root)], env={"PYTHONPATH": core, "PYTHONHASHSEED": str(seed)},
+                               capture_output=True, text=True, check=True).stdout for seed in range(8)}
+        self.assertEqual(len(seen), 1)
 
     def test_the_digest_is_pinned(self):
         """Any change of the rules or of the document shape shows up here."""
@@ -159,6 +174,7 @@ class Ambiguity(Tree):
         self.undecided({**app, "android/package.json": npm(dependencies={"next": "15"})}, "ambiguous", "mobile", "web-react")
         self.undecided({**app, "android/build.gradle": "id 'org.springframework.boot'"}, "ambiguous", "backend-api", "mobile")
         self.undecided({**app, "native/CMakeLists.txt": ""}, "ambiguous", "mobile")
+        self.undecided({**app, "android/Gemfile": ""}, "ambiguous", "mobile")
         self.undecided({**GREENFIELD["web-react"], "android/CMakeLists.txt": ""}, "ambiguous", "web-react")
         self.assertEqual(self.fresh({**app, "android/build.gradle": ""})["commands"], [])
         self.fresh({**app, "android/x": ""})
@@ -209,6 +225,9 @@ class Ambiguity(Tree):
                        "ambiguous", "web-react")
         self.undecided({"package.json": npm(workspaces=["apps/*"])}, "unknown")
         self.undecided({"package.json": npm(workspaces=[]), "apps/web/package.json": npm(dependencies=REACT)}, "ambiguous", "web-react")
+
+        for cargo, status in (("[workspace]\nmembers = []\n", "recommended"), ('[workspace]\n[package]\nname = "x"\n', "ambiguous"), ('[package]\nname = "x"\n', "ambiguous")):
+            self.assertEqual(self.recommended({"Cargo.toml": cargo, "api/Cargo.toml": '[dependencies]\nserde = "1"\naxum = "0.8"\n'})[0], status)
 
     def test_development_dependencies_do_not_define_the_stack(self):
         self.undecided({"package.json": npm(devDependencies=REACT)}, "unknown")
@@ -288,7 +307,8 @@ class Commands(Tree):
         self.assertIn("packageManager", " ".join(d["gaps"]))
 
     def test_a_package_that_installs_nothing_needs_no_lockfile(self):
-        self.assertNotIn("lockfile", " ".join(self.discover({"package.json": npm(bin="x.js")})["gaps"]))
+        self.assertNotIn("lockfile", " ".join(self.fresh({"package.json": npm(bin="x.js")})["gaps"]))
+        self.assertIn("lockfile", " ".join(self.fresh({"package.json": npm(devDependencies={"x": "1"})})["gaps"]))
 
     def test_the_placeholder_of_npm_init_is_not_a_test(self):
         d = self.discover({"package.json": npm(scripts={"test": 'echo "Error: no test specified" && exit 1'})})
@@ -327,7 +347,7 @@ class Commands(Tree):
         self.assertEqual(self.fresh({"Makefile": "all:\n\ttest: helper\n"})["commands"], [])
 
     def test_only_a_regular_file_is_a_workflow(self):
-        self.write({"x": ""})
+        self.write({"x": "", ".github/workflows/README.md": ""})
         (self.root / ".github/workflows/dir.yml").mkdir(parents=True)
         (self.root / ".github/workflows/link.yml").symlink_to("../../x")
         self.assertIn("no CI workflow", " ".join(self.discover()["gaps"]))
@@ -449,6 +469,9 @@ class Untrusted(Tree):
         (self.root / "go.mod").mkdir()
         d = self.discover()
         self.assertEqual((d["files"], d["recommendation"]["status"]), ([], "unknown"))
+        self.fresh(GREENFIELD["cli"])
+        os.mkfifo(self.root / "pipe")
+        self.assertEqual(self.discover()["recommendation"]["status"], "recommended")
 
     def test_an_unreadable_directory_is_reported(self):
         self.write({**GREENFIELD["cli"], "private/x": ""})
@@ -525,12 +548,14 @@ class Tools(Tree):
             (d / tool).write_text("")
             (d / tool).chmod(0o755)
         (host / "yarn").write_text("")  # not executable
-        path = os.pathsep.join([str(inside), "", ".", str(host)])
+        path = os.pathsep.join([str(inside), "", ".", str(self.root / "gone"), str(host)])
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(inside)
         self.assertEqual(bootstrap.missing_tools(["node", "npm", "yarn"], path, self.root / "repo"), ["npm", "yarn"])
         self.assertEqual(bootstrap.missing_tools(["node"], None, self.root / "repo"), ["node"])
+        os.chdir(host)
+        self.assertEqual(bootstrap.missing_tools(["node"], ".", self.root / "repo"), ["node"])
         if (self.root / "REPO").exists():  # a file system that ignores case
             self.assertEqual(bootstrap.missing_tools(["npm"], str(self.root / "REPO/node_modules/.bin"), self.root / "repo"), ["npm"])
 
@@ -579,6 +604,8 @@ class Preview(Tree):
                 files = self.preview()
                 self.assertEqual({f["action"] for f in files.values()}, {"modify"})
                 self.assertNotIn("Private", json.dumps(files))
+                blank = "\n" if existing.endswith("\n") else "\n\n"
+                self.assertEqual(files["CLAUDE.md"]["text"], blank + "@AGENTS.md\n")
                 self.carry_out(files)
                 for name in ("AGENTS.md", "CLAUDE.md"):
                     self.assertTrue((self.root / name).read_bytes().startswith(existing.encode()))
@@ -595,6 +622,11 @@ class Preview(Tree):
         self.assertTrue(p.read_text().startswith("before\n<!-- greenlight:begin -->"))
         self.assertTrue(p.read_text().endswith("<!-- greenlight:end -->\nafter\n"))
         self.assertNotIn("npm", p.read_text())
+        self.assertIn("\n- none\n", p.read_text())
+
+    def test_the_markers_mean_nothing_in_the_other_file(self):
+        (self.root / "CLAUDE.md").write_text("<!-- greenlight:begin -->\nx\n<!-- greenlight:end -->\n")
+        self.assertEqual(self.preview()["CLAUDE.md"]["change"], "append")
 
     def test_what_cannot_be_edited_safely_is_left_alone(self):
         begin, end = "<!-- greenlight:begin -->\n", "<!-- greenlight:end -->\n"
@@ -611,6 +643,11 @@ class Preview(Tree):
         (self.root / "AGENTS.md").write_text("x" * bootstrap.MAX_BYTES)
         f = self.preview()["AGENTS.md"]
         self.assertEqual((f["action"], f["after_sha256"]), ("skip", None))
+        (self.root / "AGENTS.md").write_text("x\n")
+        added = len(self.preview()["AGENTS.md"]["text"].encode())
+        for size, action in ((bootstrap.MAX_BYTES - added, "modify"), (bootstrap.MAX_BYTES - added + 1, "skip")):
+            (self.root / "AGENTS.md").write_text("x" * (size - 1) + "\n")
+            self.assertEqual(self.preview()["AGENTS.md"]["action"], action)
         (self.root / "AGENTS.md").write_text("x" * (bootstrap.MAX_BYTES + 1))
         self.assertEqual(self.preview()["AGENTS.md"]["action"], "skip")
         (self.root / "AGENTS.md").unlink()

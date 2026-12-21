@@ -7,8 +7,9 @@ import shutil
 import subprocess
 import sys
 import unittest
+import unittest.mock
 
-from greenlight_core import policy
+from greenlight_core import bootstrap, policy
 from support import ROOT, World
 from test_config_cli import Base as ConfigBase
 from test_discover import GREENFIELD, REACT, npm
@@ -97,6 +98,7 @@ class Discover(Base):
 
     def test_remote_and_base_branch_are_prerequisites(self):
         self.assertNotIn("base branch", self.discover())
+        self.assertNotIn("no remote", self.discover())
         bare = self.w.repo("empty", remote=None, commit=False)
         self.w.run("register", "--repo", str(bare), "--name", "empty", check=True)
         out = json.loads(self.w.run("bootstrap", "discover", "--project", "empty", "--json", check=True).stdout)
@@ -104,6 +106,12 @@ class Discover(Base):
         self.assertIn("no remote", gaps)
         self.assertIn("no commit on the base branch main", gaps)
         self.assertEqual(out["discovery"]["recommendation"]["status"], "unknown")
+        text = self.w.run("bootstrap", "discover", "--project", "empty", check=True).stdout
+        self.assertIn("  nothing found\n", text)
+        self.assertIn("  none\n", text)
+        self.write({"package.json": npm()}, bare)
+        self.assertIn("  package.json: no known signal\n", self.w.run("bootstrap", "discover", "--project", "empty", check=True).stdout)
+        (bare / "package.json").unlink()
         self.w.git("checkout", "-q", "-b", "main/not-the-base", cwd=bare)
         self.write({"x": ""}, bare)
         self.w.git("add", "x", cwd=bare)
@@ -220,6 +228,8 @@ class Plan(Base):
             self.assertIn(part, p.stdout)
         self.assertIn("  | - test: `go test ./...`", p.stdout)
         self.assertNotIn("Private", p.stdout)
+        (self.repo / "AGENTS.md").write_bytes(b"\xff")
+        self.assertIn("skip AGENTS.md: is not UTF-8 text\n", self.w.run("init", "--project", "alpha", "--plan", check=True).stdout)
 
     def test_there_is_no_apply(self):
         for args in (["init", "--project", "alpha"], ["init", "--project", "alpha", "--apply"], ["init", "--project", "alpha", "--plan", "--apply"],
@@ -236,7 +246,7 @@ class Decision(Base):
         self.assertEqual((out["status"], out["plan_hash"], out["plan"]), ("needs-decision", None, None))
         self.assertIsNone(out["profile_source"])
         options = {o["profile"]["name"]: o for o in out["options"]}
-        self.assertEqual(sorted(options), ["ai-agent", "backend-api", "cli", "generic", "mobile", "web-react"])
+        self.assertEqual([o["profile"]["name"] for o in out["options"]], ["ai-agent", "backend-api", "cli", "generic", "mobile", "web-react"])
         self.assertEqual(options["cli"]["evidence"], ["go.mod: github.com/spf13/cobra"])
         self.assertEqual(options["web-react"]["evidence"], ["web/package.json: react-dom"])
         self.assertEqual(options["generic"]["evidence"], [])
@@ -270,7 +280,9 @@ class Decision(Base):
         self.apply(check=True)
         out = self.init()
         self.assertEqual((out["profile_source"], out["plan"]["profile"]["name"]), ("registry", "cli"))
-        self.assertIn("ambiguous", " ".join(out["notes"]))
+        self.assertIn("ambiguous: cli, web-react", " ".join(out["notes"]))
+        self.write({"Gemfile": ""})
+        self.assertIn("ambiguous: Gemfile", " ".join(self.init()["notes"]))
 
     def test_options_say_what_p2_would_refuse(self):
         self.ambiguous()
@@ -287,6 +299,15 @@ class Decision(Base):
         out = self.init(rc=1)
         self.assertEqual((out["status"], out["plan_hash"]), ("blocked", None))
         self.assertIn("capabilities", " ".join(out["blockers"]))
+
+    def test_the_text_says_why_an_option_is_refused(self):
+        self.ambiguous()
+        self.overrides(self.a, capabilities=["playwright"])
+        text = self.w.run("init", "--project", "alpha", "--plan").stdout
+        self.assertRegex(text, r"  cli@1: refused \(.*capabilities.*\)\n")
+        self.assertIn("  web-react@1: apply; capabilities playwright\n", text)
+        self.overrides(self.a, capabilities=[])
+        self.assertIn("  cli@1: apply; capabilities none\n", self.w.run("init", "--project", "alpha", "--plan").stdout)
 
     def test_an_unknown_version_blocks(self):
         self.assertIn("cli.v9.json", " ".join(self.init("--profile", "cli@9", rc=1)["blockers"]))
@@ -406,6 +427,42 @@ class Trust(Base):
     def test_the_identity_must_still_be_confirmed(self):
         self.w.node_ids["synthetic/fixture-a"] = "R_another"
         self.refused(self.w.run("bootstrap", "discover", "--project", "alpha"), "node_id changed")
+
+    def test_a_missing_gh_is_a_refusal(self):
+        self.refused(self.w.run("bootstrap", "discover", "--project", "alpha", GH_BIN="no-such-gh"), "could not resolve the GitHub node_id")
+
+    def test_an_altered_history_of_another_project_stops_the_plan(self):
+        b = self.register("b", "beta")
+        self.apply("beta", check=True)
+        self.tamper(("UPDATE config_revisions SET inputs_json = '{}' WHERE project_id = ?", (b,)))
+        self.refused(self.w.run("init", "--project", "alpha", "--plan"), "inconsistent")
+
+    def observe(self, recheck, **patches):
+        env = {**self.w.env(), "PATH": str(self.repo)}
+        before = len(os.listdir("/dev/fd"))
+        with unittest.mock.patch.object(bootstrap.identity, "recheck", recheck), unittest.mock.patch.multiple(bootstrap, **patches) if patches else unittest.mock.MagicMock():
+            try:
+                return bootstrap.observe(self.record(), self.w.roots, self.w.ghome, env, "gh")
+            finally:
+                self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+    def test_a_checkout_replaced_during_the_check_is_refused(self):
+        paths = []
+
+        def recheck(rec, roots, home, env, gh):
+            paths.append(env["PATH"])
+            return []
+        self.assertEqual(self.observe(recheck)[0]["recommendation"]["profile"], "cli")
+        self.assertEqual(paths, [os.defpath])  # nothing was left of a PATH inside the checkout
+
+        def swap(*_):
+            self.repo.rename(self.w.root / "old")
+            shutil.copytree(self.w.root / "old", self.repo)
+            return []
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"):
+            self.observe(swap)
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "changed while it was being read"):
+            self.observe(recheck, discover=unittest.mock.Mock(side_effect=OSError))
 
     def test_overrides_of_another_project_are_refused(self):
         b = self.register("b", "beta")
