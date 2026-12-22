@@ -13,6 +13,7 @@ Untrusted inputs are neutralized:
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 
 from . import canon, executables
@@ -36,13 +37,13 @@ class GitError(RuntimeError):
 
 
 class GitUnavailable(GitError):
-    """git gave no answer (killed, timed out, file it cannot open): this says nothing about the repository."""
+    """no answer from git (killed, timed out) or from the disk: this says nothing about the repository."""
 
 
-def run(args, cwd, env, timeout=20):
+def run(args, cwd, env, timeout=20, input=""):
     """(returncode, stdout) of a sanitized git command; stderr is discarded."""
     try:
-        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout,
+        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout, input=input,
                             encoding="utf-8", errors="surrogateescape")  # as Python decodes paths
     except subprocess.TimeoutExpired as e:
         raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
@@ -58,17 +59,31 @@ def git(args, cwd, env, timeout=20) -> str:
     return out
 
 
-def config_file(config, args, env):
-    """`git config` on one file only: no repository, user or system config, and no includes followed."""
-    try:  # git answers "not found" (1) for a file it cannot open
-        os.close(os.open(config, os.O_RDONLY | os.O_NONBLOCK))
+def read_config(config) -> str:
+    """The text of a git config file, "" when it does not exist. git itself answers "not found" for one it cannot open."""
+    name = os.path.basename(config)
+    try:
+        fd = os.open(config, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise GitUnavailable(f"{name} is not a regular file")
+            data = b""
+            while part := os.read(fd, 1 << 20):
+                data += part
+        finally:
+            os.close(fd)
     except FileNotFoundError:
-        pass
+        return ""
     except OSError as e:
-        raise GitUnavailable(f"{os.path.basename(config)} cannot be read ({e.strerror})") from None
-    rc, out = run(["config", "--file", str(config), "--no-includes", *args], "/", env)
+        raise GitUnavailable(f"{name} cannot be read ({e.strerror})") from None
+    return data.decode("utf-8", "surrogateescape")
+
+
+def config(text, args, env) -> str | None:
+    """`git config` on one text: no file, repository, user or system config, and no includes followed."""
+    rc, out = run(["config", "--file", "-", "--no-includes", *args], "/", env, input=text)
     if rc not in (0, 1):
-        raise GitError(f"git config failed (exit {rc}) while reading {os.path.basename(config)}")
+        raise GitError(f"git config failed (exit {rc})")
     return out if rc == 0 else None
 
 
@@ -79,10 +94,10 @@ def origin_url(checkout, env) -> str | None:
     (remote.*, url.*.insteadOf) or from a legacy .git/remotes file. Any failure is an error, never
     "no remote", and so is an origin without exactly one URL.
     """
-    config = os.path.join(checkout, ".git", "config")
-    if config_file(config, ["--name-only", "--get-regexp", r"^remote\.origin\."], env) is None:
+    text = read_config(os.path.join(checkout, ".git", "config"))
+    if config(text, ["--name-only", "--get-regexp", r"^remote\.origin\."], env) is None:
         return None
-    urls = (config_file(config, ["--null", "--get-all", "remote.origin.url"], env) or "").split("\0")[:-1]
+    urls = (config(text, ["--null", "--get-all", "remote.origin.url"], env) or "").split("\0")[:-1]
     if len(urls) != 1 or not urls[0]:
         raise canon.RemoteError("remote.origin must have exactly one URL")
     return urls[0]

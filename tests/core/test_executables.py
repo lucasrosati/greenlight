@@ -405,6 +405,13 @@ class Launcher(Rule):
             yield "not the closed format", text, {}
         yield "a loop of links in a root", plain.replace('/dev"', '/loop/x"'), {}
         yield "a loop of links on the way to it", plain, {"GREENLIGHT_HOME": str(w.tmp / "loop")}
+        if os.geteuid():
+            closed = w.tmp / "closed"
+            closed.mkdir(mode=0o600)
+            self.addCleanup(closed.chmod, 0o700)
+            yield "a root nobody can look for", plain.replace('/dev"', '/closed/root"'), {}
+        for space in "\v\f\u00a0":
+            yield "not JSON's white space", "{" + space + plain[1:], {}
         yield "a relative state directory", plain, {"GREENLIGHT_HOME": "state"}
         yield "no HOME", plain, {"GREENLIGHT_HOME": None, "XDG_STATE_HOME": None, "HOME": None}
 

@@ -12,7 +12,7 @@ import os
 import pathlib
 import stat
 
-from .gitio import GitError, GitUnavailable, config_file, git
+from .gitio import GitError, GitUnavailable, config, git, read_config
 
 
 class PathError(ValueError):
@@ -64,15 +64,15 @@ def authorized_roots(values, home, greenlight_home) -> list[pathlib.Path]:
 def _settings(file, pattern, env):
     """The names of the settings of one git config file that match, or None."""
     try:
-        return config_file(file, ["--name-only", "--get-regexp", pattern], env)
-    except GitUnavailable as e:
-        raise Unreadable(f".git/{file.name}: {e}") from None
-    except GitError:
-        pass
-    try:  # the file is at fault only if git can read another one
-        config_file(os.devnull, ["--list"], env)
+        text = read_config(file)
+        try:
+            return config(text, ["--name-only", "--get-regexp", pattern], env)
+        except GitUnavailable:
+            raise
+        except GitError:
+            config("", ["--list"], env)  # the text is at fault only if git accepts another one
     except GitError as e:
-        raise Unreadable(f"git does not work ({e})") from None
+        raise Unreadable(f".git/{file.name}: {e}") from None
     raise PathError(f"not a git repository with a readable .git/{file.name}: {file.parent.parent}")
 
 
@@ -94,6 +94,8 @@ def _require_internal_metadata(checkout: pathlib.Path, env):
     for name in sorted(os.listdir(gitdir)):
         if not _within(_real(gitdir / name), gitdir):
             raise PathError(f".git/{name} is a symlink that leaves the checkout's metadata")
+    if not all(_exists(gitdir / part) for part in ("HEAD", "objects", "refs")):
+        raise PathError(f"not a git repository: {checkout}")
     # settings that would take the identity from elsewhere; read from each file alone, includes not followed
     for name, keys in (("config", "include(if)?|url"), ("config.worktree", "include(if)?|url|remote")):
         if not os.path.lexists(gitdir / name):
@@ -124,9 +126,7 @@ def resolve_checkout(path: str, roots, greenlight_home, env) -> pathlib.Path:
         out = git([*here, "--path-format=absolute", "--show-toplevel", "--git-common-dir"], real, env).splitlines() \
             if bare == "false" else []
     except GitError as e:
-        if all(_exists(real / ".git" / part) for part in ("HEAD", "objects", "refs")):
-            raise Unreadable(f"git could not read the repository {real} ({e})") from None
-        raise PathError(f"not a git repository: {real}") from None
+        raise Unreadable(f"git could not read the repository {real} ({e})") from None
     if bare != "false":
         raise PathError("bare repositories cannot be registered")
     if len(out) != 2:

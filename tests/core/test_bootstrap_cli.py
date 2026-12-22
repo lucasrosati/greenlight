@@ -393,7 +393,7 @@ class ReadOnly(Base):
         relative = {a for e, a in seen if e == "open" and not os.path.isabs(a) and not a.isdigit()}
         self.assertEqual(relative, {".github", "api", "package.json", "go.mod", "build.gradle", "Makefile", "AGENTS.md", "CLAUDE.md"})
         inside = {os.path.relpath(a, self.repo) for e, a in seen if e == "open" and a.startswith(str(self.repo))}
-        self.assertEqual(inside, {".", ".git/config"})  # the second only to know that git will be able to read it
+        self.assertEqual(inside, {".", ".git/config"})  # git gets the text of the second
 
     def test_a_database_from_p1_is_read_as_it_is(self):
         self.sql("DROP TABLE config_revisions")

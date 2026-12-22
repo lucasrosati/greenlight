@@ -106,10 +106,10 @@ def refuse_inside(roots, env):
             raise ProgramError(f"{name} ({path}) is inside an authorized root; it is not used")
 
 
-def run(name, args, env, **options) -> subprocess.CompletedProcess:
+def run(name, args, env, input="", **options) -> subprocess.CompletedProcess:
     """Run git or gh. Whatever they start in turn comes from the operating system's own directories."""
     program = find(name, env)
     try:
-        return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, **options)
+        return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)
     except OSError as e:
         raise ProgramError(f"{name} ({program}) could not be started ({e.strerror})") from None

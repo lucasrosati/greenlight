@@ -598,7 +598,7 @@ class OriginLookupFailsClosed(unittest.TestCase):
     def test_config_error_is_not_absence(self):
         from greenlight_core import gitio
         original = gitio.run
-        gitio.run = lambda args, cwd, env, timeout=20: (128, "")  # git config could not read the config
+        gitio.run = lambda args, cwd, env, timeout=20, input=None: (128, "")  # git config could not read the config
         self.addCleanup(setattr, gitio, "run", original)
         with self.assertRaises(gitio.GitError):
             gitio.origin_url("/nonexistent", {})
@@ -606,7 +606,7 @@ class OriginLookupFailsClosed(unittest.TestCase):
     def test_no_origin_keys_is_absence(self):
         from greenlight_core import gitio
         original = gitio.run
-        gitio.run = lambda args, cwd, env, timeout=20: (1, "")
+        gitio.run = lambda args, cwd, env, timeout=20, input=None: (1, "")
         self.addCleanup(setattr, gitio, "run", original)
         self.assertIsNone(gitio.origin_url("/nonexistent", {}))
 

@@ -132,21 +132,39 @@ class Unverified(Case):
             self.assertEqual(reasons, [])
             self.assertIn("Input/output error", why)
 
-    def test_a_config_that_stops_being_readable_is_not_a_removed_remote(self):
-        """git config answers `not found` (1) for a file it could not open."""
-        if os.geteuid() == 0:
-            self.skipTest("root reads everything")
-        config = self.repo / ".git/config"
-        real = paths.resolve_checkout
+    def test_a_config_that_cannot_be_read_is_not_a_removed_remote(self):
+        """git answers `not found` (1) for a file it cannot open, and 128 for one it cannot read."""
+        config = str(self.repo / ".git/config")
+        real_open, real_read = os.open, os.read
+        for fails_at in (1, 2):  # it is read for the settings that are refused, and for the remote
+            calls = []
 
-        def then_closed(*a, **kw):
-            result = real(*a, **kw)
-            config.chmod(0)
-            return result
-        reasons, why = self.in_process(paths__resolve_checkout=then_closed)
-        config.chmod(0o600)
+            def failing(path, *a, **kw):
+                if str(path) == config:
+                    calls.append(path)
+                    if len(calls) == fails_at:
+                        raise OSError(5, "Input/output error")
+                return real_open(path, *a, **kw)
+            reasons, why = self.in_process(os__open=failing)
+            self.assertEqual(reasons, [], fails_at)
+            self.assertIn("Input/output error", why)
+        victims = set()
+
+        def opened(path, *a, **kw):
+            fd = real_open(path, *a, **kw)
+            victims.add(fd) if str(path) == config else victims.discard(fd)
+            return fd
+
+        def read(fd, n):
+            if fd in victims:
+                raise OSError(5, "Input/output error")
+            return real_read(fd, n)
+        reasons, why = self.in_process(os__open=opened, os__read=read)
         self.assertEqual(reasons, [])
-        self.assertIn("config", why)
+        self.assertIn("Input/output error", why)
+        (self.repo / ".git/config").unlink()
+        os.mkfifo(config)
+        self.unverified("config is not a regular file")
 
     def test_a_blocked_project_stays_as_it_was(self):
         self.w.git("remote", "set-url", "origin", OTHER, cwd=self.repo)
@@ -210,6 +228,22 @@ class Proven(Case):
                 self.setUp() if i else None
                 change()
                 self.assertIsNone(self.blocked("checkout: ", GH_BIN=self.script("gh", "exit 1"))["unverified"])
+
+    def test_a_proof_is_not_lost_when_git_fails_afterwards(self):
+        real = shlex.quote(self.git)
+        for i, body in enumerate(("kill -9 $$", f'case "$*" in *rev-parse*) exit 128;; esac; exec {real} "$@"')):
+            for change, words in ((lambda: (self.repo.rename(self.w.root / "b"), self.repo.symlink_to("b")), "resolves elsewhere"),
+                                  (lambda: (self.repo / ".git/HEAD").unlink(), "not a git repository")):
+                with self.subTest(body=body, words=words):
+                    self.setUp()
+                    change()
+                    self.blocked(words, GREENLIGHT_GIT=self.script("git", body))
+
+    def test_a_replaced_checkout_reports_everything_that_differs(self):
+        other = self.w.repo("b", remote=OTHER, node_id="R_b")
+        self.repo.rename(self.w.root / "old")
+        self.repo.symlink_to(other)
+        self.blocked("resolves elsewhere", "canonical_remote changed", "node_id changed")
 
     def test_policy_drift_still_blocks_when_the_identity_cannot_be_checked(self):
         copy = self.w.own_checkout()

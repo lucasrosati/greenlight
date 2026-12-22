@@ -41,6 +41,7 @@ walk() {
           rest="$link/$rest"
         else
           real="$real/$part"
+          if [[ -n "$rest" && -d "$real" && ! -x "$real" ]]; then unread=1; fi  # what is below cannot be told
         fi ;;
     esac
   done
@@ -96,16 +97,13 @@ unknown() { fail "no Python was started: the authorized roots are not known ($*)
 
 state="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:+$HOME/}.local/state}/greenlight}"
 if [[ "$state" != /* ]]; then unknown "GREENLIGHT_HOME must be an absolute path"; fi
-walk "$state"  # as Python's realpath: also past what does not exist
-if [[ -n "$unread" ]]; then unknown "GREENLIGHT_HOME goes through a loop of links"; fi
-for s in "${steps[@]}"; do
-  if [[ -d "$s" && ! -x "$s" ]]; then unknown "$s cannot be searched"; fi
-done
+walk "$state/."  # as Python's realpath: also past what does not exist; the dot, because something below is needed
+if [[ -n "$unread" ]]; then unknown "GREENLIGHT_HOME goes through a loop of links or a directory that cannot be searched"; fi
 roots=("")
 config="$real/config.json"
 if [[ -e "$config" || -L "$config" ]]; then
   if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then unknown "$config is not a regular file that can be read"; fi
-  sp='[[:space:]]*'
+  sp=$'[ \t\n\r]*'
   root='"/[^"\\[:cntrl:]]*"'
   version="\"schema_version\"$sp:${sp}1"
   list="\"authorized_roots\"$sp:$sp\\[$sp($root($sp,$sp$root)*)?$sp\\]"
@@ -118,7 +116,7 @@ if [[ -e "$config" || -L "$config" ]]; then
     text="${text#*\"}"
     if [[ "$text" == /* ]]; then
       walk "${text%%\"*}"
-      if [[ -n "$unread" ]]; then unknown "a root in $config goes through a loop of links"; fi
+      if [[ -n "$unread" ]]; then unknown "a root in $config goes through a loop of links or a directory that cannot be searched"; fi
       roots+=("$real")
     fi
     text="${text#*\"}"

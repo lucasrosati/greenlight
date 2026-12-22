@@ -102,9 +102,9 @@ def recheck(rec, roots, greenlight_home, env) -> tuple[list[str], str | None]:
     def compare(now, *keys):
         reasons.extend(f"identity: {k} changed ({rec['repo'][k]} -> {now[k]})" for k in keys if now[k] != rec["repo"][k])
     try:
-        checkout = paths.resolve_checkout(rec["checkout_root"], roots, greenlight_home=greenlight_home, env=env)
-        if str(checkout) != rec["checkout_root"]:
+        if os.path.realpath(rec["checkout_root"]) != rec["checkout_root"]:
             reasons.append("checkout: the path now resolves elsewhere")
+        checkout = paths.resolve_checkout(rec["checkout_root"], roots, greenlight_home=greenlight_home, env=env)
         now = local_identity(checkout, rec["alias"], env)
         compare(now, "canonical_remote", "provisional")
         if not now["provisional"]:
@@ -113,7 +113,7 @@ def recheck(rec, roots, greenlight_home, env) -> tuple[list[str], str | None]:
     except (paths.Unreadable, gitio.GitError, IdentityError, executables.ProgramError, OSError) as e:
         return reasons, str(e)
     except paths.PathError as e:
-        return [f"checkout: {e}"], None
+        return [*reasons, f"checkout: {e}"], None
     except canon.RemoteError as e:
         return [*reasons, f"identity: {e}"], None
     return reasons, None

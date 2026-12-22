@@ -164,7 +164,7 @@ Limits:
 
 | Observed | Recorded | Exit code |
 |---|---|---|
-| everything was read and matches | a pass | 0 |
+| everything was read and matches | a pass | 0, or 1 if the project was already `BLOCKED` |
 | something was read and differs: the checkout, `.git`, the remote, the node id, the policy | `BLOCKED`, with what differs | 1 |
 | nothing differs, but something could not be checked | **nothing** | 2 |
 
