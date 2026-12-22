@@ -380,7 +380,7 @@ class InterleavedTransactions(unittest.TestCase):
         repo = w.repo("a")
         env = w.env()
         roots = paths.authorized_roots([str(w.root)], home=w.home, greenlight_home=w.ghome)
-        recs = [identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+        recs = [identity.candidate(str(repo), "alpha", roots, w.ghome, env, lifecycle="REGISTERED")
                 for _ in range(2)]
         self.assertNotEqual(recs[0]["project_id"], recs[1]["project_id"])
         registry.Store(w.ghome / "greenlight.db", VALIDATOR).close()  # schema in place
@@ -533,7 +533,7 @@ class CheckoutSwappedDuringRegistration(unittest.TestCase):
         gitio.origin_url = swap_then_read
         self.addCleanup(setattr, gitio, "origin_url", original)
         with self.assertRaises(paths.PathError):
-            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, lifecycle="REGISTERED")
 
     def test_swap_between_authorization_and_identity(self):
         from greenlight_core import gitio, identity, paths
@@ -559,7 +559,7 @@ class CheckoutSwappedDuringRegistration(unittest.TestCase):
         gitio.origin_url = swap_then_read
         self.addCleanup(setattr, gitio, "origin_url", original)
         with self.assertRaises(paths.PathError):
-            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, lifecycle="REGISTERED")
 
 
 class CheckoutVanishes(unittest.TestCase):
@@ -582,7 +582,7 @@ class CheckoutVanishes(unittest.TestCase):
         gitio.origin_url = read_then_vanish
         self.addCleanup(setattr, gitio, "origin_url", original)
         with self.assertRaises(paths.PathError):
-            identity.candidate(str(repo), "alpha", roots, w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+            identity.candidate(str(repo), "alpha", roots, w.ghome, env, lifecycle="REGISTERED")
 
 
 class StatRefusal(unittest.TestCase):

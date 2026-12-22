@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 import subprocess
 
+from . import executables
+
 _SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 _NO_TRACE = {"GIT_TRACE": "0", "GIT_TRACE2": "0", "GIT_TRACE2_EVENT": "0", "GIT_TRACE2_PERF": "0",
              "GIT_TRACE2_CONFIG_PARAMS": "", "GIT_TRACE2_ENV_VARS": "", "GIT_TRACE_PACKET": "0",
@@ -36,9 +38,8 @@ class GitError(RuntimeError):
 def run(args, cwd, env, timeout=20):
     """(returncode, stdout) of a sanitized git command; stderr is discarded."""
     try:
-        p = subprocess.run(["git", *_SAFE, "-C", str(cwd), *args], capture_output=True,
-                           encoding="utf-8", errors="surrogateescape",  # as Python decodes paths
-                           env=clean_env(env), timeout=timeout, stdin=subprocess.DEVNULL)
+        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout,
+                            encoding="utf-8", errors="surrogateescape")  # as Python decodes paths
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitError(f"git {args[0]} could not run ({type(e).__name__})") from None
     return p.returncode, p.stdout

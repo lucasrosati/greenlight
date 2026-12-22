@@ -10,6 +10,7 @@ import tempfile
 import textwrap
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+PYTHON = os.path.realpath(sys.executable)  # of a virtual environment, the Python it was made from
 CLI = ROOT / "bin" / "greenlight"
 
 GH_SHIM = textwrap.dedent('''\
@@ -57,7 +58,7 @@ class World:
         self.root = self.roots[0] if self.roots else None
         self.node_ids = dict(node_ids or {})
         gh = self.bin / "gh"
-        gh.write_text(GH_SHIM)
+        gh.write_text(GH_SHIM.replace("/usr/bin/env python3", PYTHON))
         gh.chmod(0o755)
         self.cli = CLI
         self.refused = self.tmp / "gh-refused.log"
@@ -75,7 +76,7 @@ class World:
                                 os.path.dirname(sys.executable)])
         e = {
             "PATH": path, "HOME": str(self.home), "TMPDIR": str(self.tmp), "LANG": "C", "LC_ALL": "C",
-            "GREENLIGHT_HOME": str(self.ghome), "GREENLIGHT_PYTHON": sys.executable,
+            "GREENLIGHT_HOME": str(self.ghome), "GREENLIGHT_PYTHON": PYTHON,
             "GH_BIN": str(self.bin / "gh"),
             "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",

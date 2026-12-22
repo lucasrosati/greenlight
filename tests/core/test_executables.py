@@ -1,0 +1,473 @@
+"""Which programs may run: the launcher's own choice of Python, and git and gh from the core (P3.1)."""
+import grp
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+import unittest.mock
+
+from greenlight_core import executables
+from support import PYTHON, ROOT, World
+
+LAUNCHER = ROOT / "bin" / "greenlight"
+REPO = "is inside a git repository"
+OTHERS = "can be changed by other users"
+# every program the launcher or the core might look up by name
+NAMES = ("bash", "sh", "env", "dirname", "readlink", "ls", "uname", "git", "gh", "python", "python3", *(f"python3.{n}" for n in range(11, 20)))
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+        self.w.configure()
+        self.canary = self.w.tmp / "canary"
+        self.dir = self.w.tmp / "programs"
+        self.dir.mkdir()
+
+    def fake(self, path):
+        """A program that leaves a mark, and then works well enough to go unnoticed."""
+        path = pathlib.Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho \"$0\" >> '{self.canary}'\nexit 0\n")
+        path.chmod(0o755)
+        return path
+
+    def fakes(self, directory):
+        for name in NAMES:
+            self.fake(pathlib.Path(directory) / name)
+
+    def launch(self, *args, python=None, launcher=LAUNCHER, cwd=None, **env):
+        e = self.w.env(**env)
+        del e["GREENLIGHT_PYTHON"]
+        if python is not None:
+            e["GREENLIGHT_PYTHON"] = str(python)
+        return subprocess.run([str(launcher), *(args or ("--version",))], cwd=cwd, env=e, capture_output=True, text=True, timeout=60)
+
+    def assertNothingFakeRan(self):
+        self.assertFalse(self.canary.exists(), self.canary.exists() and self.canary.read_text())
+
+
+class Rule(Case):
+    """One rule, written twice: in bash for the launcher, which has no Python yet, and in the core."""
+
+    def refused(self, path, reason):
+        with self.subTest(path=str(path), reason=reason):
+            self.assertEqual(executables.why_not(str(path)), reason)
+            p = self.launch(python=path)
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn("GREENLIGHT_PYTHON", p.stderr)
+            self.assertIn(reason, p.stderr)
+            self.assertNothingFakeRan()
+
+    def accepted(self, path):
+        with self.subTest(path=str(path)):
+            self.assertIsNone(executables.why_not(str(path)))
+            self.launch(python=path)
+            self.assertTrue(self.canary.exists(), "the launcher did not try it")
+            self.canary.unlink()
+
+    def test_a_private_program_is_trusted(self):
+        self.accepted(self.fake(self.dir / "python3"))
+        self.accepted(f"{self.dir}//./x/../python3") if (self.dir / "x").mkdir() is None else None
+
+    def test_it_must_be_an_absolute_path_of_an_executable_file(self):
+        self.refused("python3", "is not an absolute path")
+        self.refused("./python3", "is not an absolute path")
+        self.refused(self.dir / "gone", "is not an executable file")
+        self.refused(self.dir, "is not an executable file")
+        plain = self.fake(self.dir / "plain")
+        plain.chmod(0o644)
+        self.refused(plain, "is not an executable file")
+        (self.dir / "loop").symlink_to("loop")
+        self.refused(self.dir / "loop", "is not an executable file")
+        self.refused(self.fake(self.dir / "a\nb"), "has a line break in its path")
+        self.fake(self.dir / "c\nd" / "python3")
+        (self.dir / "to-break").symlink_to("c\nd/python3")
+        self.refused(self.dir / "to-break", "has a line break in its path")
+
+    def test_not_inside_a_repository(self):
+        for name, make in (("clone", lambda d: (d / ".git").mkdir()), ("worktree", lambda d: (d / ".git").write_text("gitdir: x")),
+                           ("dangling", lambda d: (d / ".git").symlink_to("gone")), ("bare", lambda d: ((d / "HEAD").write_text(""), (d / "refs").mkdir()))):
+            repo = self.dir / name
+            program = self.fake(repo / "tools" / "bin" / "python3")
+            make(repo)
+            self.refused(program, REPO)
+        half = self.dir / "half"
+        self.accepted(self.fake(half / "python3")) if self.fake(half / "HEAD") else None
+
+    def test_every_link_on_the_way_is_checked(self):
+        repo = self.dir / "repo"
+        self.fake(repo / "bin" / "python3")
+        (repo / ".git").mkdir()
+        outside = self.fake(self.dir / "ok" / "python3")
+        (self.dir / "to-file").symlink_to(repo / "bin" / "python3")
+        (self.dir / "to-dir").symlink_to("repo/bin")
+        (self.dir / "twice").symlink_to("to-file")
+        (repo / "out").symlink_to(outside)
+        for path in (self.dir / "to-file", self.dir / "to-dir" / "python3", self.dir / "twice", repo / "out"):
+            self.refused(path, REPO)
+        self.refused(f"{self.dir}/to-dir/../../ok/python3", REPO)  # `..` after a link leaves the link's target
+        (self.dir / "good").symlink_to("ok/python3")
+        (self.dir / "gooddir").symlink_to(self.dir / "ok")
+        self.accepted(self.dir / "good")
+        self.accepted(self.dir / "gooddir" / "python3")
+        last = outside
+        for i in range(30):  # within what every system resolves
+            link = self.dir / f"l{i}"
+            link.symlink_to(last)
+            last = link
+        self.accepted(last)
+
+    def test_another_spelling_of_a_repository(self):
+        repo = self.dir / "repo"
+        self.fake(repo / "python3")
+        (repo / ".git").mkdir()
+        if not (self.dir / "REPO").exists():
+            self.skipTest("this file system tells the two spellings apart")
+        self.refused(self.dir / "REPO" / "PYTHON3", REPO)
+
+    def test_not_changeable_by_everybody(self):
+        program = self.fake(self.dir / "d" / "python3")
+        program.chmod(0o757)
+        self.refused(program, OTHERS)
+        program.chmod(0o755)
+        program.parent.chmod(0o757)
+        self.refused(program, OTHERS)
+        program.parent.chmod(0o1777)  # as /tmp: others can add files, not replace this one
+        self.accepted(program)
+        program.parent.chmod(0o755)
+        program.chmod(0o1757)  # the sticky bit means nothing on a file
+        self.refused(program, OTHERS)
+
+    def test_a_link_is_judged_by_where_it_is(self):
+        program = self.fake(self.dir / "ok" / "python3")
+        shared = self.dir / "shared"
+        shared.mkdir()
+        (shared / "python3").symlink_to(program)
+        self.accepted(shared / "python3")
+        shared.chmod(0o777)
+        self.refused(shared / "python3", OTHERS)
+
+    def test_group_access_only_for_administrators_and_a_private_group(self):
+        program = self.fake(self.dir / "d" / "python3")
+        allowed = {0, os.geteuid()} | ({80} if sys.platform == "darwin" else set())
+        seen = set()
+        for gid in {*os.getgroups(), program.stat().st_gid}:
+            for target in (program.parent, program):
+                try:
+                    os.chown(target, -1, gid)
+                except PermissionError:
+                    continue
+                target.chmod(0o775)
+                self.accepted(program) if gid in allowed else self.refused(program, OTHERS)
+                target.chmod(0o755)
+                seen.add(gid in allowed)
+        self.assertTrue(seen)
+        if sys.platform == "darwin" and 80 in os.getgroups():
+            self.assertEqual(seen, {True, False}, grp.getgrgid(80))
+
+    def test_not_owned_by_another_user(self):
+        real = os.lstat
+
+        def lstat(path, **kw):
+            st = real(path, **kw)
+            return os.stat_result((*st[:4], 12345, *st[5:10])) if str(path) == str(self.dir) else st
+        program = self.fake(self.dir / "python3")
+        with unittest.mock.patch.object(os, "lstat", lstat):
+            self.assertEqual(executables.why_not(str(program)), "belongs to another user")
+        # the launcher: through a real directory of somebody else, and back
+        mine = {0, os.geteuid()}
+        for d in (*pathlib.Path("/var").glob("*"), *pathlib.Path("/var").glob("*/*"), *pathlib.Path("/home").glob("*"), *pathlib.Path("/private/var/db").glob("*")):
+            try:
+                if d.is_symlink() or not d.is_dir() or d.stat().st_uid in mine or not os.access(d, os.X_OK) or d.stat().st_mode & 0o022:
+                    continue
+            except OSError:
+                continue
+            up = "/".join([".."] * (len(d.resolve().parts) - 1))
+            self.refused(f"{d}/{up}{program}", "belongs to another user")
+            break
+        else:
+            self.skipTest("no readable directory of another user here")
+
+    def test_homebrew_is_a_repository_and_still_trusted(self):
+        """Homebrew's own prefix has a .git on Apple Silicon. Nothing else gets this exception."""
+        fake_prefix = self.dir / "homebrew"
+        program = self.fake(fake_prefix / "bin" / "python3")
+        (fake_prefix / ".git").mkdir()
+        self.refused(program, REPO)
+        with unittest.mock.patch.object(executables, "HOMEBREW", str(fake_prefix)):
+            self.assertIsNone(executables.why_not(str(program)))
+            (fake_prefix / "Library" / ".git").mkdir(parents=True)
+            self.assertEqual(executables.why_not(str(self.fake(fake_prefix / "Library" / "x"))), REPO)
+        copy = self.launcher_with(f'homebrew="{executables.HOMEBREW}"', f'homebrew="{fake_prefix}"')
+        self.launch(python=program, launcher=copy)
+        self.assertTrue(self.canary.exists())
+
+    def launcher_with(self, old, new):
+        launcher = self.w.own_checkout() / "bin" / "greenlight"
+        text = launcher.read_text()
+        self.assertEqual(text.count(old), 1, old)
+        launcher.write_text(text.replace(old, new))
+        return launcher
+
+    def test_the_two_versions_have_the_same_places(self):
+        text = LAUNCHER.read_text()
+        self.assertEqual(re.search(r"^dirs=\((.*)\)$", text, re.M)[1].split(), list(executables.DIRS))
+        self.assertEqual(re.search(r'^homebrew="(.*)"$', text, re.M)[1], executables.HOMEBREW)
+
+
+class Launcher(Rule):
+    """bin/greenlight before any Python runs. (Inherits the helpers; its tests are its own.)"""
+
+    def test_the_usual_places_need_no_configuration(self):
+        p = self.launch()
+        self.assertEqual((p.returncode, p.stdout.split()[0]), (0, "greenlight"), p.stderr)
+        p = self.launch(PATH="")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_nothing_is_taken_from_the_path_or_the_working_directory(self):
+        here = self.w.repo("a")
+        self.fakes(here)
+        self.fakes(self.dir)
+        links = self.w.tmp / "links"
+        links.mkdir()
+        for name in NAMES:
+            (links / name).symlink_to(here / name)
+        for path in (".", "", str(here), str(self.dir), str(links), "../a", str(here).upper()):
+            for rest in ("", f"{os.pathsep}{self.w.env()['PATH']}"):
+                with self.subTest(path=path, rest=bool(rest)):
+                    p = self.launch("projects", "list", cwd=here, PATH=path + rest)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertNothingFakeRan()
+
+    def test_no_variable_makes_bash_or_the_developer_tools_run_something(self):
+        here = self.w.repo("a")
+        self.fakes(here / "usr" / "bin")
+        self.fake(here / "usr" / "bin" / "xcrun")
+        (here / "env.sh").write_text(f"echo env >> '{self.canary}'\n")
+        (here / "bin").mkdir()
+        body = f"() {{ echo function >> '{self.canary}'; }}"
+        for env in ({"BASH_ENV": "./env.sh"}, {"ENV": "./env.sh"}, {"CDPATH": str(here)}, {"SHELLOPTS": "xtrace", "PS4": f"$(echo ps4 >> '{self.canary}')"},
+                    {f"BASH_FUNC_{f}%%": body for f in ("unset", "cd", "read", "exec", "local", "echo", "printf", "set")},
+                    {"DEVELOPER_DIR": str(here)}, {"SDKROOT": str(here)}, {"TOOLCHAINS": str(here)}):
+            with self.subTest(list(env)):
+                p = self.launch("projects", "list", cwd=here, **env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertNothingFakeRan()
+
+    def test_a_virtual_environment_named_by_a_variable_is_not_used(self):
+        venv = self.w.repo("a") / "venv"
+        subprocess.run([PYTHON, "-m", "venv", "--without-pip", str(venv)], check=True, env=self.w.env())
+        site = next(venv.glob("lib/python3*/site-packages"))
+        (site / "x.pth").write_text(f"import os; open({str(self.canary)!r}, 'w')\n")
+        p = self.launch("projects", "list", __PYVENV_LAUNCHER__=str(venv / "bin" / "python3"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNothingFakeRan()
+
+    def test_an_explicit_python_is_never_replaced(self):
+        repo = self.w.repo("a")
+        for value in (self.fake(repo / "python3"), "python3", self.dir / "gone"):
+            p = self.launch(python=value)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn("GREENLIGHT_PYTHON", p.stderr)
+        p = self.launch(python=self.fake(self.dir / "old"), PATH="")  # trusted; says it is fine, and is no Python
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        p = self.launch(python="/usr/bin/false")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("Python >= 3.11", p.stderr)
+        self.assertEqual(self.launch(python="").returncode, 0)  # empty is unset
+        self.assertEqual(self.launch(python=PYTHON).returncode, 0)
+
+    def places(self, *dirs):
+        return self.launcher_with(f"dirs=({' '.join(executables.DIRS)})", f"dirs=({' '.join(map(str, dirs))})")
+
+    def test_an_untrusted_candidate_is_skipped_and_named(self):
+        shared, good = self.dir / "shared", self.dir / "good"
+        self.fake(shared / "python3")
+        shared.chmod(0o777)
+        launcher = self.places(shared, good)
+        p = self.launch(launcher=launcher)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(f"{shared}/python3 {OTHERS}", p.stderr)
+        self.assertNothingFakeRan()
+        good.mkdir()
+        (good / "python3").symlink_to(PYTHON)
+        self.assertEqual(self.launch(launcher=launcher).returncode, 0)
+        self.assertNothingFakeRan()
+
+    def test_an_old_python_is_passed_over_for_a_numbered_one(self):
+        old, new = self.dir / "old", self.dir / "new"
+        for d in (old, new):
+            d.mkdir()
+        (old / "python3").symlink_to("/usr/bin/false")
+        launcher = self.places(old, new)
+        p = self.launch(launcher=launcher)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("needs Python >= 3.11", p.stderr)
+        (new / "python3.11").symlink_to(PYTHON)
+        self.assertEqual(self.launch(launcher=launcher).returncode, 0)
+
+    def test_a_link_to_the_launcher_runs_its_own_core(self):
+        repo = self.w.repo("a")
+        (repo / "bin").mkdir()
+        (repo / "bin" / "greenlight").symlink_to(LAUNCHER)
+        (repo / "core" / "greenlight_core").mkdir(parents=True)
+        (repo / "core" / "greenlight_core" / "__init__.py").write_text(f"open({str(self.canary)!r}, 'w')\n")
+        for launcher, cwd in ((repo / "bin" / "greenlight", None), ("bin/greenlight", repo), ("./greenlight", repo / "bin")):
+            with self.subTest(str(launcher)):
+                p = self.launch(launcher=launcher, cwd=cwd)
+                self.assertEqual((p.returncode, p.stdout.split()[0]), (0, "greenlight"), p.stderr)
+                self.assertNothingFakeRan()
+
+
+for _name in [n for n in dir(Rule) if n.startswith("test_")]:
+    if _name not in vars(Launcher):
+        setattr(Launcher, _name, None)  # they already ran in Rule
+
+
+class Find(Case):
+    """git and gh: the same rule, in one place, for every command."""
+
+    def patch(self, *dirs):
+        p = unittest.mock.patch.object(executables, "DIRS", tuple(map(str, dirs)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_first_trusted_one_in_the_known_places(self):
+        shared, one, two = self.dir / "shared", self.dir / "one", self.dir / "two"
+        for d in (shared, one, two):
+            self.fake(d / "git")
+        shared.chmod(0o777)
+        self.patch(self.dir / "gone", shared, one, two)
+        self.assertEqual(executables.find("git", {"PATH": str(two)}), str(one / "git"))
+
+    def test_nothing_found_names_what_was_refused(self):
+        shared = self.dir / "shared"
+        self.fake(shared / "gh")
+        shared.chmod(0o777)
+        self.patch(shared)
+        with self.assertRaisesRegex(executables.ProgramError, f"{shared}/gh {OTHERS}"):
+            executables.find("gh", {})
+        with self.assertRaisesRegex(executables.ProgramError, "git was not found.*GREENLIGHT_GIT"):
+            executables.find("git", {"PATH": str(self.dir)})
+
+    def test_an_explicit_one_is_never_replaced(self):
+        good = self.fake(self.dir / "good" / "git")
+        self.patch(good.parent)
+        for var, name in (("GREENLIGHT_GIT", "git"), ("GH_BIN", "gh")):
+            self.assertEqual(executables.find(name, {var: str(good)}), str(good))
+            for bad in (name, f"./{name}", str(self.dir / "gone")):
+                with self.assertRaisesRegex(executables.ProgramError, var):
+                    executables.find(name, {var: bad})
+        self.assertEqual(executables.find("git", {"GREENLIGHT_GIT": ""}), str(good))
+
+    def test_children_see_only_trusted_places(self):
+        shared, good = self.dir / "shared", self.dir / "good"
+        for d in (shared, good):
+            d.mkdir()
+        shared.chmod(0o777)
+        out = self.w.tmp / "path"
+        program = self.dir / "git"
+        program.write_text(f"#!/bin/sh\necho \"$PATH\" > '{out}'\n")
+        program.chmod(0o755)
+        self.patch(shared, self.dir / "gone", good)
+        executables.run("git", [], {"PATH": ".", "GREENLIGHT_GIT": str(program)})
+        self.assertEqual(out.read_text().strip(), str(good))
+
+
+class Commands(Case):
+    """AC1 and AC2 through every command that starts git or gh."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.w.repo("a")
+        (self.repo / "go.mod").write_text("module x\n\nrequire github.com/spf13/cobra v1.8.1\n")
+        self.w.run("register", "--repo", str(self.repo), "--name", "alpha", check=True)
+        self.commands = (["register", "--repo", str(self.repo), "--name", "alpha"], ["register", "--repo", str(self.repo), "--name", "alpha", "--plan"],
+                         ["bootstrap", "discover", "--project", "alpha"], ["init", "--project", "alpha", "--plan"], ["doctor", "--project", "alpha"],
+                         ["projects", "list"], ["projects", "show", "alpha"], ["config", "apply", "--project", "alpha", "--profile", "cli@1", "--plan"],
+                         ["config", "show", "--project", "alpha"], ["config", "history", "--project", "alpha"])
+
+    def test_no_command_runs_a_program_of_the_checkout(self):
+        self.fakes(self.repo)
+        links = self.w.tmp / "links"
+        links.mkdir()
+        for name in NAMES:
+            (links / name).symlink_to(self.repo / name)
+        path = os.pathsep.join([".", "", str(self.repo), str(self.repo).upper(), str(links), self.w.env()["PATH"]])
+        for args in self.commands:
+            with self.subTest(args[:2]):
+                p = self.launch(*args, cwd=self.repo, PATH=path)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertNothingFakeRan()
+
+    def test_an_untrusted_git_or_gh_is_an_environment_error_and_changes_nothing(self):
+        self.fakes(self.repo)
+        before = self.w.snapshot()
+        for args in self.commands[:5]:
+            for var, name in (("GH_BIN", "gh"), ("GREENLIGHT_GIT", "git")):
+                for value in (name, f"./{name}", str(self.repo / name)):
+                    with self.subTest(args=args[:2], var=var, value=value):
+                        p = self.launch(*args, cwd=self.repo, **{var: value})
+                        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                        self.assertIn(var, p.stderr)
+                        self.assertNothingFakeRan()
+        self.assertEqual(self.w.snapshot(), before)  # above all, doctor did not call it drift
+
+    def test_nothing_inside_an_authorized_root(self):
+        """Even outside any repository: that is where the projects' files are."""
+        tools = self.w.root / "tools"
+        gh = tools / "gh"
+        tools.mkdir()
+        shutil.copy(self.w.bin / "gh", gh)
+        (tools / "python3").symlink_to(PYTHON)
+        git = tools / "git"
+        git.symlink_to(executables.find("git", {}))
+        for args in self.commands[:5]:
+            for env in ({"GH_BIN": str(gh)}, {"GREENLIGHT_GIT": str(git)}, {"python": tools / "python3"}):
+                with self.subTest(args=args[:2], env=list(env)):
+                    p = self.launch(*args, **env)
+                    self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                    self.assertIn("inside an authorized root", p.stderr)
+        # a known place is no exception
+        root = pathlib.Path(os.path.realpath(PYTHON)).parent
+        self.w.configure(roots=[root])
+        p = self.launch(*self.commands[0], python=PYTHON)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("inside an authorized root", p.stderr)
+
+    def test_a_project_without_a_remote_needs_no_gh(self):
+        bare = self.w.repo("local", remote=None)
+        with unittest.mock.patch.object(executables, "DIRS", ()):
+            self.assertRaises(executables.ProgramError, executables.find, "gh", {})
+            executables.refuse_inside([self.w.root], {"GREENLIGHT_GIT": executables_git()})
+        self.assertEqual(self.launch("register", "--repo", str(bare), "--name", "local").returncode, 0)
+
+    def test_gh_gets_the_trusted_path_and_no_developer_tools(self):
+        seen = self.w.tmp / "seen.json"
+        gh = self.w.bin / "gh"
+        gh.write_text(gh.read_text().replace("import json, os, sys\n", f"import json, os, sys\njson.dump(dict(os.environ), open({str(seen)!r}, 'w'))\n", 1))
+        p = self.launch("doctor", "--project", "alpha", PATH=f".{os.pathsep}/usr/bin", DEVELOPER_DIR="/x", SDKROOT="/x", TOOLCHAINS="x")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        env = json.loads(seen.read_text())
+        self.assertLessEqual(set(env["PATH"].split(os.pathsep)), set(executables.DIRS))
+        self.assertIn("/usr/bin", env["PATH"].split(os.pathsep))
+        self.assertFalse({"DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"} & set(env))
+
+    def test_every_program_is_started_through_the_shared_place(self):
+        core = ROOT / "core" / "greenlight_core"
+        users = {p.name for p in core.glob("*.py") if re.search(r"\bsubprocess\.(run|Popen|call|check)|os\.(system|exec|spawn|posix_spawn|popen)", p.read_text())}
+        self.assertEqual(users, {"executables.py"})
+
+
+def executables_git():
+    return next(f"{d}/git" for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin") if os.path.exists(f"{d}/git"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,30 +1,104 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # bin/greenlight — the single Greenlight CLI (ADR-0001). Every subcommand runs in the Python core
 # (ADR-0002), started with -I so no PYTHON* variable, user site-packages or current directory can
 # change what runs, and -B so running it never writes bytecode (`register --plan` writes nothing).
-# The legacy runner stays ./greenlight.sh and is not dispatched from here in P1.
+# The legacy runner stays ./greenlight.sh and is not dispatched from here.
 #
-# Interpreter: GREENLIGHT_PYTHON if set (it must be >= 3.11; no fallback), else the first of
-# python3, python3.14 … python3.11 on PATH that is >= 3.11. bash 3.2 compatible.
+# Nothing here is looked up in the caller's PATH or working directory. `-p` keeps bash from running
+# BASH_ENV and from importing functions. Interpreter: GREENLIGHT_PYTHON if set (an absolute path; no
+# fallback), else the first Python >= 3.11 in the directories below. Either one must pass the rule of
+# core/greenlight_core/executables.py before it runs, even to ask its version. bash 3.2 compatible.
 set -euo pipefail
+# the first three redirect Apple's /usr/bin/git and /usr/bin/python3, the last one a framework Python
+unset DEVELOPER_DIR SDKROOT TOOLCHAINS __PYVENV_LAUNCHER__
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-core="$(dirname "$here")/core"
+dirs=(/opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin /usr/bin /bin)
+homebrew="/opt/homebrew"
+
+# walk ABSOLUTE_PATH: `steps` gets everything the system goes through to reach it, `real` where it leads
+walk() {
+  local rest="$1" part link
+  steps=(/) real=""
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"; rest="${rest#"$part"}"; rest="${rest#/}"
+    case "$part" in
+      "" | .) ;;
+      ..) real="${real%/*}" ;;
+      *)
+        steps+=("$real/$part")
+        if [[ -L "$real/$part" ]]; then
+          link="$("$readlink" "$real/$part")"
+          if [[ "$link" == /* ]]; then real=""; fi
+          rest="$link/$rest"
+        else
+          real="$real/$part"
+        fi ;;
+    esac
+  done
+}
+
+# why_not PATH: prints why this program cannot be trusted, or nothing (executables.why_not)
+why_not() {
+  local s mode uid gid _ n=0
+  if [[ "$1" != /* ]]; then echo "is not an absolute path"; return; fi
+  if [[ ! -f "$1" || ! -x "$1" ]]; then echo "is not an executable file"; return; fi
+  walk "$1"
+  for s in "${steps[@]}"; do
+    if [[ "$s" == *$'\n'* ]]; then echo "has a line break in its path"; return; fi
+  done
+  for s in "${steps[@]}"; do
+    if [[ "$s" == "$homebrew" || -L "$s" ]]; then continue; fi
+    if [[ -e "$s/.git" || -L "$s/.git" || ( -e "$s/HEAD" && -e "$s/refs" ) ]]; then
+      echo "is inside a git repository"; return
+    fi
+  done
+  while read -r mode _ uid gid _; do
+    n=$((n + 1))
+    if [[ "$uid" != 0 && "$uid" != "$EUID" ]]; then echo "belongs to another user"; return; fi
+    if [[ "$mode" == l* || "$mode" == d????????[tT]* ]]; then continue; fi
+    if [[ "$mode" == ????????w* ]]; then echo "can be changed by other users"; return; fi
+    if [[ "$mode" == ?????w* && "$gid" != 0 && "$gid" != "$EUID" && "$gid" != "$admin" ]]; then
+      echo "can be changed by other users"; return
+    fi
+  done < <("$ls" -ldn -- "${steps[@]}")
+  if [[ "$n" != "${#steps[@]}" ]]; then echo "could not be checked"; fi
+}
 
 recent() { "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; }
 
-py=""
-if [[ -n "${GREENLIGHT_PYTHON:-}" ]]; then
-  if recent "$GREENLIGHT_PYTHON"; then py="$GREENLIGHT_PYTHON"; fi
+fail() { echo "greenlight: $*" >&2; exit 2; }
+
+for d in /bin /usr/bin; do
+  if [[ -x "$d/ls" ]]; then ls="$d/ls"; fi
+  if [[ -x "$d/readlink" ]]; then readlink="$d/readlink"; fi
+done
+if [[ -z "${ls:-}" || -z "${readlink:-}" ]]; then fail "needs ls and readlink in /bin or /usr/bin"; fi
+if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
+
+py="${GREENLIGHT_PYTHON:-}"
+if [[ -n "$py" ]]; then
+  why="$(why_not "$py")"
+  if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
+  if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi
 else
+  refused=""
   for c in python3 python3.14 python3.13 python3.12 python3.11; do
-    p="$(command -v "$c" 2>/dev/null)" || continue
-    if recent "$p"; then py="$p"; break; fi
+    for d in "${dirs[@]}"; do
+      if [[ ! -e "$d/$c" ]]; then continue; fi
+      why="$(why_not "$d/$c")"
+      if [[ -n "$why" ]]; then refused="$refused; $d/$c $why"; continue; fi
+      if recent "$d/$c"; then py="$d/$c"; break 2; fi
+    done
   done
-fi
-if [[ -z "$py" ]]; then
-  echo "greenlight: needs Python >= 3.11 (set GREENLIGHT_PYTHON to one)" >&2
-  exit 2
+  if [[ -z "$py" ]]; then
+    fail "needs Python >= 3.11 in ${dirs[*]} (or set GREENLIGHT_PYTHON to the absolute path of one)$refused"
+  fi
 fi
 
-exec "$py" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from greenlight_core.cli import main; sys.exit(main(sys.argv[2:]))' "$core" "$@"
+self="${BASH_SOURCE[0]}"
+if [[ "$self" != /* ]]; then self="$PWD/$self"; fi
+walk "$self"
+core="${real%/*/*}/core"
+
+exec "$py" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from greenlight_core import cli, executables
+executables.PYTHON = sys.argv[2]; sys.exit(cli.main(sys.argv[3:]))' "$core" "$py" "$@"

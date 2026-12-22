@@ -1,0 +1,112 @@
+"""Which programs Greenlight may start, and the only place that starts one (P3.1).
+
+A program is looked for in a fixed list of directories, never in the caller's PATH, or named by an absolute
+path in its own variable. Either way it must pass the same rule: every file, directory and link on the way to
+it belongs to root or to this user, cannot be changed by others, and is not inside a git repository.
+
+bin/greenlight applies the same rule in bash to choose the Python that runs this file. The two are kept equal
+by tests/core/test_executables.py.
+"""
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+
+DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin", "/bin")
+HOMEBREW = "/opt/homebrew"  # on Apple Silicon the prefix is itself Homebrew's git clone
+PYTHON = sys.executable  # the launcher sets the path it chose: sys.executable can already be past its links
+_VARIABLES = {"git": "GREENLIGHT_GIT", "gh": "GH_BIN"}
+# groups that may write: root's, this user's private one (Linux), and on macOS the administrators, who own Homebrew
+_GROUPS = {0, os.geteuid()} | ({80} if sys.platform == "darwin" else set())
+
+
+class ProgramError(RuntimeError):
+    """A program Greenlight needs is missing or cannot be trusted (exit code 2)."""
+
+
+def _steps(path) -> list[str]:
+    """Every directory, link and file the system goes through to reach `path`, each one without links before it."""
+    steps, at, rest = ["/"], "", path.split("/")
+    while rest:
+        part = rest.pop(0)
+        if part == "..":
+            at = os.path.dirname(at).rstrip("/")
+        elif part not in ("", "."):
+            steps.append(f"{at}/{part}")
+            if os.path.islink(steps[-1]):
+                link = os.readlink(steps[-1])
+                rest = link.split("/") + rest
+                at = "" if link.startswith("/") else at
+            else:
+                at = steps[-1]
+    return steps
+
+
+def _repository(d) -> bool:
+    return os.path.lexists(f"{d}/.git") or os.path.exists(f"{d}/HEAD") and os.path.exists(f"{d}/refs")
+
+
+def _unsafe(path) -> str | None:
+    steps = _steps(path)
+    if any("\n" in s for s in steps):
+        return "has a line break in its path"
+    if any(_repository(s) for s in steps if s != HOMEBREW and not os.path.islink(s)):
+        return "is inside a git repository"
+    for st in map(os.lstat, steps):
+        if st.st_uid not in (0, os.geteuid()):
+            return "belongs to another user"
+        shared = st.st_mode & 0o002 or st.st_mode & 0o020 and st.st_gid not in _GROUPS
+        if shared and not stat.S_ISLNK(st.st_mode) and not (stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX):
+            return "can be changed by other users"
+    return None
+
+
+def why_not(path) -> str | None:
+    """Why the program `path` cannot be trusted; None when it can."""
+    if not path.startswith("/"):
+        return "is not an absolute path"
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        return "is not an executable file"
+    return _unsafe(path)
+
+
+def find(name, env) -> str:
+    """The absolute path of git or gh. An explicit one that cannot be trusted is refused, never replaced."""
+    variable = _VARIABLES[name]
+    explicit = env.get(variable)
+    if explicit:
+        why = why_not(explicit)
+        if why:
+            raise ProgramError(f"{variable} ({explicit!r}) {why}; it is not run")
+        return explicit
+    refused = []
+    for path in (f"{d}/{name}" for d in DIRS):
+        if os.path.lexists(path):
+            why = why_not(path)
+            if not why:
+                return path
+            refused.append(f"{path} {why}")
+    raise ProgramError("; ".join([f"{name} was not found in {', '.join(DIRS)} (set {variable} to its absolute path)", *refused]))
+
+
+def refuse_inside(roots, env):
+    """The authorized roots hold the projects' files: neither this Python nor git or gh may come from there."""
+    programs = {"Python": PYTHON}
+    for name, variable in _VARIABLES.items():
+        try:
+            programs[name] = find(name, env)
+        except ProgramError:
+            if env.get(variable):
+                raise
+            # missing: only a command that needs it fails
+    for name, path in programs.items():
+        if any(os.path.samefile(step, root) for step in _steps(path) for root in roots):
+            raise ProgramError(f"{name} ({path}) is inside an authorized root; it is not used")
+
+
+def run(name, args, env, **options) -> subprocess.CompletedProcess:
+    """Run git or gh. Whatever they start in turn is looked for in the same trusted places."""
+    path = os.pathsep.join(d for d in DIRS if os.path.isdir(d) and not _unsafe(d))
+    return subprocess.run([find(name, env), *args], env={**env, "PATH": path}, stdin=subprocess.DEVNULL, **options)

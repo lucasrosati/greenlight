@@ -7,7 +7,8 @@ starts no job, changes nothing on GitHub and never makes a project `READY`. The 
 
 ## Setup
 
-Requirements: Python ≥ 3.11 (standard library only), git, and `gh` authenticated, read-only use.
+Requirements: Python ≥ 3.11 (standard library only), git, and `gh` authenticated, read-only use. They are
+found without configuration in the [usual places](#programs-greenlight-runs).
 `gh` resolves the repository's GitHub node id, the identity that survives renames.
 
 The state lives outside every repository, in `$GREENLIGHT_HOME`. The default is
@@ -36,7 +37,48 @@ bin/greenlight doctor --project my-app [--json]     # re-validate; BLOCKED on dr
 ```
 
 Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, doctor failing);
-`2` usage or environment (no config, Python < 3.11, state inside a repository).
+`2` usage or environment (no config, Python < 3.11, state inside a repository, a missing or untrusted program).
+
+## Programs Greenlight runs
+
+`bin/greenlight` starts Python, and the core starts only `git` and `gh`. None of them is looked up in the caller's
+`PATH` or working directory, so a file of a repository cannot run in their place.
+
+| Program | Default | Explicit choice |
+|---|---|---|
+| Python ≥ 3.11 | the first in the places below | `GREENLIGHT_PYTHON` |
+| git | same | `GREENLIGHT_GIT` |
+| gh | same | `GH_BIN` |
+
+Places, in order: `/opt/homebrew/bin`, `/usr/local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/bin`, `/bin`. An
+explicit choice must be an absolute path. If it cannot be trusted, the command is refused with the reason and exit
+code 2; it is never replaced by another program.
+
+**Trusted** means that the file, and every directory and link on the way to it:
+
+- belongs to root or to you;
+- cannot be written by others. Group write is accepted for group 0, for a group with your own user number (Linux
+  private groups) and, on macOS, for `admin`, which owns Homebrew. A sticky directory such as `/tmp` is accepted;
+- is not inside a git repository. The one exception is `/opt/homebrew` itself, which is Homebrew's own clone;
+- is not inside an authorized root. The core checks this one, for every command that reads the roots.
+
+Nothing is run before it passes, not even to ask its version. The launcher uses `/bin/bash -p`, which ignores
+`BASH_ENV` and exported functions, plus `ls` and `readlink` from `/bin` or `/usr/bin`. It drops `DEVELOPER_DIR`,
+`SDKROOT`, `TOOLCHAINS` and `__PYVENV_LAUNCHER__`, which redirect Apple's `git` and `python3`. `git` and `gh` get a
+`PATH` with only the trusted places.
+
+Limits:
+
+- A Python from pyenv, or from a virtual environment inside a checkout, is inside a git repository and is refused.
+  Python, git or gh from Nix, MacPorts, Snap or a version manager need an explicit choice that passes the rule.
+- `/bin/bash` must exist (it does not on NixOS or the BSDs).
+- `/bin`, `/usr/bin` and the operating system are trusted. Access control lists are not read: one that lets another
+  user write is not noticed.
+- Variables the system's loader obeys (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`) act before the first line of the
+  launcher. Whoever controls your environment can also set the variables above to any program you own.
+- `bash bin/greenlight` uses the bash, and the `BASH_ENV`, of whoever typed it. Run the file itself.
+- The check happens before the program starts. Someone who can already write as you, or as root, can swap it.
+- The legacy runner `./greenlight.sh` still uses `PATH`.
 
 ## What `register` checks
 
@@ -90,6 +132,7 @@ Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, 
     keeps a trace target from recording `remote.origin.url` and its token;
   - fsmonitor and hooks are disabled;
   - the identity lookup is `gh api --hostname github.com …`, without `GH_HOST` or enterprise tokens;
+  - Python, git and gh come from [trusted places](#programs-greenlight-runs), never from `PATH`;
   - the core runs as `python -I -B`: no `PYTHON*` variables, and no bytecode written.
 - **Race:** after the remote is read, the checkout is authorized again and must be the same
   directory (realpath and device/inode). A directory swapped in the meantime is refused.
