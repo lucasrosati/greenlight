@@ -174,20 +174,19 @@ class _Scan:
             raise BootstrapError(f"the first levels of the repository have more than {MAX_ENTRIES} entries; discovery refuses to guess")
         return listed
 
-    def nested(self, listed, path):
-        """Whether a directory below the top is another repository, from its listing alone."""
-        if ".git" in listed:
-            self.gaps.append(f"{path}: is another repository; not looked at")
-        return ".git" in listed
-
     def xcode(self, fd, path, native):
-        if not self.nested(self.list(fd), path):
+        try:
+            os.stat(".git", dir_fd=fd, follow_symlinks=False)
+        except OSError:  # usually absent; when it cannot be known, the project file cannot be opened either
             self.marked(fd, path, "project.pbxproj", "xcode", native)
+        else:
+            self.gaps.append(f"{path}: is another repository; not looked at")
 
     def walk(self, fd, path=".", depth=0, native=False):
         """`native`: inside a platform folder of a mobile app, whose native projects are the app's own."""
         listed = self.list(fd)
-        if depth and self.nested(listed, path):
+        if depth and ".git" in listed:
+            self.gaps.append(f"{path}: is another repository; not looked at")
             return
         regular, dirs, links = set(), [], []
         for name in listed:

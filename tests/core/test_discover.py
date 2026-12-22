@@ -241,6 +241,20 @@ class Ambiguity(Tree):
                     self.assertIn(f"{bundle}: is another repository; not looked at", d["gaps"])
         self.assertEqual(self.recommended({"App.xcodeproj/project.pbxproj": ios})[1], "mobile")  # its own project still counts
 
+    def test_the_content_of_an_xcode_project_does_not_count_as_entries(self):
+        many = {f"App.xcodeproj/f{i}": "" for i in range(12)}
+        with unittest.mock.patch.object(bootstrap, "MAX_ENTRIES", 10):
+            self.assertEqual(self.recommended({**many, "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"})[1], "mobile")
+            self.assertIn("App.xcodeproj: is another repository; not looked at", self.fresh({**GREENFIELD["cli"], **many, "App.xcodeproj/.git": ""})["gaps"])
+
+    def test_an_xcode_project_that_cannot_be_inspected_is_a_question(self):
+        self.write({**GREENFIELD["cli"], "App.xcodeproj/.git": ""})
+        (self.root / "App.xcodeproj").chmod(0o400)
+        self.addCleanup((self.root / "App.xcodeproj").chmod, 0o700)
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        self.assertEqual(self.discover()["recommendation"]["status"], "ambiguous")
+
     def test_react_alone_is_not_a_web_app(self):
         self.undecided({"package.json": npm(dependencies={"react": "19"})}, "unknown")
 
