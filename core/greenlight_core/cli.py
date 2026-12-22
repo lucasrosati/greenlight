@@ -358,6 +358,7 @@ def cmd_init_plan(a, env, home, validator):
     if choice and r["profile"] != choice["profile"]["name"]:
         notes.append(f"the profile was chosen by a human ({source}); discovery "
                      + (f"points to {r['profile']}" if r["profile"] else f"is {r['status']}: {'; '.join(r['questions']) or ', '.join(r['candidates'])}"))
+    notes += [f"{f['path']} is skipped ({f['reason']}): the onboarding cannot be verified while it is" for f in files if f["action"] == "skip"]
     missing = bootstrap.missing_tools(found["tools"], env.get("PATH"), rec["checkout_root"])
     out = {**_summary(rec), "status": status, "plan_hash": plan and policy.digest(plan), "plan": plan, "profile_source": source,
            "recommendation": r, "options": p["options"], "blockers": blockers, "notes": notes, "missing_tools": missing,
@@ -455,9 +456,10 @@ def cmd_init_rollback(a, env, home, validator):
                         onboarding.settle(store, resumed, fd, onboarding.to_undo(target))
             todo = onboarding.to_undo(target)
             try:
-                onboarding.check(fd, todo, a.keep_changed, resumed)
+                if not a.keep_changed:
+                    onboarding.check(fd, todo, resumed)
             except bootstrap.BootstrapError as e:
-                raise bootstrap.BootstrapError(f"{e}. Nothing was undone; --keep-changed leaves files edited since as they are and undoes the rest") from None
+                raise bootstrap.BootstrapError(f"{e}. Nothing was undone; --keep-changed leaves files changed since as they are and undoes the rest") from None
             with _recording("the operation"):
                 op = resumed or store.begin_bootstrap(rec, "rollback", a.plan_hash, undoes=target["operation_id"])
             with onboarding.open_operation(a.plan_hash, "rollback"):
@@ -466,8 +468,27 @@ def cmd_init_rollback(a, env, home, validator):
     return _report(a, rec, "rolled-back", op, files, note)
 
 
+def _without_evidence(files, unread):
+    """The artifacts that were looked at and are not in place, with the reason."""
+    found = {f["path"]: f for f in files}
+    for path in onboarding.ARTIFACTS:
+        f = found.get(path)
+        if f is None:
+            yield f"{path}: there is no evidence of it"
+        elif f["action"] == "unchanged" or path in unread:
+            continue
+        elif f["action"] == "skip":
+            yield f"{path}: {f['reason']}; Greenlight does not manage it, so nothing shows that it works"
+        elif not (f["change"] == "replace-block" and unread):  # what the block should say depends on all that was read
+            yield f"{path}: does not have what a plan would write now"
+
+
 def cmd_init_verify(a, env, home, validator):
-    """Record whether the applied onboarding is still what the current policy and repository ask for. Never blocks."""
+    """Record whether every artifact is in place, as the current policy and repository ask for. Never blocks.
+
+    Only positive evidence verifies: a file that Greenlight skips has none, whoever approved the plan that says so.
+    What differs is recorded; what could not be looked at is neither (exit code 2), and hides no difference.
+    """
     roots = load_roots(home, env)
     with _operating(a, home, validator) as (store, rec, inputs):
         _, stack, pending = registry.load_operations(store.db, rec)
@@ -475,22 +496,26 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
+        unread, files = [], []
         try:
-            _, files = observed = bootstrap.observe(rec, roots, home, env)
+            _, files = observed = bootstrap.observe(rec, roots, home, env, unread)
         except bootstrap.Mismatch as e:
-            reasons, files = [str(e)], []
+            reasons = [str(e)]
+        except (bootstrap.BootstrapError, gitio.GitError) as e:
+            raise identity.unverified(rec, str(e)) from None
         else:
             p = _propose(store.db, home, validator, rec, inputs, observed, None)
             reasons = list(p["blockers"])
             if p["choice"]["action"] == "apply":
                 reasons.append("the configuration is not the one the policy and the overrides give now")
-        skipped = {f["path"] for f in stack[-1]["manifest"]["plan"]["files"] if f["action"] == "skip"}
-        reasons += [f"{f['path']}: " + (f["reason"] if f["action"] == "skip" else "does not have what a plan would write now") for f in files
-                    if f["action"] in ("create", "modify") or f["action"] == "skip" and f["path"] not in skipped]
+            reasons += _without_evidence(files, unread)
+        not_read = f"cannot be read: {', '.join(dict.fromkeys(unread))}" if unread else None
+        if unread and not reasons:
+            raise identity.unverified(rec, not_read)
         with _recording("the verification"):
             rec = store.record_verification(rec, not reasons)
     if reasons:
-        raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join(reasons)}")
+        raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join([*reasons, *filter(None, [not_read])])}")
     return _report(a, rec, "verified", None, {f["path"]: f["action"] for f in files}, "this is not an approval, and the project is not READY")
 
 
@@ -595,7 +620,7 @@ def build_parser():
     what.add_argument("--rollback", action="store_true", help="undo the files of the plan named by --plan-hash")
     what.add_argument("--verify", action="store_true", help="record whether the applied onboarding is in place; not an approval")
     i.add_argument("--plan-hash", type=_plan_hash, metavar="sha256:HEX", help="the plan_hash you reviewed")
-    i.add_argument("--keep-changed", action="store_true", help="with --rollback: leave files edited since as they are")
+    i.add_argument("--keep-changed", action="store_true", help="with --rollback: leave files changed since as they are")
     i.add_argument("--profile", type=_profile, metavar="NAME@VERSION", help="the human decision, when discovery cannot recommend one profile")
     i.add_argument("--json", action="store_true")
     i.set_defaults(fn=cmd_init, usage=i.error)

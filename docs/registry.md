@@ -152,7 +152,7 @@ Limits:
 | state | how |
 |---|---|
 | `DISCOVERED` | the record shown by `register --plan` (never stored) |
-| `REGISTERED` | after `register` |
+| `REGISTERED` | after `register`; also while a [bootstrap](bootstrap.md#the-lifecycle-stays-registered) is applied, which spec §5 calls `ONBOARDING` (provisional, #26) |
 | `BLOCKED` | `doctor` [proved](#what-doctor-records) drift: the checkout moved or disappeared, or the remote, node id or provisional status changed; or the policy of a configured project changed ([policy.md](policy.md)) |
 
 - There is no command to `READY`. The store refuses it, and a `CHECK` constraint forbids it in the database.

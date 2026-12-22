@@ -96,7 +96,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   operation_id TEXT NOT NULL REFERENCES bootstrap_operations(operation_id),
   step         TEXT NOT NULL,
   status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'displaced', 'done', 'kept')),
-  access       TEXT,  -- staged: mode, owner, group and flags of the file being replaced
+  access       TEXT,  -- staged: mode, owner, group, flags and ACL (its digest) of the file
   recorded_at  TEXT NOT NULL
 )""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
@@ -384,6 +384,9 @@ class Store:
 
     def record_verification(self, rec, verified) -> dict:
         with self.tx():
+            _, stack, pending = load_operations(self.db, rec)
+            if pending or not stack:
+                raise RegistryError(f"'{rec['alias']}' has no finished bootstrap operation to verify")
             if self.get(rec["project_id"])["revision"] != rec["revision"]:
                 raise RegistryError(f"'{rec['alias']}' changed during the check; try again")
             return self._onboarding(rec, "verified" if verified else "applied", rec["onboarding"]["plan_hash"],
@@ -552,7 +555,7 @@ def _operations(conn, rec):
         if not fits:
             raise InconsistentRecord(f"{where} does not follow from the ones before it")
         op = {"operation_id": op_id, "kind": kind, "plan_hash": plan_hash, "manifest": manifest, "undoes": undoes, "actor": actor,
-              "started_at": at, "events": events, "last": {e["step"]: e["status"] for e in events}, "access": {e["step"]: e["access"] for e in events}}
+              "started_at": at, "events": events, "last": {e["step"]: e["status"] for e in events}, "access": {e["step"]: e["access"] for e in events if e["access"]}}
         op["finished"] = op["last"].get("operation") == "done"
         ops.append(op)
         by_id[op_id] = op

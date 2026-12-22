@@ -134,6 +134,9 @@ operation stays **unfinished**: `onboarding.state` is `planned`, `bootstrap stat
 - the same `--apply --plan-hash` again finishes it, if the inputs of the plan are still the same;
 - `--rollback --plan-hash` undoes what was written.
 
+Until then the project is not eligible for anything: `planned` is not `verified`, `--verify` is refused, and the lifecycle is still `REGISTERED`,
+which is not runnable.
+
 What to do is decided from the content on the disk, compared with the digests of the plan. A file you changed, removed or put
 back after Greenlight wrote it is not written again: the operation stops, and `--rollback` closes it. An interrupted rollback is
 finished by the same command.
@@ -141,11 +144,33 @@ finished by the same command.
 ### Rollback
 
 `--rollback` undoes the files of the last applied plan; repeated with the hash of the plan before it, that one too. Files the plan
-created are removed, whatever their permissions are now, and the others get back their exact content; permissions you changed since are kept.
+created are removed. The others get back their exact content, with the permissions they have now.
 
-- If any of the files is not as Greenlight left it, **nothing** is undone. `--keep-changed` leaves those files as they are, undoes
-  the rest and closes the operation. A file whose content is still Greenlight's but that is protected now, by a flag or an ACL, stops
-  the rollback either way, until the protection is removed.
+Before it undoes anything, it looks at every file. If one of them changed since, **nothing** is undone. What counts as changed:
+
+| File | Changed means |
+|---|---|
+| created by the plan | other content; removed and made again; or **other permissions**: mode, owner, group, file flags or ACL. Greenlight made the file, but its permissions are now your decision. Extended attributes that are not an ACL are not looked at, and go with the file |
+| modified by the plan | other content, or a protection (flag, ACL) that keeps it from being replaced. Other permissions are kept, so they do not stop it |
+
+`--keep-changed` leaves the changed files as they are, undoes the rest and closes the operation. This also holds when a rollback was interrupted and is
+repeated: a file changed in between is looked at again. A tool that writes the file anew, such as `git switch`, can also change its permissions.
+
+#### What is guaranteed while someone else is writing
+
+Greenlight's lock keeps other Greenlight operations out, not an editor or `chmod`. A change made while a rollback runs is found, or not, by when it is made:
+
+| When the change is made | What happens |
+|---|---|
+| before the first look at the files | nothing is undone |
+| after that look, before that file's turn | the rollback stops there. Files that had their turn before **are undone**, the changed one is not touched, and the rollback stays unfinished: `--keep-changed` closes it |
+| between the last look at that file and the moment it is taken away | the file is looked at again once it is out of the way: a change of content, mode, owner, group, flags or ACL is found, and the file goes back. The rollback stops |
+| after that second look, by a program that still has the old file **open** | **lost**, with the file that was replaced or removed. This is the only window for content and permissions |
+| an extended attribute that is not an ACL, set between the copy of a modified file's attributes and its replacement | found by the file's change time, except in the instant between that check and the exchange: then it is **lost** |
+| after the file's turn | kept: Greenlight does not look at it again, except to say that a repeated rollback finds it changed |
+
+So a rollback is all or nothing only against changes made before it starts. A change made while it runs can leave some files undone and
+others not, always recorded, and never with your content replaced silently outside of the two cases marked **lost**. The same holds for `--apply`.
 - The **configuration stays**. It can only get tighter ([policy.md](policy.md)), and going back would loosen it.
 
 ### Three separate facts
@@ -153,12 +178,30 @@ created are removed, whatever their permissions are now, and the others get back
 | Fact | Where | Set by |
 |---|---|---|
 | the configuration was applied | `config.effective_config_hash` | `init --apply`, `config apply` |
-| the onboarding is in place | `onboarding.state`: `none`, `planned`, `applied`, `verified` | `verified` only by `init --verify` |
+| every artifact is in place | `onboarding.state`: `none`, `planned`, `applied`, `verified` | `verified` only by `init --verify` |
 | a human approved it | `config.approved_hash` | nothing yet; always `null` |
 
-`--verify` makes the plan again and passes when nothing is left to do. A check that finds something else says why and takes `verified`
-back to `applied`; one that could not be made, such as with an overrides file that is not valid, changes nothing. Neither blocks the project. A new configuration does the same. None of these commands changes the lifecycle: the
-project stays `REGISTERED`, is never `READY`, and nothing runs by itself.
+`--verify` makes the plan again and passes only with positive evidence: both `AGENTS.md` and `CLAUDE.md` were read, and have what the plan would write now.
+Approving a plan is not evidence. If the plan skips a file, applying it is fine and the file stays as it is, but the onboarding cannot be `verified`;
+`init --plan` says so in its notes. One common case is a `CLAUDE.md` that is a link to `AGENTS.md`: replace the link with a file that has the line `@AGENTS.md`.
+
+| Found | Recorded | Exit |
+|---|---|---|
+| both artifacts in place, the configuration is the current one | `verified` | 0 |
+| an artifact missing, skipped or different; another configuration or identity | `applied`, also if it was `verified` | 1 |
+| something that is there could not be read: an artifact, a manifest, a directory, `git`, GitHub, the policy, the overrides | nothing: the last result stays | 2 |
+
+A proven difference is recorded also when something else could not be read, and the message names both. A block of `AGENTS.md` that differs while a manifest
+could not be read is no proof, because the commands in it come from the manifests. `verified` says that the artifacts are there; whether the commands they name work is not tested.
+A new configuration takes `verified` back to `applied`. None of this blocks the project.
+
+### The lifecycle stays `REGISTERED`
+
+None of these commands changes the lifecycle. The project stays `REGISTERED`, is never `READY`, and nothing runs by itself.
+
+This is a **provisional** difference from spec §5, which has `ONBOARDING` for a project whose plan exists or is being applied, before `REGISTERED`. Here a project is
+registered before its bootstrap, and storing `ONBOARDING` needs a database migration. An unfinished operation shows in `onboarding.state = planned`. It has to be
+settled before B1, the first phase that chooses projects to work on (#26).
 
 ### The manifest
 
@@ -175,12 +218,9 @@ that it can be put back. The tables serve recovery only. They are not the Event 
 - Uncommitted files count: discovery reads the working tree, not a commit.
 - No CI workflow is generated; its absence is only reported.
 - Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which `--apply` refuses.
-- An editor that keeps the old file open and writes to it after it was checked and removed writes to a file that is gone, as
-  with any tool that replaces files. An editor that opens the file by name is safe.
+- What a change made by someone else at the same moment can lose is in [Rollback](#what-is-guaranteed-while-someone-else-is-writing).
 - The exchange needs `renameatx_np` (macOS) or `renameat2` (Linux) and a filesystem that supports it, such as APFS, ext4, XFS or Btrfs.
   Elsewhere the first write fails and the original stays; `--rollback` closes the operation.
-- An ACL or an extended attribute changed in the instant between the last look at a file and its replacement is lost. A changed mode,
-  owner, group, flag or content is not.
 - Files are flushed with `fsync`. macOS can keep them in the drive's cache for a while, so a power cut is covered less well there than
   a killed process.
 - Whoever can write to the authorized root or to `$GREENLIGHT_HOME` as the same user is trusted, as everywhere in v1 (spec §12).

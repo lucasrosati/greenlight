@@ -36,11 +36,15 @@ class Interrupted(RuntimeError):
 
 
 class Step(typing.NamedTuple):
-    """One file, from the content with digest `old` to the one with digest `new` (None: no file)."""
+    """One file, from the content with digest `old` to the one with digest `new` (None: no file).
+
+    `access` is what a file that is to be removed must still have: the _access() Greenlight gave it.
+    """
     path: str
     old: str | None
     new: str | None
     make: typing.Callable[[bytes | None], bytes | None]
+    access: str | None = None
 
 
 # ------------------------------------------------------------------------------------------ system calls
@@ -56,18 +60,39 @@ def _rename(fd, a, b, flag):
     _libc("renameatx_np" if _MAC else "renameat2", fd, os.fsencode(a), fd, os.fsencode(b), ctypes.c_uint(flag))
 
 
-def _copy_acl(src, to):
-    """Exactly the ACL of `src`, also when it has none: a new file inherits entries from its directory (macOS)."""
+@contextlib.contextmanager
+def _mac_acl(f):
+    """(libc, the ACL of an open file), an empty one when it has none."""
     libc = ctypes.CDLL(None, use_errno=True)
-    libc.acl_get_fd_np.restype = libc.acl_init.restype = ctypes.c_void_p
-    acl = libc.acl_get_fd_np(src, _EXTENDED)
+    libc.acl_get_fd_np.restype = libc.acl_init.restype = libc.acl_to_text.restype = ctypes.c_void_p
+    acl = libc.acl_get_fd_np(f, _EXTENDED)
     if not acl and ctypes.get_errno() != errno.ENOENT:
         raise OSError(ctypes.get_errno(), "the ACL cannot be read")
     acl = ctypes.c_void_p(acl or libc.acl_init(1))
     try:
-        _libc("acl_set_fd_np", to, acl, _EXTENDED)
+        yield libc, acl
     finally:
         libc.acl_free(acl)
+
+
+def _copy_acl(src, to):
+    """Exactly the ACL of `src`, also when it has none: a new file inherits entries from its directory (macOS)."""
+    with _mac_acl(src) as (_, acl):
+        _libc("acl_set_fd_np", to, acl, _EXTENDED)
+
+
+def _acl(f) -> bytes:
+    """The ACL of an open file in a form to be compared, nothing when it has none."""
+    if not _MAC:
+        return os.getxattr(f, _POSIX_ACL) if _POSIX_ACL in os.listxattr(f) else b""
+    with _mac_acl(f) as (libc, acl):
+        text = ctypes.c_void_p(libc.acl_to_text(acl, None))
+        if not text:
+            raise OSError(ctypes.get_errno(), "the ACL cannot be read")
+        try:
+            return ctypes.string_at(text).partition(b"\n")[2]  # after its header, one line for each entry
+        finally:
+            libc.acl_free(text)
 
 
 def _copy_metadata(src, to):
@@ -119,19 +144,32 @@ def _refusal(fd, step) -> str | None:
     return None
 
 
-def _access(st) -> str:
-    return f"{st.st_mode:o} {st.st_uid} {st.st_gid} {_flags(st):x}"
+def _access_of(f) -> str:
+    """Who may do what with an open file: type and mode, owner, group, flags, and the digest of its ACL."""
+    st, acl = os.fstat(f), _acl(f)
+    return f"{st.st_mode:o} {st.st_uid} {st.st_gid} {_flags(st):x} {bootstrap.sha256(acl) if acl else '-'}"
+
+
+def _access(fd, name) -> str:
+    try:
+        f = os.open(name, bootstrap._FILE, dir_fd=fd)
+    except OSError:
+        return "not to be opened"  # equal to nothing recorded
+    try:
+        return _access_of(f)
+    finally:
+        os.close(f)
 
 
 def _settle(fd, step, tmp, status, log, access=None):
     """Decide about the file beside the artifact, if there is one: remove what is Greenlight's, put back what is not.
 
-    `access` is the _access() the replaced file had, and so the new one. Each status is recorded before the effect that
-    would otherwise be read wrongly after an interruption.
+    `access` is the _access() of the file being replaced or removed, and of the new one. Each status is recorded before
+    the effect that would otherwise be read wrongly after an interruption.
     """
     def beside():
         digest = _digest(fd, tmp)
-        if digest in (step.old, step.new) and digest and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
+        if digest in (step.old, step.new) and digest and access and _access(fd, tmp) != access:
             return "has other permissions"
         return digest
 
@@ -163,25 +201,27 @@ def _settle(fd, step, tmp, status, log, access=None):
     os.fsync(fd)
 
 
-def _write(fd, step, tmp, data, umask) -> os.stat_result | None:
-    """The complete new file, beside the artifact and with the metadata of the one it will replace, which is returned."""
+def _write(fd, step, tmp, data, umask) -> tuple[os.stat_result | None, str]:
+    """The complete new file, beside the artifact and with the metadata of the one it will replace: (what that one was, _access())."""
     with contextlib.ExitStack() as fds:
         src = None if step.old is None else os.open(step.path, bootstrap._FILE, dir_fd=fd)
         if src is not None:
             fds.callback(os.close, src)
         f = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
         fds.callback(os.close, f)
-        before = None if src is None else os.fstat(src)
-        if before is not None:
+        before = access = None
+        if src is not None:
+            before, access = os.fstat(src), _access_of(src)
             _copy_metadata(src, f)
         while data:
             data = data[os.write(f, data):]
         # last, because writing clears some bits; Greenlight has to be able to read a file it creates
         os.fchmod(f, 0o666 & ~umask | 0o600 if before is None else stat.S_IMODE(before.st_mode))
-        if before is not None and _access(os.fstat(f)) != _access(before):
+        given = _access_of(f)
+        if access not in (None, given):
             raise bootstrap.BootstrapError(f"the permissions of {step.path} cannot be given to a new file; it was not replaced")
         os.fsync(f)
-        return before
+        return before, given
 
 
 def _same(fd, name, before):
@@ -196,18 +236,17 @@ def _same(fd, name, before):
 def _take(fd, step, tmp, data, umask, log):
     """One step. It may find that someone else was faster: the caller looks at the result."""
     log("intent")
-    before = None
+    before, access = None, step.access
     if data is None:
         source, target, flag = step.path, tmp, _NEW_NAME
     else:
         try:
-            before = _write(fd, step, tmp, data, umask)
+            before, access = _write(fd, step, tmp, data, umask)
         except FileNotFoundError:  # the artifact was removed in the meantime, and nothing was created yet
             return
         if _digest(fd, tmp) != step.new:  # an ACL of the directory can forbid it
             raise bootstrap.BootstrapError(f"the new {step.path} cannot be read back; it was not put in place")
         source, target, flag = tmp, step.path, _NEW_NAME if step.old is None else _SWAP
-    access = before and _access(before)
     log("staged", access)
     if before is None or _same(fd, step.path, before):
         with contextlib.suppress(FileExistsError, FileNotFoundError):  # created or removed in the meantime: seen below
@@ -251,19 +290,21 @@ def _finished(op, step) -> bool:
     return status in ("done", "kept") or status == "staged" and step.new is not None
 
 
-def check(fd, todo, keep=False, op=None):
+def _obstacle(fd, step, op=None) -> str | None:
+    """Why a step cannot be taken now; None when it can, or when the file is already as it should be."""
+    now = _digest(fd, step.path)
+    if now == step.new:
+        return None
+    if now != step.old or op and _finished(op, step):
+        return "was changed by someone else"
+    if step.access and _access(fd, step.path) != step.access:
+        return "has other permissions than Greenlight gave it"
+    return _refusal(fd, step)
+
+
+def check(fd, todo, op=None):
     """Refuse, before the first of these steps, what would stop at one of them."""
-    wrong = []
-    for s in todo:
-        now = _digest(fd, s.path)
-        if now == s.new:
-            continue
-        if now == s.old and not (op and _finished(op, s)):
-            why = _refusal(fd, s)
-        else:
-            why = None if keep else "was changed by someone else"
-        if why:
-            wrong.append(f"{s.path} {why}")
+    wrong = [f"{s.path} {why}" for s in todo if (why := _obstacle(fd, s, op))]
     if wrong:
         raise bootstrap.BootstrapError("; ".join(wrong))
 
@@ -271,7 +312,8 @@ def check(fd, todo, keep=False, op=None):
 def _log(store, op, step):
     def log(status, access=None):
         store.bootstrap_event(op["operation_id"], step.path, status, access)
-        op["last"][step.path], op["access"][step.path] = status, access
+        op["last"][step.path] = status
+        op["access"][step.path] = access or op["access"].get(step.path)
     return log
 
 
@@ -287,7 +329,9 @@ def _wrote(op, path) -> bool:
 
 
 def to_undo(op) -> list[Step]:
-    return [s for s in steps(op["manifest"], undo=True) if _wrote(op, s.path)]
+    """Only what Greenlight wrote. A file it created is its own as long as nobody decided about its permissions."""
+    return [s if s.new is not None else s._replace(access=op["access"].get(s.path, "not recorded"))
+            for s in steps(op["manifest"], undo=True) if _wrote(op, s.path)]
 
 
 def _beside(op, step):
@@ -298,12 +342,13 @@ def perform(store, op, fd, todo, umask, keep=False) -> dict:
     """Take every step that is not taken yet; {path: done, or kept when it is someone else's}."""
     out = {}
     settle(store, op, fd, todo)
-    check(fd, todo, keep, op)
+    if not keep:
+        check(fd, todo, op)
     for s in todo:
         log = _log(store, op, s)
         with contextlib.suppress(bootstrap._Unusable):  # not a plain file any more: seen below
             old = bootstrap._read(fd, s.path)
-            if _sha256(old) == s.old and not _finished(op, s):
+            if _sha256(old) == s.old and not _obstacle(fd, s, op):
                 data = s.make(old)
                 if _sha256(data) != s.new:
                     raise registry.InconsistentRecord(f"the stored plan does not give the {s.path} it promises")
@@ -324,7 +369,7 @@ def open_operation(plan_hash, kind):
     """Whatever stops an operation that has started says how to get out of it."""
     undo = f"init --rollback --plan-hash {plan_hash}"
     way_out = (f"The operation is unfinished: repeat the command to finish it, or undo it with {undo}" if kind == "apply" else
-               f"The rollback is unfinished: repeat {undo}") + " (--keep-changed leaves files edited since as they are)"
+               f"The rollback is unfinished: repeat {undo}") + " (--keep-changed leaves files changed since as they are)"
     try:
         yield
     except registry.InconsistentRecord:

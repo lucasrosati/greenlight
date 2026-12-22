@@ -89,6 +89,20 @@ class _Unusable(Exception):
     """A file that exists but is not read, with the reason. Never quotes the file."""
 
 
+class _Unreadable(_Unusable):
+    """It is, or may be, a plain file, and it could not be opened: nothing is known about its content."""
+
+
+def _is(fd, name, kind) -> bool:
+    """Whether `name` is of that kind. Not being able to look is a yes: it is no proof of the contrary."""
+    try:
+        return kind(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
@@ -100,7 +114,7 @@ def _read(fd, name) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError:
-        raise _Unusable("is a symlink or cannot be opened") from None
+        raise (_Unreadable if _is(fd, name, stat.S_ISREG) else _Unusable)("is a symlink or cannot be opened") from None
     try:
         st = os.fstat(f)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:  # a second name could be that of a secret
@@ -171,6 +185,7 @@ class _Scan:
         self.entries = 0
         self.names = {}  # directory -> its regular files
         self.components, self.files, self.markers, self.commands, self.gaps, self.questions = [], [], [], [], [], []
+        self.unread = []  # what could not be looked at: said in the questions too, but there it is mixed with what was
 
     # ---------------------------------------------------------------- walking
     def list(self, fd):
@@ -186,6 +201,7 @@ class _Scan:
         except FileNotFoundError:
             self.marked(fd, path, "project.pbxproj", "xcode", native)
         except OSError:
+            self.unread.append(path)
             self.questions.append(f"{path}: cannot be inspected; not looked at")
         else:
             self.gaps.append(f"{path}: is another repository; not looked at")
@@ -201,6 +217,7 @@ class _Scan:
             try:
                 mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
             except OSError:
+                self.unread.append(f"an entry of {path}")
                 self.questions.append(f"{path}: has an entry that cannot be inspected")
                 continue
             bundle = name.endswith(".xcodeproj")  # a manifest that is a directory
@@ -232,6 +249,8 @@ class _Scan:
         try:
             sub = os.open(name, _DIR, dir_fd=fd)
         except OSError:
+            if _is(fd, name, stat.S_ISDIR):
+                self.unread.append(at)
             self.questions.append(f"{at}: is a symlink or cannot be opened; not looked at")
             return
         try:
@@ -246,6 +265,8 @@ class _Scan:
         try:
             hidden = os.open(".github", _DIR, dir_fd=fd)
         except OSError:
+            if _is(fd, ".github", stat.S_ISDIR):
+                self.unread.append(".github")
             return
         try:
             if "workflows" in self.list(hidden):
@@ -265,6 +286,8 @@ class _Scan:
             return parse(data.decode("utf-8"))
         except _Unusable as e:
             why = str(e)
+            if isinstance(e, _Unreadable):
+                self.unread.append(at)
         except (ValueError, RecursionError):  # the parser's message could quote the file
             why = "is not valid"
         self.questions.append(f"{at}: {why}")
@@ -465,14 +488,19 @@ def _object(doc):
     return doc
 
 
-def discover(fd, project_gaps=()) -> dict:
-    """Everything observed in the checkout open at `fd`. The same content always gives the same document."""
+def discover(fd, project_gaps=(), unread=None) -> dict:
+    """Everything observed in the checkout open at `fd`. The same content always gives the same document.
+
+    What could not be looked at is added to `unread`, for whoever has to tell it from what was found different.
+    """
     s = _Scan()
     s.walk(fd)
     s.workflows(fd)
     s.gaps += [f"no {k} command was found" for k in KINDS if k not in {c["kind"] for c in s.commands}]
     if not any(m.startswith(".github/workflows/") for m in s.markers):
         s.gaps.append("no CI workflow in .github/workflows")
+    if unread is not None:
+        unread += s.unread
     programs = {c["argv"][0] for c in s.commands}
     candidates = sorted({x["profile"] for c in s.components for x in c["signals"]} - {None})
     questions = sorted(s.questions) or ([] if candidates else ["nothing in the repository says what kind of project it is"])
@@ -591,14 +619,16 @@ def _edit(path, old, block, managed):
     return _entry(path, "modify", "the rest of the file is kept", old, new.encode("utf-8"), change, added)
 
 
-def preview(fd, commands, base_branch) -> list[dict]:
+def preview(fd, commands, base_branch, unread=None) -> list[dict]:
     """What the plan writes in the repository. Existing text is only described by its digest."""
-    out = []
+    out, unread = [], [] if unread is None else unread
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
             out.append(_edit(path, _read(fd, path), block, managed))
         except _Unusable as e:
             out.append(_entry(path, "skip", str(e)))
+            if isinstance(e, _Unreadable):
+                unread += dict.fromkeys((path, "CLAUDE.md"))  # the second is not looked at without the first
         if out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
             return [*out, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
     return out
@@ -641,7 +671,7 @@ def _reading(rec):
         raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
 
 
-def look(rec, fd, env) -> tuple[dict, list[dict]]:
+def look(rec, fd, env, unread=None) -> tuple[dict, list[dict]]:
     """(discovery, file preview) of the checkout open at `fd`."""
     root = rec["checkout_root"]
     with _reading(rec):
@@ -651,13 +681,13 @@ def look(rec, fd, env) -> tuple[dict, list[dict]]:
         if not set(refs) & set(base):
             gaps.append(f"no commit on the base branch {rec['base_branch']}")
         _replaced(fd, root)  # git was given the path
-        discovery = discover(fd, gaps)
-        return discovery, preview(fd, discovery["commands"], rec["base_branch"])
+        discovery = discover(fd, gaps, unread)
+        return discovery, preview(fd, discovery["commands"], rec["base_branch"], unread)
 
 
-def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
+def observe(rec, roots, home, env, unread=None) -> tuple[dict, list[dict]]:
     with checkout(rec, roots, home, env) as fd:
-        return look(rec, fd, env)
+        return look(rec, fd, env, unread)
 
 
 def plan(rec, discovery, files, overrides, option) -> dict:

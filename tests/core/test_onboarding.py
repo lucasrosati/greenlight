@@ -221,7 +221,6 @@ class Brownfield(Base):
         self.assertEqual(out["files"], {"AGENTS.md": "done", "CLAUDE.md": "skip"})
         self.assertTrue((self.repo / "CLAUDE.md").is_symlink())
         self.assertEqual(self.do(h=h)["action"], "unchanged")
-        self.assertEqual(self.go("--verify")["onboarding"], "verified")
         self.undo(h)
         self.assertEqual((self.repo / "AGENTS.md").read_bytes(), b"# Mine\n")
 
@@ -597,6 +596,126 @@ class Separation(Base):
             store.update("alpha", lambda r: r["onboarding"].update(plan_hash=None), "forged")
 
 
+class Verification(Base):
+    """R1: `verified` needs positive evidence of every artifact. A reviewed plan is not evidence."""
+
+    SKIPPED = {
+        "CLAUDE.md is a link to AGENTS.md": ("CLAUDE.md", lambda t: (t.files({"AGENTS.md": b"# Mine\n"}), (t.repo / "CLAUDE.md").symlink_to("AGENTS.md"))),
+        "AGENTS.md is a link to CLAUDE.md": ("AGENTS.md", lambda t: (t.files({"CLAUDE.md": b"# Claude\n"}), (t.repo / "AGENTS.md").symlink_to("CLAUDE.md"))),
+        "a link that leads nowhere": ("CLAUDE.md", lambda t: (t.repo / "CLAUDE.md").symlink_to("nowhere")),
+        "not text": ("AGENTS.md", lambda t: t.files({"AGENTS.md": b"\xff"})),
+        "damaged markers": ("AGENTS.md", lambda t: t.files({"AGENTS.md": BEGIN.encode() + b"\n"})),
+        "another hard link": ("CLAUDE.md", lambda t: (t.files({"CLAUDE.md": b"@AGENTS.md\n"}), os.link(t.repo / "CLAUDE.md", t.w.tmp / "link"))),
+        "a directory": ("CLAUDE.md", lambda t: (t.repo / "CLAUDE.md").mkdir()),
+    }
+
+    def unreadable(self, name):
+        path = self.repo / name
+        mode = path.stat().st_mode
+        path.chmod(0)
+        self.addCleanup(lambda: path.exists() and path.chmod(mode))
+        return path, mode
+
+    def test_a_skipped_artifact_is_never_verified_and_never_touched(self):
+        for what, (name, make) in self.SKIPPED.items():
+            with self.subTest(what):
+                shutil.rmtree(self.w.tmp)
+                shutil.copytree(self.fresh[2], self.w.tmp, symlinks=True)
+                make(self)
+                h = self.hash("--profile", "cli@1")
+                self.do("--profile", "cli@1", h=h)
+                tree = self.tree()
+                err = self.go("--verify", rc=1).stderr
+                self.assertIn(name, err)
+                self.assertIn("not verified", err)
+                self.assertEqual((self.onboarding(), self.tree()), (("applied", h), tree))
+                self.assertEqual(self.do(h=h)["onboarding"], "applied")  # and saying it again changes nothing
+
+    def test_the_plan_says_that_a_skipped_artifact_cannot_be_verified(self):
+        self.assertEqual(self.init()["notes"], [])
+        (self.repo / "CLAUDE.md").symlink_to("AGENTS.md")
+        out = self.init("--profile", "cli@1")
+        self.assertTrue([n for n in out["notes"] if "CLAUDE.md" in n and "verified" in n], out["notes"])
+
+    def test_once_the_operator_makes_it_manageable_it_can_be_verified(self):
+        self.files({"AGENTS.md": b"# Mine\n"})
+        (self.repo / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.do()
+        self.go("--verify", rc=1)
+        (self.repo / "CLAUDE.md").unlink()
+        self.go("--verify", rc=1)  # absent
+        self.do()
+        self.assertEqual(self.go("--verify")["onboarding"], "verified")
+
+    def test_an_artifact_without_an_answer_is_not_verified(self):
+        self.do()
+        real = bootstrap.preview
+        for keep in (slice(0, 1), slice(1, 2), slice(0, 0)):
+            with unittest.mock.patch.object(bootstrap, "preview", lambda *a, keep=keep, **kw: real(*a, **kw)[keep]):
+                self.assertIn("no evidence", self.go("--verify", rc=1).stderr)
+
+    def test_what_cannot_be_read_is_neither_verified_nor_a_failure(self):
+        self.write({"api/README": "x"})
+        h = self.hash()
+        self.do(h=h)
+        for state in ("applied", "verified"):  # what was recorded stays
+            for name in ("AGENTS.md", "CLAUDE.md", "go.mod", "api"):
+                with self.subTest(name, state=state):
+                    path, mode = self.unreadable(name)
+                    dump = self.dump(self.a)
+                    self.assertIn(name, self.go("--verify", rc=2).stderr)
+                    self.assertEqual((self.dump(self.a), self.onboarding()), (dump, (state, h)))
+                    path.chmod(mode)
+            self.go("--verify")
+
+    def test_a_disk_that_fails_is_not_a_failed_verification(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        dump, real_list, real_stat = self.dump(self.a), os.listdir, os.stat
+
+        def listing(fd):
+            if isinstance(fd, int):
+                raise OSError(errno.EIO, "Input/output error")
+            return real_list(fd)
+
+        def inspecting(path, *a, **kw):
+            if path == "go.mod":
+                raise OSError(errno.EIO, "Input/output error")
+            return real_stat(path, *a, **kw)
+        for name, fake in (("listdir", listing), ("stat", inspecting)):
+            with self.subTest(name), unittest.mock.patch.object(os, name, fake):
+                self.go("--verify", rc=2)
+            self.assertEqual(self.dump(self.a), dump)
+        with unittest.mock.patch.object(bootstrap.gitio, "git", side_effect=bootstrap.gitio.GitError("git for-each-ref failed")):
+            self.go("--verify", rc=2)
+        self.assertEqual(self.dump(self.a), dump)
+
+    def test_a_proven_difference_is_recorded_also_when_something_else_cannot_be_read(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        self.unreadable("go.mod")
+        (self.repo / "CLAUDE.md").write_bytes(b"# no import\n")
+        err = self.go("--verify", rc=1).stderr
+        for part in ("CLAUDE.md", "go.mod"):
+            self.assertIn(part, err)
+        self.assertNotIn("AGENTS.md:", err)  # its block depends on what could not be read: no proof
+        self.assertEqual(self.onboarding(), ("applied", h))
+
+    def test_the_registry_itself_refuses_to_verify_what_is_not_finished(self):
+        h, plan = self.hash(), self.init()["plan"]
+        store = registry.Store(self.db, cli.schema.Validator.from_dir(cli.SCHEMAS), create=False)
+        self.addCleanup(store.close)
+        with self.assertRaises(registry.RegistryError):
+            store.record_verification(store.get("alpha"), True)
+        store.begin_bootstrap(store.get("alpha"), "apply", h, {"plan": plan, "replaced": {}})
+        for verified in (True, False):
+            with self.assertRaises(registry.RegistryError):
+                store.record_verification(store.get("alpha"), verified)
+        self.assertEqual(self.onboarding(), ("planned", h))
+
+
 class Rollback(Base):
     def test_the_configuration_stays(self):
         h = self.hash()
@@ -697,6 +816,82 @@ class Rollback(Base):
         with unittest.mock.patch.object(identity, "recheck", lambda *_: ([], None)), bootstrap.checkout(rec, self.w.roots, self.w.ghome, env) as fd, \
                 unittest.mock.patch.object(bootstrap.gitio, "git", swap("")), self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"):
             bootstrap.look(rec, fd, env)
+
+    def permissions(self):
+        """Ways of changing who may do what with CLAUDE.md, and how to take each back."""
+        f = self.repo / "CLAUDE.md"
+        mode = stat.S_IMODE(f.stat().st_mode)
+        yield "wider", lambda: f.chmod(mode | 0o111), lambda: f.chmod(mode)
+        yield "narrower", lambda: f.chmod(0o600), lambda: f.chmod(mode)
+        gid = f.stat().st_gid
+        other = next((g for g in os.getgroups() if g != gid), None)
+        if other is not None:
+            yield "group", lambda: os.chown(f, -1, other), lambda: (os.chown(f, -1, gid), f.chmod(mode))
+        if sys.platform == "darwin":
+            yield "acl", lambda: subprocess.run(["/bin/chmod", "+a", "everyone deny execute", f], check=True), lambda: subprocess.run(["/bin/chmod", "-N", f], check=True)
+            yield "protected", lambda: subprocess.run(["/bin/chmod", "+a", "everyone deny delete", f], check=True), lambda: subprocess.run(["/bin/chmod", "-N", f], check=True)
+            yield "flag", lambda: os.chflags(f, stat.UF_HIDDEN), lambda: os.chflags(f, 0)
+        else:
+            f.chmod(0o644)
+            try:  # version 2: the owner rw-, user 65534 r--, the group, the mask and others r--; the mode stays 0644
+                acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *e) for e in ((1, 6, -1), (2, 4, 65534), (4, 4, -1), (16, 4, -1), (32, 4, -1)))
+                os.setxattr(f, "system.posix_acl_access", acl)
+                os.removexattr(f, "system.posix_acl_access")
+            except OSError:
+                return
+            finally:
+                f.chmod(mode)
+            yield "acl", lambda: os.setxattr(f, "system.posix_acl_access", acl), lambda: (os.removexattr(f, "system.posix_acl_access"), f.chmod(mode))
+
+    def test_permissions_changed_on_a_created_file_stop_the_rollback(self):
+        """R2: the file is Greenlight's, but its permissions are now a decision of the operator."""
+        self.files(BROWNFIELD["only AGENTS.md"])
+        before, h = self.tree(), self.hash()
+        self.do(h=h)
+        applied = self.tree()
+        for what, change, back in list(self.permissions()):
+            with self.subTest(what):
+                change()
+                tree, dump, attributes = self.tree(), self.dump(self.a), self.attributes("CLAUDE.md")
+                self.refused(self.undo(h, rc=1), "CLAUDE.md", "--keep-changed", "Nothing was undone")
+                self.assertEqual((self.tree(), self.dump(self.a), self.attributes("CLAUDE.md")), (tree, dump, attributes))
+                back()
+                self.assertEqual(self.tree(), applied)
+        self.undo(h)  # as Greenlight left it again
+        self.assertEqual(self.tree(), before)
+
+    def test_keep_changed_keeps_a_file_whose_permissions_changed(self):
+        self.files(BROWNFIELD["only AGENTS.md"])
+        for what in ("wider", "narrower", "group", "acl", "protected", "flag"):
+            with self.subTest(what):
+                h = self.hash()
+                self.do(h=h)
+                case = next((c for c in self.permissions() if c[0] == what), None)
+                if case is None:
+                    self.undo(h)
+                    continue
+                case[1]()
+                kept, attributes = self.tree()["CLAUDE.md"], self.attributes("CLAUDE.md")
+                self.assertEqual(self.undo(h, "--keep-changed")["files"], {"CLAUDE.md": "kept", "AGENTS.md": "done"})
+                self.assertEqual((self.tree()["CLAUDE.md"], self.attributes("CLAUDE.md")), (kept, attributes))
+                self.assertEqual(((self.repo / "AGENTS.md").read_bytes(), self.onboarding()), (b"# Mine\n", ("none", None)))
+                case[2]()
+                (self.repo / "CLAUDE.md").unlink()
+
+    def attributes(self, name):
+        return Brownfield.attributes(self, self.repo / name)
+
+    @unittest.skipUnless(sys.platform == "darwin", "file flags are of macOS")
+    def test_keep_changed_also_keeps_a_modified_file_that_is_protected_now(self):
+        self.files(BROWNFIELD["both"])
+        h = self.hash()
+        self.do(h=h)
+        os.chflags(self.repo / "AGENTS.md", stat.UF_HIDDEN)
+        tree = self.tree()
+        self.refused(self.undo(h, rc=1), "AGENTS.md")
+        self.assertEqual(self.tree(), tree)
+        self.assertEqual(self.undo(h, "--keep-changed")["files"], {"AGENTS.md": "kept", "CLAUDE.md": "done"})
+        self.assertEqual((self.tree()["AGENTS.md"], self.tree()["CLAUDE.md"][1]), (tree["AGENTS.md"], BROWNFIELD["both"]["CLAUDE.md"]))
 
     def test_a_replaced_file_is_not_followed(self):
         h = self.hash()
@@ -976,7 +1171,8 @@ class Settling(unittest.TestCase):
                 (removal, "done", old, old, old, []),
                 (removal, "staged", other, old, other, ["done"]),
                 (removal, "staged", None, edit, edit, ["displaced"]),
-                (removal, "staged", other, edit, "refused", [])):
+                (removal, "staged", other, edit, "refused", []),
+                (removal, "staged", old, None, old, [])):
             with self.subTest(status=status, target=target, tmp=tmp, removal=step is removal):
                 self.log.clear()
                 self.put(target, tmp)
@@ -996,7 +1192,7 @@ class Settling(unittest.TestCase):
             self.put(b"new", displaced)
             for name in ("AGENTS.md", self.TMP):
                 (self.dir / name).chmod(0o640)
-            access = onboarding._access(os.stat(self.dir / self.TMP))
+            access = onboarding._access(self.fd, self.TMP)
             (self.dir / self.TMP).chmod(0o600)
             onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
             self.assertEqual((self.got(), self.log), ((displaced, None), ["displaced"]))
@@ -1044,7 +1240,7 @@ class Settling(unittest.TestCase):
     def test_permissions_changed_while_putting_back_are_kept_too(self):
         self.put(b"new", b"edit")
         (self.dir / "AGENTS.md").chmod(0o640)
-        access, real = onboarding._access(os.stat(self.dir / "AGENTS.md")), onboarding._rename
+        access, real = onboarding._access(self.fd, "AGENTS.md"), onboarding._rename
 
         def rename(*a):
             (self.dir / "AGENTS.md").chmod(0o600)
@@ -1094,7 +1290,7 @@ class Settling(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "file flags are of macOS")
     def test_a_flag_set_meanwhile_is_an_edit(self):
         self.put(b"new", b"old")
-        access = onboarding._access(os.stat(self.dir / self.TMP))
+        access = onboarding._access(self.fd, self.TMP)
         os.chflags(self.dir / self.TMP, stat.UF_HIDDEN)
         onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
         self.assertEqual((self.got(), (self.dir / "AGENTS.md").stat().st_flags & stat.UF_HIDDEN), ((b"old", None), stat.UF_HIDDEN))
@@ -1127,6 +1323,15 @@ class Settling(unittest.TestCase):
         for other in ({**now, "files": [{**done, "before_sha256": "c"}]}, {**now, "config": {"action": "apply", "current": 1, "proposed": 2}},
                       {**now, "config": {"action": "apply", "current": 2, "proposed": 1}}):
             self.assertNotEqual(onboarding.as_planned(other, applied), applied)
+
+    def test_a_created_file_without_a_record_of_its_permissions_is_not_removed(self):
+        self.put(b"new", None)
+        entry = {"path": "AGENTS.md", "action": "create", "change": "create", "text": "new", "before_sha256": None, "after_sha256": bootstrap.sha256(b"new")}
+        op = {"manifest": {"plan": {"files": [entry]}, "replaced": {}}, "last": {"AGENTS.md": "done"}, "access": {}}
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "permissions"):
+            onboarding.check(self.fd, onboarding.to_undo(op))
+        op["access"]["AGENTS.md"] = onboarding._access(self.fd, "AGENTS.md")
+        onboarding.check(self.fd, onboarding.to_undo(op))
 
     def test_a_rename_never_replaces(self):
         self.put(b"old", b"new")
@@ -1370,6 +1575,25 @@ class Interrupted(Faults):
         self.assertEqual(rc, 2)
         self.assertIn("The rollback is unfinished: repeat init --rollback", err)
 
+    def test_nothing_unfinished_is_ever_eligible(self):
+        """Before, during and after a kill at every write: never verified, approved or runnable, and nothing says so."""
+        self.finish(*APPLY, self.h)
+        self.finish("--verify")
+        self.write({"Makefile": "lint:\n"})  # from here a second plan, over a verified first one
+        second = self.hash()
+        self.save()
+        for args in ((*APPLY, second), (*ROLLBACK, self.h)):
+            seen = set()
+            for _ in self.each_point(self.kill, *args, least=12):
+                rec, (_, pending) = self.pending()
+                self.assertEqual((rec["lifecycle"], rec["config"]["approved_hash"], rec["credentials"]), ("REGISTERED", None, {"worker": None, "gate": None}))
+                seen.add(rec["onboarding"]["state"])
+                if pending:
+                    self.assertEqual(rec["onboarding"]["state"], "planned")
+                    self.assertIn("unfinished", self.finish("--verify", rc=1))
+                    self.assertEqual(self.pending()[0]["onboarding"]["state"], "planned")
+            self.assertEqual(seen, {"verified", "planned"})  # as it was, or unfinished
+
     def test_killed_twice(self):
         for first in (8, 14, 17, 22):
             for second in range(3, 27, 4):
@@ -1553,6 +1777,77 @@ class Raced(Faults):
             if args is APPLY:
                 self.finish(*APPLY, self.h)
                 self.save()
+
+    def test_a_created_file_whose_permissions_change_while_rolling_back(self):
+        """R2, at every write: it is never removed once it changed, and what was removed before stays removed."""
+        self.finish(*APPLY, self.h)
+        self.save()
+        path = self.repo / "CLAUDE.md"
+
+        def chmod(_):
+            path.exists() and path.chmod(0o604)
+        stopped = 0
+        for _, rc, err in self.each_point(chmod, *ROLLBACK, self.h, least=20):
+            if path.exists():
+                stopped += 1
+                self.assertEqual((rc, stat.S_IMODE(path.stat().st_mode)), (1, 0o604))
+                self.assertIn("CLAUDE.md", err)
+                self.assertIn("CLAUDE.md", self.finish(*ROLLBACK, self.h, rc=1))
+                self.finish(*ROLLBACK, self.h, "--keep-changed")
+                self.assertEqual((path.read_bytes(), stat.S_IMODE(path.stat().st_mode)), (b"@AGENTS.md\n", 0o604))
+                self.assertEqual(self.tree()["AGENTS.md"], self.before["AGENTS.md"])
+            else:
+                self.assertEqual(rc, 0, err)
+                self.undone()
+        self.assertGreater(stopped, 5)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_an_acl_set_in_the_last_instant_is_found(self):
+        """Between the last look at a file and its replacement or removal, in each direction."""
+        self.finish(*APPLY, self.h)
+        applied = self.w.tmp / "applied"
+        shutil.copytree(self.repo, applied, symlinks=True)
+        self.save()
+        real = onboarding._rename
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            self.restore()
+            path = self.repo / name
+
+            def rename(fd, a, b, flag, path=path, name=name):
+                if name in (a, b) and not self.acl(path):
+                    subprocess.run(["/bin/chmod", "+a", "everyone deny execute", path], check=True)
+                real(fd, a, b, flag)
+            with unittest.mock.patch.object(onboarding, "_rename", rename):
+                self.assertIn(name, self.finish(*ROLLBACK, self.h, rc=1))
+            self.assertTrue(self.acl(path))
+            self.assertEqual(path.read_bytes(), (applied / name).read_bytes())
+            self.finish(*ROLLBACK, self.h, "--keep-changed")
+            self.assertTrue(self.acl(path))
+
+    def acl(self, path):
+        return subprocess.run(["/bin/ls", "-le", path], capture_output=True, text=True, check=True).stdout.count("deny execute")
+
+    def test_a_created_file_whose_permissions_change_after_a_kill(self):
+        for args in (APPLY, ROLLBACK):
+            self.restore()
+            if args is ROLLBACK:
+                self.finish(*APPLY, self.h)
+                self.save()
+            stopped = 0
+            for _ in self.each_point(self.kill, *args, self.h, least=20):
+                path = self.repo / "CLAUDE.md"
+                _, (_, pending) = self.pending()
+                if not (pending and path.exists()):
+                    continue
+                stopped += 1
+                path.chmod(0o604)
+                agents = (self.repo / "AGENTS.md").read_bytes()
+                self.assertIn("CLAUDE.md", self.finish(*ROLLBACK, self.h, rc=1))
+                self.assertEqual((path.exists(), (self.repo / "AGENTS.md").read_bytes()), (True, agents))
+                self.finish(*ROLLBACK, self.h, "--keep-changed")
+                self.assertEqual((stat.S_IMODE(path.stat().st_mode), self.tree()["AGENTS.md"]), (0o604, self.before["AGENTS.md"]))
+                self.assertEqual(self.pending()[1], ([], None))
+            self.assertGreater(stopped, 1)
 
     def test_a_file_deleted_after_a_kill_stays_deleted(self):
         for n, *_ in self.each_point(self.kill, *APPLY, self.h, least=26):
