@@ -15,9 +15,11 @@ import shutil
 import signal
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import unittest
 import unittest.mock
@@ -261,8 +263,9 @@ class Brownfield(Base):
 
     @unittest.skipUnless(sys.platform == "darwin", "file flags and delete ACLs are of macOS")
     def test_a_file_that_may_not_be_replaced_is_refused_before_anything_is_written(self):
-        for protect, release in ((["/usr/bin/chflags", "uchg"], ["/usr/bin/chflags", "nouchg"]),
-                                 (["/usr/bin/chflags", "hidden"], ["/usr/bin/chflags", "nohidden"]),
+        flags = ((["/usr/bin/chflags", on], ["/usr/bin/chflags", off]) for on, off in
+                 (("uchg", "nouchg"), ("uappnd", "nouappnd"), ("hidden", "nohidden"), ("nodump", "dump"), ("opaque", "noopaque")))
+        for protect, release in (*flags,
                                  (["/bin/chmod", "+a", "everyone deny delete"], ["/bin/chmod", "-N"])):
             with self.subTest(protect):
                 self.files({"CLAUDE.md": b"# Claude\n"})
@@ -273,6 +276,56 @@ class Brownfield(Base):
                     self.assertEqual((self.tree(), self.dump(self.a)), (tree, dump))
                 finally:
                     subprocess.run([*release, self.repo / "CLAUDE.md"], check=True)
+
+
+    def test_a_replaced_file_does_not_inherit_an_acl(self):
+        self.files({"AGENTS.md": b"# Mine\n"})
+        f = self.repo / "AGENTS.md"
+        try:
+            if sys.platform == "darwin":
+                subprocess.run(["/bin/chmod", "+a", "everyone allow read,file_inherit", self.repo], check=True)
+            else:  # POSIX ACL, version 2: the owner, user 65534 (r--), the group, the mask and others
+                entries = ((1, 7, -1), (2, 4, 65534), (4, 5, -1), (16, 5, -1), (32, 0, -1))
+                os.setxattr(self.repo, "system.posix_acl_default", struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *e) for e in entries))
+        except OSError:
+            self.skipTest("no ACLs here")
+        (self.repo / "new").touch()
+        self.assertNotEqual(self.attributes(self.repo / "new"), self.attributes(f))  # what a new file gets
+        before = self.attributes(f)
+        h = self.hash()
+        self.do(h=h)
+        self.assertEqual(self.attributes(f), before)
+        self.undo(h)
+        self.assertEqual(self.attributes(f), before)
+
+    def test_the_group_is_preserved(self):
+        self.files({"AGENTS.md": b"# Mine\n"})
+        f = self.repo / "AGENTS.md"
+        other = next((g for g in os.getgroups() if g != f.stat().st_gid), None)
+        if other is None:
+            self.skipTest("the user has one group")
+        os.chown(f, -1, other)
+        self.do()
+        self.assertEqual(f.stat().st_gid, other)
+
+    def test_a_file_of_another_user_is_refused(self):
+        self.files({"AGENTS.md": b"# Mine\n"})
+        fd = os.open(self.repo, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        todo = [onboarding.Step("AGENTS.md", bootstrap.sha256(b"# Mine\n"), "x", None)]
+        onboarding.check(fd, todo)
+        with unittest.mock.patch.object(os, "geteuid", lambda: os.getuid() + 1), self.assertRaisesRegex(bootstrap.BootstrapError, "another user"):
+            onboarding.check(fd, todo)
+
+    def test_the_owner_can_always_read_a_new_file(self):
+        umask = os.umask(0o777)
+        try:
+            h = self.hash()
+            self.do(h=h)
+        finally:
+            os.umask(umask)
+        self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o600)
+        self.undo(h)
 
 
 class Confirmation(Base):
@@ -350,6 +403,14 @@ class Confirmation(Base):
         with open(self.repo / "AGENTS.md", "a") as f:
             f.write("\nmine\n")
         self.nothing_written("--apply", "--plan-hash", h, words=["init --plan"])
+
+    def test_the_same_plan_over_a_partly_removed_result_is_stale(self):
+        h = self.hash()
+        self.do(h=h)
+        (self.repo / "CLAUDE.md").unlink()
+        self.nothing_written("--apply", "--plan-hash", h, words=["init --plan"])
+        self.do()
+        self.assertIn("CLAUDE.md", self.tree())
 
     def test_without_a_database_nothing_is_created(self):
         for f in self.w.db_files():
@@ -441,6 +502,14 @@ class Separation(Base):
         dump = self.dump(self.a)
         self.go("--verify", rc=2, SHIM_NODE_IDS="{}")
         self.assertEqual(self.dump(self.a), dump)
+
+    def test_another_identity_is_not_verified(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        self.w.git("remote", "set-url", "origin", "https://github.com/synthetic/other.git", cwd=self.repo)
+        self.assertIn("does not match its record", self.go("--verify", rc=1).stderr)
+        self.assertEqual((self.onboarding(), self.record()["lifecycle"]), (("applied", h), "REGISTERED"))
 
     def test_ready_is_out_of_reach(self):
         self.do()
@@ -540,6 +609,19 @@ class Rollback(Base):
         self.assertTrue((self.repo / "AGENTS.md").is_symlink())
         self.assertEqual(outside.read_bytes(), data)
 
+    def test_a_file_that_was_right_already_is_not_greenlights(self):
+        """Killed between the two files; then the operator writes the second one, as it was planned."""
+        f = Faults.make(self)
+        f.child(f.kill, HALFWAY - 2, *APPLY, f.h)
+        self.files({"CLAUDE.md": b"@AGENTS.md\n"})
+        for finish in ([], [*APPLY]):
+            f.save()
+            if finish:
+                self.assertEqual(self.do(h=f.h)["files"], {"AGENTS.md": "done", "CLAUDE.md": "kept"})
+            self.undo(f.h)
+            self.assertEqual(self.tree(), {**f.before, "CLAUDE.md": self.tree()["CLAUDE.md"]})
+            f.restore()
+
     def test_a_blocked_project_can_be_rolled_back_and_stays_blocked(self):
         h = self.hash()
         before = self.tree()
@@ -576,6 +658,25 @@ class Manifest(Base):
         text = self.w.run("bootstrap", "status", "--project", "alpha", check=True).stdout
         for part in (h, "rollback", "approved: no", "AGENTS.md"):
             self.assertIn(part, text)
+
+    def test_the_status_is_read_at_one_moment(self):
+        """An apply that starts between the two reads must not look like an inconsistent registry."""
+        h, real = self.hash(), registry.load_operations
+
+        def late(conn, rec):
+            subprocess.Popen([str(CLI), "init", "--project", "alpha", "--apply", "--plan-hash", h], env=self.w.env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+            return real(conn, rec)
+        with unittest.mock.patch.object(registry, "load_operations", late):
+            p = forked(self.w, ["bootstrap", "status", "--project", "alpha"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        until = time.monotonic() + 30
+        while self.onboarding()[0] != "applied" and time.monotonic() < until:
+            time.sleep(0.1)
+        self.assertEqual(self.onboarding()[0], "applied")
+        with registry.project_lock(self.w.ghome, self.a, 10):  # and that process is over
+            pass
 
     def test_the_history_is_append_only(self):
         self.do()
@@ -663,6 +764,102 @@ class Exclusion(Base):
         self.go("--apply", "--plan-hash", self.hash(), rc=2)
 
 
+class Settling(unittest.TestCase):
+    """What becomes of the file beside the artifact, for every state an interruption and an operator can leave."""
+    TMP = ".greenlight-x-AGENTS.md"
+
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-"))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.fd = os.open(self.dir, os.O_RDONLY)
+        self.addCleanup(os.close, self.fd)
+        self.log = []
+
+    def step(self, old, new):
+        return onboarding.Step("AGENTS.md", *(None if x is None else bootstrap.sha256(x) for x in (old, new)), None)
+
+    def put(self, target, tmp):
+        for name, data in (("AGENTS.md", target), (self.TMP, tmp)):
+            (self.dir / name).unlink(missing_ok=True)
+            if data is not None:
+                (self.dir / name).write_bytes(data)
+
+    def got(self):
+        return tuple((self.dir / n).read_bytes() if (self.dir / n).exists() else None for n in ("AGENTS.md", self.TMP))
+
+    def test_every_state(self):
+        old, new, edit, other = b"old", b"new", b"edit", b"other"
+        change, removal = self.step(old, new), self.step(old, None)
+        for step, status, target, tmp, then, log in (
+                (change, "staged", old, None, old, []),
+                (change, None, old, b"ne", old, []),
+                (change, "intent", old, b"ne", old, []),
+                (change, "intent", edit, b"ne", edit, []),
+                (change, "staged", old, new, old, ["intent"]),
+                (change, "staged", None, new, None, ["intent"]),
+                (change, "staged", new, new, new, ["intent"]),
+                (change, "staged", new, old, new, []),
+                (change, "staged", other, old, other, []),
+                (change, "staged", None, old, None, []),
+                (change, "staged", new, edit, edit, ["intent"]),
+                (change, "staged", None, edit, edit, ["intent"]),
+                (change, "staged", other, edit, "refused", []),
+                (removal, "staged", None, old, None, []),
+                (removal, "staged", other, old, other, []),
+                (removal, "staged", None, edit, edit, ["intent"]),
+                (removal, "staged", other, edit, "refused", [])):
+            with self.subTest(status=status, target=target, tmp=tmp, removal=step is removal):
+                self.log.clear()
+                self.put(target, tmp)
+                if then == "refused":
+                    with self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
+                        onboarding._settle(self.fd, step, self.TMP, status, self.log.append)
+                    self.assertEqual(self.got(), (target, tmp))
+                else:
+                    onboarding._settle(self.fd, step, self.TMP, status, self.log.append)
+                    self.assertEqual(self.got(), (then, None))
+                self.assertEqual(self.log, log)
+
+    def test_other_permissions_are_an_edit(self):
+        self.put(b"new", b"old")
+        before = os.stat(self.dir / self.TMP)
+        (self.dir / self.TMP).chmod(0o600 if stat.S_IMODE(before.st_mode) != 0o600 else 0o640)
+        onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append, before)
+        self.assertEqual((self.got(), self.log), ((b"old", None), ["intent"]))
+
+    def test_an_edit_while_putting_back_is_kept_too(self):
+        self.put(b"new", b"edit")
+        real = onboarding._rename
+
+        def rename(*a):
+            (self.dir / "AGENTS.md").write_bytes(b"new, edited")
+            real(*a)
+        with unittest.mock.patch.object(onboarding, "_rename", rename), self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
+            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append)
+        self.assertEqual(self.got(), (b"edit", b"new, edited"))
+
+    def test_writing_uses_a_name_that_is_free_and_leaves_no_descriptor(self):
+        step = self.step(b"old", b"new")
+        self.put(b"old", None)
+        before = len(os.listdir("/dev/fd"))
+        onboarding._write(self.fd, step, self.TMP, b"new", 0o022)
+        self.assertEqual((self.got(), len(os.listdir("/dev/fd"))), ((b"old", b"new"), before))
+        outside = self.dir / "outside"
+        for present in (lambda: (self.dir / self.TMP).write_bytes(b"x"), lambda: (self.dir / self.TMP).symlink_to(outside)):
+            (self.dir / self.TMP).unlink()
+            present()
+            with self.assertRaises(FileExistsError):
+                onboarding._write(self.fd, step, self.TMP, b"new", 0o022)
+        self.assertFalse(outside.exists())
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+    def test_a_rename_never_replaces(self):
+        self.put(b"old", b"new")
+        with self.assertRaises(FileExistsError):
+            onboarding._rename(self.fd, self.TMP, "AGENTS.md", onboarding._NEW_NAME)
+        self.assertEqual(self.got(), (b"old", b"new"))
+
+
 # ------------------------------------------------------------------------------------------ faults
 class Faults(Base):
     """Runs `main()` in a fork where something happens just before the n-th write: a kill, an error, or an edit.
@@ -673,6 +870,17 @@ class Faults(Base):
 
     def setUp(self):
         super().setUp()
+        self.prepare()
+
+    @classmethod
+    def make(cls, test):
+        """The same tools for a test of another class."""
+        f = cls()
+        f.w, f.a, f.db, f.repo = test.w, test.a, test.db, test.repo
+        f.prepare()
+        return f
+
+    def prepare(self):
         self.files({"AGENTS.md": f"# Mine\n\n{OLD_BLOCK}\nafter\n".encode()})  # a replaced block, and a file to create
         self.before = self.tree()
         self.h = self.hash()
@@ -833,7 +1041,7 @@ class Interrupted(Faults):
             self.intact()
             _, (_, pending) = self.pending()
             if pending and "registry database" not in err:
-                self.assertIn("--rollback", err)
+                self.assertTrue("--rollback" in err or "bootstrap status" in err, err)
             if n % 2:
                 self.finish(*APPLY, self.h)
                 self.applied_once()
@@ -919,6 +1127,37 @@ class Interrupted(Faults):
         return next_config
 
 
+    def test_what_cannot_be_kept_is_checked_again_when_resuming(self):
+        self.child(self.kill, HALFWAY - 12, *APPLY, self.h)
+        (self.repo / "AGENTS.md").chmod(0o640)
+        with unittest.mock.patch.object(onboarding, "_refusal", lambda fd, step: "is protected" if step.path == "AGENTS.md" else None):
+            self.assertIn("is protected", self.finish(*APPLY, self.h, rc=1))
+        self.finish(*APPLY, self.h)
+        self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o640)
+
+    def test_overrides_changed_before_the_end(self):
+        rc, err, _ = self.child(lambda _: self.overrides(self.a), HALFWAY, *APPLY, self.h)
+        self.assertEqual(rc, 1)
+        self.assertIn("overrides", err)
+        self.assertIn("--rollback", err)
+        self.assertIsNone(self.record()["config"]["effective_config_hash"])
+        self.finish(*ROLLBACK, self.h)
+        self.undone()
+
+    def test_a_file_replaced_before_the_manifest_is_written(self):
+        def swapped(fd, todo, keep=False):
+            (self.repo / "AGENTS.md").rename(self.w.tmp / "AGENTS.md")
+            (self.repo / "AGENTS.md").symlink_to(self.w.tmp / "AGENTS.md")
+        with unittest.mock.patch.object(onboarding, "check", swapped):
+            self.assertIn("AGENTS.md", self.finish(*APPLY, self.h, rc=1))
+        self.assertIsNone(self.pending()[1][1])
+
+    def test_an_operation_that_cannot_be_recorded(self):
+        with unittest.mock.patch.object(registry.Store, "begin_bootstrap", side_effect=sqlite3.OperationalError("database or disk is full")):
+            self.assertIn("could not be recorded", self.finish(*APPLY, self.h, rc=2))
+        self.undone()
+
+
 class Raced(Faults):
     """AC3: the operator edits a file at every point of the operation. Whatever happens, no edit is lost."""
 
@@ -927,6 +1166,9 @@ class Raced(Faults):
         real_open, replace = os.open, os.replace
 
         def action(_):
+            if how == "chmod":
+                os.stat(path).st_mode & 0o777 == 0o644 and os.chmod(path, 0o604)
+                return
             if how == "delete":
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(path)
@@ -982,9 +1224,45 @@ class Raced(Faults):
             if pending:
                 self.finish(*ROLLBACK, self.h, "--keep-changed")
 
-    def create(self, _):
+    def test_permissions_changed_meanwhile_are_never_lost(self):
+        (self.repo / "AGENTS.md").chmod(0o644)
+        self.before = self.tree()
+        self.save()
+        for args in (APPLY, ROLLBACK):
+            for _, rc, err in self.each_point(self.edit("chmod"), *args, self.h, least=20):
+                self.assertIn(rc, (0, 1), err)
+                self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o604)
+                if rc:
+                    self.finish(*args, self.h)  # the content was not touched: just again
+                    self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o604)
+            self.restore()
+            if args is APPLY:
+                self.finish(*APPLY, self.h)
+                self.save()
+
+    def test_a_file_deleted_after_a_kill_stays_deleted(self):
+        for n, *_ in self.each_point(self.kill, *APPLY, self.h, least=26):
+            (self.repo / "AGENTS.md").unlink()
+            _, (_, pending) = self.pending()
+            if pending:
+                self.finish(*ROLLBACK, self.h, "--keep-changed")
+                self.assertEqual(set(self.tree()), set(self.before) - {"AGENTS.md"})
+
+    def test_the_operator_writes_the_same_content_meanwhile(self):
+        """Then the file is the operator's: a rollback does not remove it."""
+        theirs = 0
+        for _, rc, err in self.each_point(lambda _: self.create(_, b"@AGENTS.md\n"), *APPLY, self.h, least=26):
+            if rc:
+                self.assertIn("init --plan", err)
+                continue
+            theirs += 1
+            self.finish(*ROLLBACK, self.h)
+            self.assertEqual(self.tree().get("CLAUDE.md", (0, b"gone"))[1], b"gone" if self.point > 23 else b"@AGENTS.md\n")
+        self.assertGreater(theirs, 15)
+
+    def create(self, _, data=b"OPERATOR\n"):
         if not (self.repo / "CLAUDE.md").exists():
-            (self.w.tmp / "editor.tmp").write_bytes(b"OPERATOR\n")
+            (self.w.tmp / "editor.tmp").write_bytes(data)
             os.replace(self.w.tmp / "editor.tmp", self.repo / "CLAUDE.md")
 
     def test_a_file_created_meanwhile_is_not_replaced(self):

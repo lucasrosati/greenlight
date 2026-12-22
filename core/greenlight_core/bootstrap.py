@@ -81,6 +81,10 @@ class BootstrapError(ValueError):
     """Discovery cannot give a trustworthy answer (exit code 1)."""
 
 
+class Mismatch(BootstrapError):
+    """The checkout is not the registered project any more. Read, not assumed."""
+
+
 class _Unusable(Exception):
     """A file that exists but is not read, with the reason. Never quotes the file."""
 
@@ -617,7 +621,7 @@ def checkout(rec, roots, home, env):
     try:
         reasons, unverified = identity.recheck(rec, roots, home, env)
         if reasons:
-            raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
+            raise Mismatch(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
         if unverified:
             raise identity.unverified(rec, unverified)
         with _reading(rec):

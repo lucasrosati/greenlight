@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import functools
 import os
 import sqlite3
@@ -24,7 +25,8 @@ from . import bootstrap, policy, registry
 ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 _MAC = sys.platform == "darwin"
 _SWAP, _NEW_NAME = (2, 4) if _MAC else (2, 1)  # RENAME_SWAP, RENAME_EXCL; RENAME_EXCHANGE, RENAME_NOREPLACE
-_ACL_AND_XATTR = 1 | 4  # COPYFILE_ACL | COPYFILE_XATTR
+_XATTR, _EXTENDED = 4, 0x100  # COPYFILE_XATTR, ACL_TYPE_EXTENDED
+_POSIX_ACL = "system.posix_acl_access"
 _DELETE_OK = 1 << 12  # access(2) on macOS: also asks the ACLs whether the file may be renamed or removed
 
 
@@ -53,17 +55,35 @@ def _rename(fd, a, b, flag):
     _libc("renameatx_np" if _MAC else "renameat2", fd, os.fsencode(a), fd, os.fsencode(b), ctypes.c_uint(flag))
 
 
+def _copy_acl(src, to):
+    """Exactly the ACL of `src`, also when it has none: a new file inherits entries from its directory (macOS)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_get_fd_np.restype = libc.acl_init.restype = ctypes.c_void_p
+    acl = libc.acl_get_fd_np(src, _EXTENDED)
+    if not acl and ctypes.get_errno() != errno.ENOENT:
+        raise OSError(ctypes.get_errno(), "the ACL cannot be read")
+    acl = ctypes.c_void_p(acl or libc.acl_init(1))
+    try:
+        _libc("acl_set_fd_np", to, acl, _EXTENDED)
+    finally:
+        libc.acl_free(acl)
+
+
 def _copy_metadata(src, to):
     """Permissions, group, ACL and extended attributes: all that a new file does not get from its content."""
     st = os.fstat(src)
     if st.st_gid != os.fstat(to).st_gid:
         os.fchown(to, -1, st.st_gid)
-    os.fchmod(to, stat.S_IMODE(st.st_mode))
     if _MAC:
-        _libc("fcopyfile", src, to, None, ctypes.c_uint(_ACL_AND_XATTR))
-    else:  # a POSIX ACL is one of the attributes
-        for a in os.listxattr(src):
+        _copy_acl(src, to)
+        _libc("fcopyfile", src, to, None, ctypes.c_uint(_XATTR))
+    else:
+        names = os.listxattr(src)
+        if _POSIX_ACL not in names and _POSIX_ACL in os.listxattr(to):  # inherited from the directory
+            os.removexattr(to, _POSIX_ACL)
+        for a in names:
             os.setxattr(to, a, os.getxattr(src, a))
+    os.fchmod(to, stat.S_IMODE(st.st_mode))
 
 
 # ------------------------------------------------------------------------------------------ one file
@@ -95,21 +115,36 @@ def _refusal(fd, step) -> str | None:
     return None
 
 
-def _settle(fd, step, tmp, status):
-    """Decide about the file beside the artifact, if there is one: remove what is Greenlight's, put back what is not."""
+def _access(st):
+    return st.st_mode, st.st_uid, st.st_gid
+
+
+def _settle(fd, step, tmp, status, log, before=None):
+    """Decide about the file beside the artifact, if there is one: remove what is Greenlight's, put back what is not.
+
+    `before` is what the replaced file was when its metadata was copied, when that is known. The status goes back to
+    `intent` whenever what is in place now is not what Greenlight wrote.
+    """
     there = _digest(fd, tmp)
     if there is None:
         return
     now = _digest(fd, step.path)
-    if status != "staged" or there == step.new or there == step.old and (now is not None or step.new is None):
-        pass  # not finished and never in place; or in place no more; or what was replaced, as expected
+    if there == step.old and before and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != _access(before):
+        there = "has other permissions"
+    if status != "staged":
+        pass  # not finished, never in place
+    elif there == step.new:  # complete, but not in place, or in the place of an equal one
+        log("intent")
+    elif there == step.old:
+        pass  # what was replaced, as expected
     elif now is None:
+        log("intent")
         _rename(fd, tmp, step.path, _NEW_NAME)
         return
     elif now == step.new:  # something else was replaced: an edit made in the meantime
+        log("intent")
         _rename(fd, tmp, step.path, _SWAP)
-        there = _digest(fd, tmp)
-        if there != step.new:
+        if _digest(fd, tmp) != step.new:
             raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}, to be compared by hand")
     else:
         raise bootstrap.BootstrapError(f"{step.path} changed twice; an earlier edit of it is in {tmp}, to be compared by hand")
@@ -117,39 +152,52 @@ def _settle(fd, step, tmp, status):
     os.fsync(fd)
 
 
-def _write(fd, step, tmp, data, umask):
-    """The complete new file, beside the artifact and with the metadata of the one it will replace."""
+def _write(fd, step, tmp, data, umask) -> os.stat_result | None:
+    """The complete new file, beside the artifact and with the metadata of the one it will replace, which is returned."""
     with contextlib.ExitStack() as fds:
         src = None if step.old is None else os.open(step.path, bootstrap._FILE, dir_fd=fd)
         if src is not None:
             fds.callback(os.close, src)
         f = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
         fds.callback(os.close, f)
+        before = src and os.fstat(src)
         if src is None:
-            os.fchmod(f, 0o666 & ~umask)
+            os.fchmod(f, 0o666 & ~umask | 0o600)  # Greenlight has to read it again
         else:
             _copy_metadata(src, f)
         while data:
             data = data[os.write(f, data):]
         os.fsync(f)
+        return before
+
+
+def _same(fd, name, before):
+    """Whether nothing happened to the file since: any change of its content or metadata changes its ctime."""
+    try:
+        now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return (now.st_ino, now.st_ctime_ns) == (before.st_ino, before.st_ctime_ns)
 
 
 def _take(fd, step, tmp, data, umask, log):
     """One step. It may find that someone else was faster: the caller looks at the result."""
     log("intent")
+    before = None
     if data is None:
         source, target, flag = step.path, tmp, _NEW_NAME
     else:
         try:
-            _write(fd, step, tmp, data, umask)
+            before = _write(fd, step, tmp, data, umask)
         except FileNotFoundError:  # the artifact was removed in the meantime, and nothing was created yet
             return
         source, target, flag = tmp, step.path, _NEW_NAME if step.old is None else _SWAP
     log("staged")
-    with contextlib.suppress(FileExistsError, FileNotFoundError):  # created or removed in the meantime: seen below
-        _rename(fd, source, target, flag)
-    os.fsync(fd)
-    _settle(fd, step, tmp, "staged")
+    if before is None or _same(fd, step.path, before):
+        with contextlib.suppress(FileExistsError, FileNotFoundError):  # created or removed in the meantime: seen below
+            _rename(fd, source, target, flag)
+        os.fsync(fd)
+    _settle(fd, step, tmp, "staged", log, before)
 
 
 # ------------------------------------------------------------------------------------------ one operation
@@ -168,7 +216,10 @@ def manifest(fd, plan) -> dict:
     replaced = {}
     for f in plan["files"]:
         if f["change"] == "replace-block":
-            data = bootstrap._read(fd, f["path"]) or b""
+            try:
+                data = bootstrap._read(fd, f["path"]) or b""
+            except bootstrap._Unusable as e:
+                raise bootstrap.BootstrapError(f"{f['path']} {e}; nothing was written") from None
             if bootstrap.sha256(data) != f["before_sha256"]:
                 raise bootstrap.BootstrapError(f"{f['path']} changed; nothing was written")
             replaced[f["path"]] = bootstrap.block_of(data)
@@ -176,24 +227,40 @@ def manifest(fd, plan) -> dict:
 
 
 def check(fd, todo, keep=False):
-    """Refuse, before anything is written, what would stop half way."""
+    """Refuse, before the first of these steps, what would stop at one of them."""
     wrong = []
     for s in todo:
         now = _digest(fd, s.path)
         if now == s.old:
             why = _refusal(fd, s)
         else:
-            why = None if now == s.new or keep else "is not as Greenlight left it"
+            why = None if now == s.new or keep else "was changed by someone else"
         if why:
             wrong.append(f"{s.path} {why}")
     if wrong:
         raise bootstrap.BootstrapError("; ".join(wrong))
 
 
-def settle(fd, op, todo):
+def _log(store, op, step):
+    def log(status):
+        store.bootstrap_event(op["operation_id"], step.path, status)
+        op["last"][step.path] = status
+    return log
+
+
+def settle(store, op, fd, todo):
     """Clear what an interrupted operation left beside the artifacts."""
     for s in todo:
-        _settle(fd, s, _beside(op, s), op["last"].get(s.path))
+        _settle(fd, s, _beside(op, s), op["last"].get(s.path), _log(store, op, s))
+
+
+def _wrote(op, path) -> bool:
+    """Whether the file in place is, or was, the one Greenlight put there, and not one that was right already."""
+    return op["last"].get(path) in ("staged", "done")
+
+
+def to_undo(op) -> list[Step]:
+    return [s for s in steps(op["manifest"], undo=True) if _wrote(op, s.path)]
 
 
 def _beside(op, step):
@@ -201,13 +268,12 @@ def _beside(op, step):
 
 
 def perform(store, op, fd, todo, umask, keep=False) -> dict:
-    """Take every step that is not taken yet; {path: done or kept}."""
+    """Take every step that is not taken yet; {path: done, or kept when it is someone else's}."""
     out = {}
-    settle(fd, op, todo)
+    settle(store, op, fd, todo)
+    check(fd, todo, keep)
     for s in todo:
-        def log(status, path=s.path):
-            store.bootstrap_event(op["operation_id"], path, status)
-
+        log = _log(store, op, s)
         with contextlib.suppress(bootstrap._Unusable):  # not a plain file any more: seen below
             old = bootstrap._read(fd, s.path)
             if _sha256(old) == s.old:
@@ -216,7 +282,7 @@ def perform(store, op, fd, todo, umask, keep=False) -> dict:
                     raise registry.InconsistentRecord(f"the stored plan does not give the {s.path} it promises")
                 _take(fd, s, _beside(op, s), data, umask, log)
         if _digest(fd, s.path) == s.new:
-            out[s.path] = "done"
+            out[s.path] = "done" if _wrote(op, s.path) else "kept"
         elif keep:
             out[s.path] = "kept"
         else:

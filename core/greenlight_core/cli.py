@@ -386,6 +386,13 @@ def _report(a, rec, action, op, files, note):
     return 0
 
 
+def _begin(store, *args, **kw):
+    try:
+        return store.begin_bootstrap(*args, **kw)
+    except sqlite3.Error as e:
+        raise onboarding.Interrupted(f"the operation could not be recorded ({e}); no file was written, and bootstrap status shows whether it started") from None
+
+
 def cmd_init_apply(a, env, home, validator):
     """Carry out the plan the operator reviewed, or finish it. Only that plan, computed again here."""
     roots = load_roots(home, env)
@@ -404,18 +411,20 @@ def cmd_init_apply(a, env, home, validator):
             idle = plan["config"]["action"] == "unchanged" and set(files.values()) <= {"unchanged", "skip"}
             again = known is not None and known["plan_hash"] == a.plan_hash \
                 and policy.digest(onboarding.as_planned(plan, known["manifest"]["plan"])) == a.plan_hash
-            if not again and policy.digest(plan) != a.plan_hash:
+            if policy.digest(plan) != a.plan_hash and not (again and (pending or idle)):
                 raise bootstrap.BootstrapError("that is not the plan of this project as it is now; nothing was written. "
                                                f"Run init --plan and review it again{way_out}")
-            if not pending and stack and (again or idle):
+            if not pending and stack and idle:
                 return _report(a, rec, "unchanged", None, files, note)
             todo = onboarding.steps(pending["manifest"] if pending else {"plan": plan})
             op = pending
             if op is None:
                 onboarding.check(fd, todo)
-                op = store.begin_bootstrap(rec, "apply", a.plan_hash, onboarding.manifest(fd, plan))
+                op = _begin(store, rec, "apply", a.plan_hash, onboarding.manifest(fd, plan))
             with onboarding.open_operation(a.plan_hash, "apply"):
                 files = {f["path"]: f["action"] for f in op["manifest"]["plan"]["files"]} | onboarding.perform(store, op, fd, todo, a.umask)
+                if _read_overrides(home, validator, rec["project_id"]) != p["overrides"]:
+                    raise bootstrap.BootstrapError("the overrides changed in the meantime")
                 shipped = policy.read(validator, POLICY, *(plan["profile"][k] for k in ("name", "version")))
                 rec = store.finish_bootstrap(op, rec["project_id"], shipped, p["overrides"])
     return _report(a, rec, "applied", op, files, note)
@@ -435,18 +444,18 @@ def cmd_init_rollback(a, env, home, validator):
         target = next(o for o in ops if o["operation_id"] == resumed["undoes"]) if resumed else pending or (stack[-1] if stack else None)
         if target is None or target["plan_hash"] != a.plan_hash:
             raise bootstrap.BootstrapError("that is not the last plan applied to this project; nothing was written")
-        todo = onboarding.steps(target["manifest"], undo=True)
         with bootstrap.checkout(rec, roots, home, env) as fd:
             if pending:
                 with onboarding.open_operation(a.plan_hash, "rollback"):
-                    onboarding.settle(fd, target, onboarding.steps(target["manifest"]))
+                    onboarding.settle(store, target, fd, onboarding.steps(target["manifest"]))
                     if resumed:
-                        onboarding.settle(fd, resumed, todo)
+                        onboarding.settle(store, resumed, fd, onboarding.to_undo(target))
+            todo = onboarding.to_undo(target)
             try:
                 onboarding.check(fd, todo, a.keep_changed)
             except bootstrap.BootstrapError as e:
                 raise bootstrap.BootstrapError(f"{e}. Nothing was undone; --keep-changed leaves files edited since as they are and undoes the rest") from None
-            op = resumed or store.begin_bootstrap(rec, "rollback", a.plan_hash, undoes=target["operation_id"])
+            op = resumed or _begin(store, rec, "rollback", a.plan_hash, undoes=target["operation_id"])
             with onboarding.open_operation(a.plan_hash, "rollback"):
                 files = onboarding.perform(store, op, fd, todo, a.umask, a.keep_changed)
                 rec = store.finish_bootstrap(op, rec["project_id"])
@@ -462,18 +471,22 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
-        observed = bootstrap.observe(rec, roots, home, env)
-        p = _propose(store.db, home, validator, rec, inputs, observed, None)
-        reasons = list(p["blockers"])
-        if p["choice"]["action"] == "apply":
-            reasons.append("the configuration is not the one the policy and the overrides give now")
+        try:
+            _, files = observed = bootstrap.observe(rec, roots, home, env)
+        except bootstrap.Mismatch as e:
+            reasons, files = [str(e)], []
+        else:
+            p = _propose(store.db, home, validator, rec, inputs, observed, None)
+            reasons = list(p["blockers"])
+            if p["choice"]["action"] == "apply":
+                reasons.append("the configuration is not the one the policy and the overrides give now")
         skipped = {f["path"] for f in stack[-1]["manifest"]["plan"]["files"] if f["action"] == "skip"}
-        reasons += [f"{f['path']}: " + (f["reason"] if f["action"] == "skip" else "does not have what a plan would write now") for f in observed[1]
+        reasons += [f"{f['path']}: " + (f["reason"] if f["action"] == "skip" else "does not have what a plan would write now") for f in files
                     if f["action"] in ("create", "modify") or f["action"] == "skip" and f["path"] not in skipped]
         rec = store.record_verification(rec, not reasons)
     if reasons:
         raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join(reasons)}")
-    return _report(a, rec, "verified", None, {f["path"]: f["action"] for f in observed[1]}, "this is not an approval, and the project is not READY")
+    return _report(a, rec, "verified", None, {f["path"]: f["action"] for f in files}, "this is not an approval, and the project is not READY")
 
 
 def cmd_init(a, env, home, validator):
@@ -498,8 +511,9 @@ def cmd_bootstrap_status(a, env, home, validator):
     if store is None:
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
     try:
-        rec, inputs = store.get_config(a.project)
-        ops, _, pending = registry.load_operations(store.db, rec)
+        with store.tx():  # the record and the operations of one moment
+            rec, inputs = store.get_config(a.project)
+            ops, _, pending = registry.load_operations(store.db, rec)
     finally:
         store.close()
     o = rec["onboarding"]

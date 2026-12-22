@@ -111,14 +111,16 @@ your decision, repeat the same `--profile`. The refusal does not print the curre
 
 - **What it writes.** In the repository, only the files the plan creates or modifies, `AGENTS.md` and `CLAUDE.md`. They are left
   uncommitted; git is not touched. In `$GREENLIGHT_HOME`, the manifest and, last, the configuration, by the rules of
-  `config apply`. While a file is being replaced, `.greenlight-<operation>-<file>` exists beside it.
+  `config apply` and only if the overrides are still those of the plan. While a file is being replaced, `.greenlight-<operation>-<file>` exists beside it.
 - **What it keeps.** The text outside Greenlight's block, permissions, group, ACLs and extended attributes. A new file gets
-  the operator's umask. A file with flags (`uchg`, `hidden`), of another user, or that an ACL protects from being replaced
+  the operator's umask, and its owner can always read and write it. A file with flags (`uchg`, `hidden`), of another user, or that an ACL protects from being replaced
   stops the plan before anything is written.
 - **Edits made meanwhile.** The new file and the old one change places in one step, and the old one is looked at after that. If it is not
-  what the plan expected, it goes back and the operation stops with the name of the file. Nobody sees half a file.
+  what the plan expected, content or permissions, it goes back and the operation stops with the name of the file. Nobody sees half a file.
+- **What was right already.** A file that already has the planned content when its turn comes is yours: it is reported as `kept`,
+  and a rollback leaves it alone.
 - **Again.** Applying the same plan again changes nothing, as long as its result is still there. If you edited a file since, the
-  plan is stale: make a new one. Text outside the block is yours, and a new plan keeps it.
+  plan is stale, and so it is if one was removed: make a new one. Text outside the block is yours, and a new plan keeps it.
 - **One at a time.** `--apply`, `--rollback`, `--verify` and `config apply` on the same project exclude each other, through a file lock the
   kernel releases when the process ends. Other projects are not affected. `doctor` does not take it: if it blocks the
   project meanwhile, the operation does not finish.
@@ -174,6 +176,8 @@ that it can be put back. The tables serve recovery only. They are not the Event 
   with any tool that replaces files. An editor that opens the file by name is safe.
 - The exchange needs `renameatx_np` (macOS) or `renameat2` (Linux) and a filesystem that supports it, such as APFS, ext4, XFS or Btrfs.
   Elsewhere the first write fails and the original stays; `--rollback` closes the operation.
+- An ACL or an extended attribute changed in the instant between the last look at a file and its replacement is lost. A changed mode,
+  owner, group or content is not.
 - Files are flushed with `fsync`. macOS can keep them in the drive's cache for a while, so a power cut is covered less well there than
   a killed process.
 - Whoever can write to the authorized root or to `$GREENLIGHT_HOME` as the same user is trusted, as everywhere in v1 (spec §12).
