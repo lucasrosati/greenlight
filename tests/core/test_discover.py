@@ -220,19 +220,25 @@ class Ambiguity(Tree):
         self.assertIn("sub: is another repository", " ".join(d["gaps"]))
 
     def test_no_file_of_a_nested_xcode_repository_is_opened(self):
-        """Not even its project file: only the listing of the directory shows that it is another repository."""
+        """Not even its project file, and it is not listed: only the presence of `.git` is checked."""
         ios = "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"
         for git in (".git/HEAD", ".git"):  # a clone; a submodule or linked worktree
             for bundle in ("App.xcodeproj", "apps/ios/App.xcodeproj"):
                 with self.subTest(git=git, bundle=bundle):
                     self.fresh({**GREENFIELD["web-react"], f"{bundle}/{git}": "gitdir: x", f"{bundle}/project.pbxproj": ios, f"{bundle}/package.json": "{"})
-                    opened, real = [], os.open
+                    opened, listed, real, listdir = [], [], os.open, os.listdir
+
+                    def list_spy(fd):
+                        listed.append(os.fstat(fd).st_ino)
+                        return listdir(fd)
 
                     def spy(path, flags, *a, dir_fd=None, **kw):
                         opened.append((path, os.fstat(dir_fd).st_ino if dir_fd is not None else None))
                         return real(path, flags, *a, dir_fd=dir_fd, **kw)
-                    with unittest.mock.patch.object(os, "open", spy):
+                    with unittest.mock.patch.object(os, "open", spy), unittest.mock.patch.object(os, "listdir", side_effect=list_spy):
                         d = self.scan(bootstrap.discover)
+                    self.assertNotIn((self.root / bundle).stat().st_ino, listed)
+                    self.assertIn(self.root.stat().st_ino, listed)
                     nested = {p.stat().st_ino for p in [self.root / bundle, *(self.root / bundle).rglob("*")]}
                     self.assertIn("App.xcodeproj", [name for name, _ in opened])  # the spy sees the directory itself
                     self.assertEqual([name for name, parent in opened if parent in nested], [])
