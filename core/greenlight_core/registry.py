@@ -95,7 +95,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   seq          INTEGER PRIMARY KEY,
   operation_id TEXT NOT NULL REFERENCES bootstrap_operations(operation_id),
   step         TEXT NOT NULL,
-  status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'done', 'kept')),
+  status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'displaced', 'done', 'kept')),
   access       TEXT,  -- staged: mode, owner and group of the file being replaced
   recorded_at  TEXT NOT NULL
 )""",

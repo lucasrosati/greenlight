@@ -278,6 +278,24 @@ class Brownfield(Base):
                     subprocess.run([*release, self.repo / "CLAUDE.md"], check=True)
 
 
+    def test_every_permission_bit_is_preserved(self):
+        self.files(BROWNFIELD["both"])
+        for name, mode in (("AGENTS.md", 0o6755), ("CLAUDE.md", 0o444)):  # writing to a file clears the first two
+            (self.repo / name).chmod(mode)
+        before, h = self.tree(), self.hash()
+        self.do(h=h)
+        self.assertEqual({n: v[0] for n, v in self.tree().items()}, {n: v[0] for n, v in before.items()})
+        self.undo(h)
+        self.assertEqual(self.tree(), before)
+
+    def test_permissions_that_cannot_be_reproduced_stop_before_the_exchange(self):
+        self.files(BROWNFIELD["both"])
+        before, h = self.tree(), self.hash()
+        with unittest.mock.patch.object(onboarding, "_copy_metadata", lambda src, to: None), unittest.mock.patch.object(os, "fchmod", lambda *_: None):
+            self.assertIn("permissions", self.do(h=h, rc=1).stderr)
+        self.undo(h)
+        self.assertEqual(self.tree(), before)
+
     def test_a_replaced_file_does_not_inherit_an_acl(self):
         self.files({"AGENTS.md": b"# Mine\n"})
         f = self.repo / "AGENTS.md"
@@ -812,6 +830,9 @@ class Settling(unittest.TestCase):
         self.addCleanup(os.close, self.fd)
         self.log = []
 
+    def note(self, status, access=None):
+        self.log.append(status)
+
     def step(self, old, new):
         return onboarding.Step("AGENTS.md", *(None if x is None else bootstrap.sha256(x) for x in (old, new)), None)
 
@@ -838,22 +859,25 @@ class Settling(unittest.TestCase):
                 (change, "staged", new, old, new, []),
                 (change, "staged", other, old, other, []),
                 (change, "staged", None, old, None, []),
-                (change, "staged", new, edit, edit, ["intent"]),
-                (change, "staged", None, edit, edit, ["intent"]),
+                (change, "staged", new, edit, edit, ["displaced"]),
+                (change, "staged", None, edit, edit, ["displaced"]),
+                (change, "displaced", new, edit, edit, ["displaced"]),
+                (change, "displaced", edit, new, edit, ["intent"]),
                 (change, "staged", other, edit, "refused", []),
-                (removal, "staged", None, old, None, []),
-                (removal, "staged", other, old, other, []),
-                (removal, "staged", None, edit, edit, ["intent"]),
+                (removal, "staged", None, old, None, ["done"]),
+                (removal, "done", old, old, old, []),
+                (removal, "staged", other, old, other, ["done"]),
+                (removal, "staged", None, edit, edit, ["displaced"]),
                 (removal, "staged", other, edit, "refused", [])):
             with self.subTest(status=status, target=target, tmp=tmp, removal=step is removal):
                 self.log.clear()
                 self.put(target, tmp)
                 if then == "refused":
                     with self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
-                        onboarding._settle(self.fd, step, self.TMP, status, self.log.append)
+                        onboarding._settle(self.fd, step, self.TMP, status, self.note)
                     self.assertEqual(self.got(), (target, tmp))
                 else:
-                    onboarding._settle(self.fd, step, self.TMP, status, self.log.append)
+                    onboarding._settle(self.fd, step, self.TMP, status, self.note)
                     self.assertEqual(self.got(), (then, None))
                 self.assertEqual(self.log, log)
 
@@ -865,8 +889,8 @@ class Settling(unittest.TestCase):
             (self.dir / self.TMP).chmod(0o640)
             access = onboarding._access(os.stat(self.dir / self.TMP))
             (self.dir / self.TMP).chmod(0o600)
-            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append, access)
-            self.assertEqual((self.got(), self.log), ((displaced, None), ["intent"]))
+            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
+            self.assertEqual((self.got(), self.log), ((displaced, None), ["displaced"]))
             self.assertEqual(stat.S_IMODE((self.dir / "AGENTS.md").stat().st_mode), 0o600)
 
     def test_stopped_while_settling_and_settled_again(self):
@@ -892,9 +916,10 @@ class Settling(unittest.TestCase):
                         with unittest.mock.patch.object(onboarding, "_rename", stopping(onboarding._rename)) if name == "_rename" else \
                                 unittest.mock.patch.object(os, "unlink", stopping(os.unlink)) if name == "unlink" else contextlib.nullcontext(), \
                                 contextlib.suppress(OSError):
-                            onboarding._settle(self.fd, step, self.TMP, "staged", stopping(self.log.append) if name == "log" else self.log.append)
-                        onboarding._settle(self.fd, step, self.TMP, self.log[-1], self.log.append)
+                            onboarding._settle(self.fd, step, self.TMP, "staged", stopping(self.note) if name == "log" else self.note)
+                        onboarding._settle(self.fd, step, self.TMP, self.log[-1], self.note)
                         self.assertEqual(self.got(), (b"edit", None))
+                        self.assertNotIn(self.log[-1], ("staged", "done"))  # what is there is not Greenlight's
 
     def test_an_edit_while_putting_back_is_kept_too(self):
         self.put(b"new", b"edit")
@@ -904,7 +929,7 @@ class Settling(unittest.TestCase):
             (self.dir / "AGENTS.md").write_bytes(b"new, edited")
             real(*a)
         with unittest.mock.patch.object(onboarding, "_rename", rename), self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
-            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append)
+            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note)
         self.assertEqual(self.got(), (b"edit", b"new, edited"))
 
     def test_writing_uses_a_name_that_is_free_and_leaves_no_descriptor(self):
@@ -1341,6 +1366,20 @@ class Raced(Faults):
             self.finish(*ROLLBACK, self.h)
             self.undone()
         self.assertGreater(stopped, 8)
+
+    def test_a_file_made_again_after_its_removal_stays(self):
+        self.finish(*APPLY, self.h)
+        self.save()
+        again = 0
+        for _ in self.each_point(self.kill, *ROLLBACK, self.h, least=20):
+            _, (_, pending) = self.pending()
+            if pending and not (self.repo / "CLAUDE.md").exists() and pending["last"].get("CLAUDE.md") == "done":
+                again += 1
+                self.files({"CLAUDE.md": b"@AGENTS.md\n"})
+                self.assertIn("CLAUDE.md", self.finish(*ROLLBACK, self.h, rc=1))
+                self.finish(*ROLLBACK, self.h, "--keep-changed")
+                self.assertEqual((self.repo / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
+        self.assertGreater(again, 8)
 
     def test_permissions_changed_just_before_a_kill(self):
         """Between the last look and the exchange, which is where only the record can tell."""

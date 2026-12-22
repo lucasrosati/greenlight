@@ -140,7 +140,7 @@ finished by the same command.
 ### Rollback
 
 `--rollback` undoes the files of the last applied plan; repeated with the hash of the plan before it, that one too. Files the plan
-created are removed, and the others get back their exact content; permissions you changed since are kept.
+created are removed, whatever their permissions are now, and the others get back their exact content; permissions you changed since are kept.
 
 - If any of the files is not as Greenlight left it, **nothing** is undone. `--keep-changed` leaves those files as they are, undoes
   the rest and closes the operation.

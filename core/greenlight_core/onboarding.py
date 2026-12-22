@@ -4,7 +4,8 @@ A file is replaced by exchanging it, in one step, with a complete one written be
 then in Greenlight's hands and is looked at *after* the exchange: if it is not what the plan expected, it goes
 back. So a reader never sees half a file, and an edit made in the meantime is found instead of lost.
 
-Every step is recorded in the Registry database before it is taken (`intent`, `staged`) and after (`done`). What
+Every step is recorded in the Registry database before it is taken (`intent`; `staged`, the new file is complete) and
+after (`done`; `kept`, the file is someone else's; `displaced`, an edit was replaced and has to go back). What
 to do after an interruption follows from that record and from the digests of what is on the disk, never from
 the record alone. A file in a state that Greenlight did not leave is not touched.
 """
@@ -70,7 +71,7 @@ def _copy_acl(src, to):
 
 
 def _copy_metadata(src, to):
-    """Permissions, group, ACL and extended attributes: all that a new file does not get from its content."""
+    """Group, ACL and extended attributes: with the mode, all that a new file does not get from its content."""
     st = os.fstat(src)
     if st.st_gid != os.fstat(to).st_gid:
         os.fchown(to, -1, st.st_gid)
@@ -83,7 +84,6 @@ def _copy_metadata(src, to):
             os.removexattr(to, _POSIX_ACL)
         for a in names:
             os.setxattr(to, a, os.getxattr(src, a))
-    os.fchmod(to, stat.S_IMODE(st.st_mode))
 
 
 # ------------------------------------------------------------------------------------------ one file
@@ -122,34 +122,36 @@ def _access(st) -> str:
 def _settle(fd, step, tmp, status, log, access=None):
     """Decide about the file beside the artifact, if there is one: remove what is Greenlight's, put back what is not.
 
-    `access` is the _access() the replaced file had, and so the new one. The status goes back to `intent` when what is
-    in place is not what Greenlight wrote; only after it is, or an interruption would take an edit for a leftover.
+    `access` is the _access() the replaced file had, and so the new one. Each status is recorded before the effect that
+    would otherwise be read wrongly after an interruption.
     """
+    placed = status in ("staged", "displaced")
     there = _digest(fd, tmp)
     if there is None:
         return
     now = _digest(fd, step.path)
-    if status == "staged" and there in (step.old, step.new) and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
+    if placed and there in (step.old, step.new) and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
         there = "has other permissions"
-    if status != "staged":
-        pass  # not finished, never in place
+    if not placed:
+        pass  # not finished, never in place; or a removal that is done
     elif there == step.new:  # complete, but not in place, or in the place of an equal one
         log("intent")
     elif there == step.old:
-        pass  # what was replaced, as expected
-    elif now is None:
+        if step.new is None:  # as expected, and that was all: one made again from now on is not Greenlight's
+            log("done")
+    elif now is None:  # something else was replaced or removed: an edit made in the meantime
+        log("displaced", access)
         _rename(fd, tmp, step.path, _NEW_NAME)
         os.fsync(fd)
-        log("intent")
         return
-    elif now == step.new:  # something else was replaced: an edit made in the meantime
+    elif now == step.new:
+        log("displaced", access)
         _rename(fd, tmp, step.path, _SWAP)
         os.fsync(fd)
         if _digest(fd, tmp) != step.new:
-            raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}, to be compared by hand")
-        log("intent")
+            raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}: compare them, and move that one away")
     else:
-        raise bootstrap.BootstrapError(f"{step.path} changed twice; an earlier edit of it is in {tmp}, to be compared by hand")
+        raise bootstrap.BootstrapError(f"{step.path} changed twice; an earlier edit of it is in {tmp}: compare them, and move that one away")
     os.unlink(tmp, dir_fd=fd)
     os.fsync(fd)
 
@@ -162,13 +164,15 @@ def _write(fd, step, tmp, data, umask) -> os.stat_result | None:
             fds.callback(os.close, src)
         f = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
         fds.callback(os.close, f)
-        before = src and os.fstat(src)
-        if src is None:
-            os.fchmod(f, 0o666 & ~umask | 0o600)  # Greenlight has to read it again
-        else:
+        before = None if src is None else os.fstat(src)
+        if before is not None:
             _copy_metadata(src, f)
         while data:
             data = data[os.write(f, data):]
+        # last, because writing clears some bits; Greenlight has to be able to read a file it creates
+        os.fchmod(f, 0o666 & ~umask | 0o600 if before is None else stat.S_IMODE(before.st_mode))
+        if before is not None and _access(os.fstat(f)) != _access(before):
+            raise bootstrap.BootstrapError(f"the permissions of {step.path} cannot be given to a new file; it was not replaced")
         os.fsync(f)
         return before
 
@@ -234,7 +238,7 @@ def manifest(fd, plan) -> dict:
 def _finished(op, step) -> bool:
     """Whether this operation is past the step: then any other state of the file is someone's decision.
 
-    A new file that is `staged`, with nothing beside it any more, was put in place. A removal shows no such trace.
+    A new file that is `staged`, with nothing beside it any more, was put in place. A removal is `done` by then.
     """
     status = op["last"].get(step.path)
     return status in ("done", "kept") or status == "staged" and step.new is not None
