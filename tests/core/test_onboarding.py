@@ -648,6 +648,23 @@ class Rollback(Base):
         self.undo(h)
         self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o600)
 
+    def test_a_checkout_replaced_during_the_check_is_not_written_to(self):
+        rec, env = self.record(), self.w.env()
+
+        def swap(result):
+            def call(*_):
+                self.repo.rename(self.w.root / "old")
+                shutil.copytree(self.w.root / "old", self.repo)
+                return result
+            return call
+        with unittest.mock.patch.object(identity, "recheck", swap(([], None))), self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"), \
+                bootstrap.checkout(rec, self.w.roots, self.w.ghome, env):
+            self.fail("given a directory that was not checked")
+        shutil.rmtree(self.w.root / "old")
+        with unittest.mock.patch.object(identity, "recheck", lambda *_: ([], None)), bootstrap.checkout(rec, self.w.roots, self.w.ghome, env) as fd, \
+                unittest.mock.patch.object(bootstrap.gitio, "git", swap("")), self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"):
+            bootstrap.look(rec, fd, env)
+
     def test_a_replaced_file_is_not_followed(self):
         h = self.hash()
         self.do(h=h)
@@ -703,6 +720,8 @@ class Manifest(Base):
         self.assertEqual([(f["path"], f["action"]) for f in first["files"]], [("AGENTS.md", "modify"), ("CLAUDE.md", "create")])
         steps = [(e["step"], e["status"]) for e in first["events"]]
         self.assertEqual(steps, [(p, s) for p in ("AGENTS.md", "CLAUDE.md") for s in ("intent", "staged", "done")] + [("operation", "done")])
+        steps = [(e["step"], e["status"]) for e in second["events"]]
+        self.assertEqual(steps, [(p, s) for p in ("CLAUDE.md", "AGENTS.md") for s in ("intent", "staged", "done")] + [("operation", "done")])
         self.assertNotIn("Private", json.dumps(out))
         self.assertNotIn("an older block", json.dumps(out))
         self.assertEqual((out["configured"], out["onboarding"], out["approved"], out["pending"]), (True, "none", False, None))
@@ -736,6 +755,37 @@ class Manifest(Base):
                   "INSERT OR REPLACE INTO bootstrap_operations SELECT * FROM bootstrap_operations"):
             with self.subTest(s), self.assertRaises(sqlite3.IntegrityError):
                 self.sql(s)
+
+    def test_an_altered_rollback_is_refused(self):
+        self.files(BROWNFIELD["both"])
+        hashes = []
+        for change in ({}, {"Makefile": "lint:\n"}):
+            self.write(change)
+            hashes.append(self.hash())
+            self.do(h=hashes[-1])
+        self.undo(hashes[1])
+        saved = self.db.read_bytes()
+        last = "WHERE kind = 'rollback'"
+        first = "(SELECT operation_id FROM bootstrap_operations WHERE seq = 1)"
+        for s in (f"UPDATE bootstrap_operations SET undoes = NULL {last}", f"UPDATE bootstrap_operations SET undoes = {first} {last}",
+                  f"UPDATE bootstrap_operations SET plan_hash = '{hashes[0]}' {last}", f"UPDATE bootstrap_operations SET undoes = {first}, plan_hash = '{hashes[0]}' {last}",
+                  f"UPDATE bootstrap_operations SET manifest_json = '{{}}' {last}", "UPDATE bootstrap_operations SET undoes = operation_id WHERE seq = 1"):
+            with self.subTest(s):
+                self.sql("DROP TRIGGER bootstrap_operations_no_update", s)
+                self.refused(self.w.run("bootstrap", "status", "--project", "alpha"), "inconsistent")
+                for f in self.w.db_files():
+                    f.unlink()
+                self.db.write_bytes(saved)
+
+    def test_the_record_must_name_the_plan_that_is_applied(self):
+        self.do()
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")
+            rec = self.record()
+            registry.load_operations(c, rec)
+            for wrong in ({"plan_hash": None}, {"plan_hash": "sha256:" + "0" * 64}, {"state": "none"}, {"state": "planned"}):
+                with self.assertRaises(registry.InconsistentRecord):
+                    registry.load_operations(c, {**rec, "onboarding": {**rec["onboarding"], **wrong}})
 
     def test_an_altered_history_is_refused(self):
         h = self.hash()
@@ -814,6 +864,13 @@ class Exclusion(Base):
         self.assertEqual((self.repo / "CLAUDE.md").read_text().count("@AGENTS.md"), 1)
         self.assertEqual(len(self.status()["operations"]), 1)
 
+    def test_the_lock_ends_with_the_operation(self):
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(2):
+            with registry.project_lock(self.w.ghome, self.a), self.assertRaises(registry.RegistryError), registry.project_lock(self.w.ghome, self.a):
+                pass
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
     def test_an_unsafe_lock_file_is_refused(self):
         (self.w.ghome / f"project-{self.a}.lock").symlink_to(self.repo / "README.md")
         self.go("--apply", "--plan-hash", self.hash(), rc=2)
@@ -887,7 +944,8 @@ class Settling(unittest.TestCase):
         for displaced in (b"old", b"new"):  # even when the content is what was planned
             self.log.clear()
             self.put(b"new", displaced)
-            (self.dir / self.TMP).chmod(0o640)
+            for name in ("AGENTS.md", self.TMP):
+                (self.dir / name).chmod(0o640)
             access = onboarding._access(os.stat(self.dir / self.TMP))
             (self.dir / self.TMP).chmod(0o600)
             onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
@@ -968,6 +1026,52 @@ class Settling(unittest.TestCase):
         self.addCleanup(os.close, to)
         with self.assertRaises(OSError):
             onboarding._copy_acl(9999, to)
+
+    def test_a_file_that_changed_after_it_was_copied_is_not_replaced(self):
+        """Any change shows in the ctime, also one that neither the content nor the mode would tell."""
+        self.put(b"old", None)
+        path = self.dir / "AGENTS.md"
+
+        def log(status, access=None):
+            self.note(status)
+            if status == "staged":
+                time.sleep(0.02)
+                os.link(path, self.dir / "x")
+                os.unlink(self.dir / "x")
+        onboarding._take(self.fd, self.step(b"old", b"new"), self.TMP, b"new", 0o022, log)
+        self.assertEqual((self.got(), self.log), ((b"old", None), ["intent", "staged", "intent"]))
+
+    @unittest.skipUnless(sys.platform == "darwin", "file flags are of macOS")
+    def test_a_flag_set_meanwhile_is_an_edit(self):
+        self.put(b"new", b"old")
+        access = onboarding._access(os.stat(self.dir / self.TMP))
+        os.chflags(self.dir / self.TMP, stat.UF_HIDDEN)
+        onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
+        self.assertEqual((self.got(), (self.dir / "AGENTS.md").stat().st_flags & stat.UF_HIDDEN), ((b"old", None), stat.UF_HIDDEN))
+
+    def test_a_manifest_is_not_authority_over_other_files(self):
+        entry = {"path": "../evil.md", "action": "create", "before_sha256": None, "after_sha256": "x", "change": "create", "text": "x"}
+        with self.assertRaises(registry.InconsistentRecord):
+            onboarding.steps({"plan": {"files": [entry]}, "replaced": {}})
+
+    def test_a_plan_that_does_not_give_what_it_promises(self):
+        self.put(b"old", None)
+        op = {"operation_id": "x", "last": {}, "access": {}}
+        step = self.step(b"old", b"new")._replace(make=lambda old: b"something else")
+        with self.assertRaises(registry.InconsistentRecord), onboarding.open_operation("h", "apply"):
+            onboarding.perform(unittest.mock.Mock(), op, self.fd, [step], 0o022)
+        self.assertEqual(self.got(), (b"old", None))
+
+    def test_only_the_result_of_the_plan_is_recognized(self):
+        f = {"path": "AGENTS.md", "action": "modify", "before_sha256": "a", "after_sha256": "b"}
+        done = {**f, "action": "unchanged", "before_sha256": "b"}
+        config = {"action": "apply", "current": 0, "proposed": 1}
+        applied = {"files": [f], "config": config}
+        now = {"files": [done], "config": {"action": "unchanged", "current": 1, "proposed": 1}}
+        self.assertEqual(onboarding.as_planned(now, applied), applied)
+        for other in ({**now, "files": [{**done, "before_sha256": "c"}]}, {**now, "config": {"action": "apply", "current": 1, "proposed": 2}},
+                      {**now, "config": {"action": "apply", "current": 2, "proposed": 1}}):
+            self.assertNotEqual(onboarding.as_planned(other, applied), applied)
 
     def test_a_rename_never_replaces(self):
         self.put(b"old", b"new")
@@ -1155,6 +1259,8 @@ class Interrupted(Faults):
         for n, rc, err in self.each_point(self.broken, *APPLY, self.h, least=45):
             self.assertIn(rc, (1, 2), err)
             self.intact()
+            if rc == 2 and "--rollback" in err:
+                self.assertRegex(err, r"writing failed \((No space left on device|disk I/O error)\)\. The operation is unfinished")
             _, (_, pending) = self.pending()
             if pending and "registry database" not in err:
                 self.assertTrue("--rollback" in err or "bootstrap status" in err, err)
@@ -1176,6 +1282,12 @@ class Interrupted(Faults):
                 self.assertIn("rollback", self.finish(*APPLY, self.h, rc=1))
             self.finish(*ROLLBACK, self.h)
             self.undone()
+
+    def test_a_rollback_that_fails_says_how_to_go_on(self):
+        self.finish(*APPLY, self.h)
+        rc, err, _ = self.child(self.broken, 12, *ROLLBACK, self.h)
+        self.assertEqual(rc, 2)
+        self.assertIn("The rollback is unfinished: repeat init --rollback", err)
 
     def test_killed_twice(self):
         for first in (8, 14, 17, 22):
@@ -1261,12 +1373,16 @@ class Interrupted(Faults):
         self.undone()
 
     def test_a_file_replaced_before_the_manifest_is_written(self):
-        def swapped(fd, todo, keep=False):
-            (self.repo / "AGENTS.md").rename(self.w.tmp / "AGENTS.md")
-            (self.repo / "AGENTS.md").symlink_to(self.w.tmp / "AGENTS.md")
-        with unittest.mock.patch.object(onboarding, "check", swapped):
-            self.assertIn("AGENTS.md", self.finish(*APPLY, self.h, rc=1))
-        self.assertIsNone(self.pending()[1][1])
+        artifact, away = self.repo / "AGENTS.md", self.w.tmp / "AGENTS.md"
+        for change in (lambda: artifact.symlink_to(away), lambda: artifact.write_bytes(away.read_bytes() + b"edit"), lambda: None):
+            self.restore()
+
+            def swapped(fd, todo, keep=False):
+                artifact.rename(away)
+                change()
+            with unittest.mock.patch.object(onboarding, "check", swapped):
+                self.assertIn("AGENTS.md", self.finish(*APPLY, self.h, rc=1))
+            self.assertIsNone(self.pending()[1][1])
 
     def test_an_operation_that_cannot_be_recorded(self):
         with unittest.mock.patch.object(registry.Store, "begin_bootstrap", side_effect=sqlite3.OperationalError("database or disk is full")):

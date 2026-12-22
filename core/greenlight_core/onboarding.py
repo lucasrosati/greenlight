@@ -98,6 +98,12 @@ def _digest(fd, name) -> str | None:
         return str(e)
 
 
+def _flags(st) -> int:
+    """The file flags of macOS that someone sets. The system has others, which say how a file is stored."""
+    return getattr(st, "st_flags", 0) & (stat.UF_NODUMP | stat.UF_IMMUTABLE | stat.UF_APPEND | stat.UF_OPAQUE | stat.UF_HIDDEN
+                                         | stat.SF_IMMUTABLE | stat.SF_APPEND)
+
+
 def _refusal(fd, step) -> str | None:
     """Why the file of a step that is still to be taken could not be replaced with everything it has."""
     try:
@@ -106,8 +112,7 @@ def _refusal(fd, step) -> str | None:
         return None
     if st.st_uid != os.geteuid():
         return "belongs to another user"
-    if getattr(st, "st_flags", 0) & (stat.UF_NODUMP | stat.UF_IMMUTABLE | stat.UF_APPEND | stat.UF_OPAQUE | stat.UF_HIDDEN
-                                     | stat.SF_IMMUTABLE | stat.SF_APPEND):
+    if _flags(st):
         return "has file flags, which would be lost"
     if _MAC and not os.access(step.path, _DELETE_OK, dir_fd=fd):
         return "may not be replaced (its permissions or ACL)"
@@ -115,7 +120,7 @@ def _refusal(fd, step) -> str | None:
 
 
 def _access(st) -> str:
-    return f"{st.st_mode:o} {st.st_uid} {st.st_gid}"
+    return f"{st.st_mode:o} {st.st_uid} {st.st_gid} {_flags(st):x}"
 
 
 def _settle(fd, step, tmp, status, log, access=None):

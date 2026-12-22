@@ -96,7 +96,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   operation_id TEXT NOT NULL REFERENCES bootstrap_operations(operation_id),
   step         TEXT NOT NULL,
   status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'displaced', 'done', 'kept')),
-  access       TEXT,  -- staged: mode, owner and group of the file being replaced
+  access       TEXT,  -- staged: mode, owner, group and flags of the file being replaced
   recorded_at  TEXT NOT NULL
 )""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
