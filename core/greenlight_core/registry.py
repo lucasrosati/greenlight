@@ -8,7 +8,8 @@ enforced by triggers). P1 has no path to READY: the code refuses it and a CHECK 
 
 Reads trust nothing by halves: a row is returned only if its relational columns, its record_json and
 the append-only revision it claims to be all say the same thing; otherwise InconsistentRecord.
-The policy-controlled fields are also recomputed from the inputs in `config_revisions` (P2).
+The policy-controlled fields are also recomputed from the inputs in `config_revisions` (P2), and the onboarding
+state from the operations in `bootstrap_operations` (P4) by whoever uses them.
 """
 from __future__ import annotations
 
@@ -77,6 +78,34 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision OR rowid = NEW.rowid)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("project_revisions", "config_revisions")),
+# What each bootstrap operation set out to do (its manifest) and the steps it took: enough to finish or undo it
+# after an interruption, and no more. This is not the Event Journal (B5).
+"""CREATE TABLE IF NOT EXISTS bootstrap_operations (
+  seq           INTEGER PRIMARY KEY,
+  operation_id  TEXT NOT NULL UNIQUE,
+  project_id    TEXT NOT NULL REFERENCES projects(project_id),
+  kind          TEXT NOT NULL CHECK (kind IN ('apply', 'rollback')),
+  plan_hash     TEXT NOT NULL,
+  manifest_json TEXT,
+  undoes        TEXT REFERENCES bootstrap_operations(operation_id),
+  actor         TEXT NOT NULL,
+  started_at    TEXT NOT NULL
+)""",
+"""CREATE TABLE IF NOT EXISTS bootstrap_events (
+  seq          INTEGER PRIMARY KEY,
+  operation_id TEXT NOT NULL REFERENCES bootstrap_operations(operation_id),
+  step         TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'done', 'kept')),
+  recorded_at  TEXT NOT NULL
+)""",
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events") for op in ("UPDATE", "DELETE")),
+"""CREATE TRIGGER IF NOT EXISTS bootstrap_operations_no_replace BEFORE INSERT ON bootstrap_operations
+  WHEN EXISTS (SELECT 1 FROM bootstrap_operations WHERE operation_id = NEW.operation_id OR seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'bootstrap_operations is append-only'); END""",
+"""CREATE TRIGGER IF NOT EXISTS bootstrap_events_no_replace BEFORE INSERT ON bootstrap_events
+  WHEN EXISTS (SELECT 1 FROM bootstrap_events WHERE seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'bootstrap_events is append-only'); END""",
 ]
 
 
@@ -258,6 +287,7 @@ class Store:
             new = strictjson.loads(strictjson.dumps(rec))
             mutate(new)
             changed = [f for f in _IMMUTABLE if not _same_json(new.get(f), rec[f])]
+            changed += [f"onboarding.{f}" for f in ("state", "plan_hash") if not _same_json(new["onboarding"].get(f), rec["onboarding"][f])]
             if changed:
                 raise ImmutableField(f"an update cannot change {', '.join(changed)} of '{rec['alias']}'")
             if (before, new["lifecycle"]) not in P1_TRANSITIONS:
@@ -289,8 +319,10 @@ class Store:
     def _write_config(self, rec, inputs):
         e = policy.resolve(self.validator, inputs, rec["project_id"], rec["base_branch"])
         new = {**rec, **policy.record_fields(e)}
-        # what doctor observed was about the previous configuration
-        new["onboarding"] = {**rec["onboarding"], "doctor": {"status": "unknown", "observed_at": None, "reasons": []}}
+        # what doctor observed, and what was verified, was about the previous configuration
+        state = rec["onboarding"]["state"]
+        new["onboarding"] = {**rec["onboarding"], "state": "applied" if state == "verified" else state,
+                             "doctor": {"status": "unknown", "observed_at": None, "reasons": []}}
         self._write_revision(rec, new, _APPLIED)
         self.db.execute("INSERT INTO config_revisions VALUES (?, ?, ?)",
                         (new["project_id"], new["revision"], strictjson.dumps(inputs)))
@@ -305,6 +337,56 @@ class Store:
             if reasons:
                 r["lifecycle"], r["blocked_reasons"] = "BLOCKED", reasons
         return self.update(rec["project_id"], observe, "doctor: blocked" if reasons else "doctor: ok")
+
+    # ---------------------------------------------------------------- bootstrap (P4)
+    def _onboarding(self, rec, state, plan_hash, reason):
+        now = rec["onboarding"]
+        if (now["state"], now["plan_hash"]) == (state, plan_hash):
+            return rec
+        new = {**rec, "onboarding": {**now, "state": state, "plan_hash": plan_hash}}
+        self._write_revision(rec, new, reason)
+        return new
+
+    def _event(self, operation_id, step, status):
+        self.db.execute("INSERT INTO bootstrap_events VALUES (NULL, ?, ?, ?, ?)", (operation_id, step, status, ids.now()))
+
+    def begin_bootstrap(self, rec, kind, plan_hash, manifest=None, undoes=None) -> dict:
+        """Record an operation before its first effect. The caller holds the project's lock."""
+        op = ids.new_operation_id()
+        with self.tx():
+            if self.get(rec["project_id"])["revision"] != rec["revision"]:
+                raise RegistryError(f"'{rec['alias']}' changed in the meantime; nothing was written")
+            self.db.execute("INSERT INTO bootstrap_operations VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (op, rec["project_id"], kind, plan_hash, manifest and strictjson.dumps(manifest), undoes, _actor(), ids.now()))
+            return load_operations(self.db, self._onboarding(rec, "planned", plan_hash, f"bootstrap: {kind} started"))[2]
+
+    def bootstrap_event(self, operation_id, step, status):
+        with self.tx():
+            self._event(operation_id, step, status)
+
+    def finish_bootstrap(self, op, project_id, shipped=None, overrides=None) -> dict:
+        """The end of an operation and what it means for the record, in one transaction. A configuration is never undone."""
+        with self.tx():
+            rec = self.get(project_id)
+            if op["kind"] == "apply":
+                if rec["lifecycle"] != "REGISTERED":
+                    raise LifecycleError(f"'{rec['alias']}' is {rec['lifecycle']} now")
+                action, rec, inputs = next_config(self.db, self.validator, project_id, shipped, overrides)
+                if action == "apply":
+                    rec = self._write_config(rec, inputs)
+                proposed = op["manifest"]["plan"]["config"]["proposed"]
+                if (rec["policy"]["policy_hash"], rec["config"]["effective_config_hash"]) != (proposed["policy_hash"], proposed["effective_config_hash"]):
+                    raise RegistryError("the configuration is no longer the one of the plan")
+            self._event(op["operation_id"], "operation", "done")
+            _, stack, _ = _operations(self.db, rec)
+            return self._onboarding(rec, *(("applied", stack[-1]["plan_hash"]) if stack else ("none", None)), f"bootstrap: {op['kind']} finished")
+
+    def record_verification(self, rec, verified) -> dict:
+        with self.tx():
+            if self.get(rec["project_id"])["revision"] != rec["revision"]:
+                raise RegistryError(f"'{rec['alias']}' changed during the check; try again")
+            return self._onboarding(rec, "verified" if verified else "applied", rec["onboarding"]["plan_hash"],
+                                    "bootstrap: verified" if verified else "bootstrap: no longer verified")
 
     def set_lifecycle(self, ref, lifecycle, reasons):
         if lifecycle not in P1_STORABLE or lifecycle == "DISCOVERED":
@@ -449,6 +531,66 @@ def config_history(conn, validator, ref):
                     "profile": then["config"]["profile"], "overrides": inputs["overrides"],
                     "policy_hash": then["policy"]["policy_hash"], "effective_config_hash": then["config"]["effective_config_hash"]})
     return out
+
+
+def _operations(conn, rec):
+    """(operations oldest first, applied ones not undone, the unfinished one or None), if they tell one story."""
+    ops, by_id, stack, pending = [], {}, [], None
+    for op_id, kind, plan_hash, manifest, undoes, actor, at in conn.execute(
+            "SELECT operation_id, kind, plan_hash, manifest_json, undoes, actor, started_at FROM bootstrap_operations "
+            "WHERE project_id = ? ORDER BY seq", (rec["project_id"],)).fetchall():
+        events = [dict(zip(("step", "status", "recorded_at"), e)) for e in
+                  conn.execute("SELECT step, status, recorded_at FROM bootstrap_events WHERE operation_id = ? ORDER BY seq", (op_id,))]
+        where = f"project {rec['alias']!r} is inconsistent: bootstrap operation {op_id}"
+        try:
+            manifest = manifest and strictjson.loads(manifest)
+            fits = (pending is None and undoes is None and policy.digest(manifest["plan"]) == plan_hash if kind == "apply" else
+                    manifest is None and undoes in by_id and by_id[undoes] is (pending or stack[-1]) and by_id[undoes]["plan_hash"] == plan_hash)
+        except (IndexError, KeyError, TypeError, ValueError):
+            fits = False
+        if not fits:
+            raise InconsistentRecord(f"{where} does not follow from the ones before it")
+        op = {"operation_id": op_id, "kind": kind, "plan_hash": plan_hash, "manifest": manifest, "undoes": undoes, "actor": actor,
+              "started_at": at, "events": events, "last": {e["step"]: e["status"] for e in events}}
+        op["finished"] = op["last"].get("operation") == "done"
+        ops.append(op)
+        by_id[op_id] = op
+        if not op["finished"]:
+            pending = op
+        elif kind == "apply":
+            stack.append(op)
+        else:
+            stack = [o for o in stack if o["operation_id"] != undoes]
+            pending = None
+    return ops, stack, pending
+
+
+def load_operations(conn, rec):
+    """_operations(), only if the record says the same about the onboarding."""
+    ops, stack, pending = _operations(conn, rec)
+    states, plan_hash = (("planned",), pending["plan_hash"]) if pending else (("applied", "verified"), stack[-1]["plan_hash"]) if stack else (("none",), None)
+    if rec["onboarding"]["state"] not in states or rec["onboarding"]["plan_hash"] != plan_hash:
+        raise InconsistentRecord(f"project {rec['alias']!r} is inconsistent: its onboarding does not follow from its bootstrap operations")
+    return ops, stack, pending
+
+
+@contextlib.contextmanager
+def project_lock(home, project_id, wait=0.0):
+    """One operation on a project at a time, across processes. The kernel releases it when the process ends, however it ends."""
+    fd = statefiles.open_checked(pathlib.Path(home) / f"project-{project_id}.lock", os.O_CREAT | os.O_RDWR)
+    try:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise RegistryError("another operation on this project is running; nothing was written") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
 
 
 def find_conflicts(conn, validator, rec):

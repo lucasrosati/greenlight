@@ -5,11 +5,13 @@ the manifests named here are opened, and nothing from them reaches the output ex
 A profile is recommended only when every component points to the same one; anything else is a question for a
 human, because P2 cannot loosen a configuration once it is applied.
 
-The plan is a pure function of the project's identity, the files read, the policy and the profile, so P4 can
-refuse a stale one by computing it again and comparing the hash. It is never stored and approves nothing.
+The plan is a pure function of the project's identity, the files read, the policy and the profile, so a stale one
+is refused by computing it again and comparing the hash. It approves nothing. This module only reads; carrying
+out a plan is onboarding.py.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -500,7 +502,7 @@ def missing_tools(tools, path, checkout) -> list[str]:
     return [t for t in tools if not shutil.which(t, path=_host_path(path, checkout))]
 
 
-# -------------------------------------------------------------------- the files P4 would write
+# -------------------------------------------------------------------- the files a plan writes
 _BEGIN, _END = "<!-- greenlight:begin -->", "<!-- greenlight:end -->"
 _IMPORT = "@AGENTS.md"
 
@@ -523,6 +525,40 @@ def _entry(path, action, reason, old=None, new=None, change=None, text=None):
             "before_sha256": None if old is None else sha256(old), "after_sha256": None if new is None else sha256(new)}
 
 
+def _span(text):
+    """Where the managed block is, or None when its markers are not exactly one pair on lines of their own."""
+    if text.count(_BEGIN) == text.count(_END) == 1:
+        span = re.search(rf"^{_BEGIN}\n.*?^{_END}(?:\n|\Z)", text, re.M | re.S)
+        return span and span.span()
+    return None
+
+
+def block_of(data: bytes) -> str:
+    text = data.decode("utf-8")
+    a, b = _span(text)
+    return text[a:b]
+
+
+def _with_block(data: bytes, block) -> bytes:
+    text = data.decode("utf-8")
+    a, b = _span(text)
+    return (text[:a] + block + text[b:]).encode("utf-8")
+
+
+def carried_out(entry, old: bytes | None) -> bytes:
+    """The content of the file once `entry` is carried out on `old`."""
+    if entry["change"] == "replace-block":
+        return _with_block(old, entry["text"])
+    return (old or b"") + entry["text"].encode("utf-8")
+
+
+def undone(entry, replaced, new: bytes) -> bytes | None:
+    """What carried_out() was given, from what it returned; `replaced` is the block that was there. None: no file."""
+    if entry["change"] == "replace-block":
+        return _with_block(new, replaced)
+    return None if entry["change"] == "create" else new.removesuffix(entry["text"].encode("utf-8"))
+
+
 def _edit(path, old, block, managed):
     """The entry for a file that must contain `block`; `managed` blocks are found again by their markers."""
     if old is None:
@@ -534,11 +570,10 @@ def _edit(path, old, block, managed):
     except UnicodeDecodeError:
         return _entry(path, "skip", "is not UTF-8 text", old)
     if managed and (_BEGIN in text or _END in text):
-        once = text.count(_BEGIN) == text.count(_END) == 1
-        span = once and re.search(rf"^{_BEGIN}\n.*?^{_END}(?:\n|\Z)", text, re.M | re.S)
+        span = _span(text)
         if not span:
             return _entry(path, "skip", "its greenlight markers are damaged; fix them by hand", old)
-        a, b = span.span()
+        a, b = span
         new, change, added = text[:a] + block + text[b:], "replace-block", block
     elif not managed and block.strip() in (line.strip() for line in text.splitlines()):
         new, change, added = text, None, None
@@ -553,7 +588,7 @@ def _edit(path, old, block, managed):
 
 
 def preview(fd, commands, base_branch) -> list[dict]:
-    """What P4 would write in the repository. Existing text is only described by its digest."""
+    """What the plan writes in the repository. Existing text is only described by its digest."""
     out = []
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
@@ -566,8 +601,14 @@ def preview(fd, commands, base_branch) -> list[dict]:
 
 
 # -------------------------------------------------------------------- one registered project
-def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
-    """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
+def _replaced(fd, root):
+    if not os.path.samestat(os.fstat(fd), os.stat(root)):
+        raise BootstrapError("the checkout was replaced while it was being checked; try again")
+
+
+@contextlib.contextmanager
+def checkout(rec, roots, home, env):
+    """The open directory of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
     try:
         fd = os.open(root, _DIR)
@@ -579,19 +620,38 @@ def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
             raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
         if unverified:
             raise identity.unverified(rec, unverified)
+        with _reading(rec):
+            _replaced(fd, root)  # whoever uses fd uses what was checked
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _reading(rec):
+    try:
+        yield
+    except OSError as e:
+        raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
+
+
+def look(rec, fd, env) -> tuple[dict, list[dict]]:
+    """(discovery, file preview) of the checkout open at `fd`."""
+    root = rec["checkout_root"]
+    with _reading(rec):
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
         base = [f"refs/heads/{rec['base_branch']}", f"refs/remotes/origin/{rec['base_branch']}"]
         refs = gitio.git([f"--git-dir={root}/.git", "for-each-ref", "--format=%(refname)", *base], root, env).splitlines()
         if not set(refs) & set(base):
             gaps.append(f"no commit on the base branch {rec['base_branch']}")
-        if not os.path.samestat(os.fstat(fd), os.stat(root)):  # everything below is read through fd
-            raise BootstrapError("the checkout was replaced while it was being checked; try again")
+        _replaced(fd, root)  # git was given the path
         discovery = discover(fd, gaps)
         return discovery, preview(fd, discovery["commands"], rec["base_branch"])
-    except OSError as e:
-        raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
-    finally:
-        os.close(fd)
+
+
+def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
+    with checkout(rec, roots, home, env) as fd:
+        return look(rec, fd, env)
 
 
 def plan(rec, discovery, files, overrides, option) -> dict:

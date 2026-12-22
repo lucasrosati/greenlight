@@ -231,7 +231,7 @@ class Plan(Base):
         (self.repo / "AGENTS.md").write_bytes(b"\xff")
         self.assertIn("skip AGENTS.md: is not UTF-8 text\n", self.w.run("init", "--project", "alpha", "--plan", check=True).stdout)
 
-    def test_there_is_no_apply(self):
+    def test_incomplete_requests(self):
         for args in (["init", "--project", "alpha"], ["init", "--project", "alpha", "--apply"], ["init", "--project", "alpha", "--plan", "--apply"],
                      ["init", "--plan"], ["bootstrap"], ["bootstrap", "apply", "--project", "alpha"]):
             self.assertEqual(self.w.run(*args).returncode, 2, args)
