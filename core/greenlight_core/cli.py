@@ -181,10 +181,13 @@ def cmd_doctor(a, env, home, validator):
 
 def _read_overrides(home, validator, project_id):
     """The operator's file for exactly this project: never the target repository, the environment or the cwd."""
-    try:
-        data = statefiles.read(home / f"overrides-{project_id}.json")
-    except FileNotFoundError:
+    path = home / f"overrides-{project_id}.json"
+    if statefiles.check(path) is None:
         return None
+    try:
+        data = statefiles.read(path)
+    except FileNotFoundError:  # not the same as never having had one
+        raise statefiles.StateError(f"state file {path} disappeared while it was being read") from None
     return policy.parse(validator, "overrides", data)
 
 

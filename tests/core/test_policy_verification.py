@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import unittest
 import unittest.mock
 
@@ -129,6 +130,15 @@ class Proof(Case):
     """AC2: it was read, or it is known not to be there."""
 
     def test_what_was_read_and_differs(self):
+        def a_socket(path):
+            here = os.getcwd()
+            os.chdir(path.parent)  # the whole path is too long for a socket's name
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.bind(path.name)
+            finally:
+                os.chdir(here)
+
         def replace(rel, make):
             path = self.policy / rel
             path.unlink()
@@ -147,7 +157,8 @@ class Proof(Case):
                 (lambda: shutil.rmtree(self.policy), "global.json does not exist"),
                 (lambda: (shutil.rmtree(self.policy / "profiles"), (self.policy / "profiles").write_text("")), "cli.v1.json does not exist"),
                 (lambda: replace(GLOBAL, pathlib.Path.mkdir), "global.json is not a regular file"),
-                (lambda: replace(CLI, os.mkfifo), "cli.v1.json is not a regular file"))):
+                (lambda: replace(CLI, os.mkfifo), "cli.v1.json is not a regular file"),
+                (lambda: replace(GLOBAL, a_socket), "global.json is not a regular file"))):
             with self.subTest(i, words=words):
                 if i:
                     self.setUp()
@@ -244,6 +255,19 @@ class Disk(Case):
                     self.assertIn(pathlib.Path(rel).name, why)
         self.assertEqual(policy.drift(V, self.policy, inputs), ([], None))
 
+    def test_an_error_on_closing_hides_nothing(self):
+        inputs = self.inputs()
+        self.edit(CLI, restrict={})
+        real = os.close
+
+        def close(fd):
+            real(fd)
+            raise OSError(5, "Input/output error")
+        with unittest.mock.patch.object(os, "close", close):
+            reasons, why = policy.drift(V, self.policy, inputs)
+        self.assertEqual((len(reasons), why), (1, None))
+        self.assertIn("profile in force", reasons[0])
+
     def test_a_missing_file_is_a_proof_only_if_its_directory_was_listed(self):
         inputs = self.inputs()
         (self.policy / CLI).unlink()
@@ -289,6 +313,9 @@ class Overrides(Case):
         self.apply(check=True)
         self.assertEqual(self.record()["limits"]["max_attempts"], 1)
 
+    def vanish(self):
+        raise FileNotFoundError(2, "No such file or directory")
+
     def test_a_disk_that_fails(self):
         self.assertEqual(cli._read_overrides(self.w.ghome, V, self.pid)["restrict"], {"limits": {"max_attempts": 1}})
         for error in (OSError(5, "Input/output error"), FileNotFoundError(2, "No such file or directory")):
@@ -307,6 +334,10 @@ class Overrides(Case):
             with unittest.mock.patch.object(os, "fdopen", Failing), self.assertRaisesRegex(statefiles.StateError, "could not be read"):
                 cli._read_overrides(self.w.ghome, V, self.pid)
             with unittest.mock.patch.object(os, "lstat", side_effect=OSError(5, "Input/output error")), self.assertRaisesRegex(statefiles.StateError, "Input/output error"):
+                cli._read_overrides(self.w.ghome, V, self.pid)
+        real = os.open
+        with unittest.mock.patch.object(os, "open", lambda p, *a, **kw: self.vanish() if str(p) == str(self.file) else real(p, *a, **kw)):
+            with self.assertRaisesRegex(statefiles.StateError, "disappeared"):  # it was there a moment ago
                 cli._read_overrides(self.w.ghome, V, self.pid)
         self.file.unlink()
         self.assertIsNone(cli._read_overrides(self.w.ghome, V, self.pid))

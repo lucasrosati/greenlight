@@ -9,6 +9,7 @@ Pure functions over documents; registry.py stores the inputs and recomputes the 
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -132,6 +133,8 @@ def _absent(path) -> bool:
 def _bytes(kind, path) -> bytes:
     """A policy file. PolicyError when it is not there or not a file, Unavailable when that cannot be told."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise PolicyError(f"{kind}: {path.name} is not a regular file")
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError) as e:
         if _absent(path):
@@ -140,8 +143,6 @@ def _bytes(kind, path) -> bytes:
     except OSError as e:
         raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise PolicyError(f"{kind}: {path.name} is not a regular file")
         data = b""
         while part := os.read(fd, 1 << 20):
             data += part
@@ -149,7 +150,8 @@ def _bytes(kind, path) -> bytes:
     except OSError as e:
         raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):  # everything needed was read, or the failure is already known
+            os.close(fd)
 
 
 def _shipped(contracts, directory, kind, profile, version) -> dict:

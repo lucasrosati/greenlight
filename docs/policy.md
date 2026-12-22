@@ -107,8 +107,9 @@ applied, each on its own. If either is proved to be another one, the project bec
 
 What is not verified is neither drift nor a pass: with no difference proved, nothing is recorded and `doctor` exits 2
 ([registry.md](registry.md#what-doctor-records)). A failure in one document never hides a difference in the other.
-`config apply`, `init --plan` and `bootstrap discover` also exit 2 when a policy document, or the operator's overrides
-file, exists and cannot be read. Nothing is applied, and it is never taken for "no overrides".
+`config apply` and `init --plan` also exit 2 when a policy document, or the operator's overrides file, exists and cannot
+be read. Nothing is applied, and it is never taken for "no overrides". `bootstrap discover` reads no policy document,
+only the list of profiles, and exits 2 when that cannot be read.
 
 `config apply` on a `BLOCKED` project is allowed and keeps it `BLOCKED`: unblocking is not available yet.
 
