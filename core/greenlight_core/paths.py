@@ -75,6 +75,8 @@ def _settings(file, pattern, env):
         text = read_config(file)
         try:
             return config(text, ["--name-only", "--get-regexp", pattern], env)
+        except GitUnavailable:
+            raise
         except GitError:
             if accepts(text) or not accepts(""):  # a proof needs git to refuse this text again, and no other
                 raise

@@ -102,6 +102,18 @@ class Unverified(Case):
             self.assertEqual(reasons, [], fails)
             self.assertIn(".git/config", why)
 
+    def test_a_killed_git_is_not_one_of_the_two_refusals(self):
+        real = executables.run
+        (self.repo / ".git/config").write_text("[broken")
+        for killed in (1, 2, 3, None):
+            calls = []
+
+            def run(name, args, env, **kw):
+                calls.append(args)
+                return executables.subprocess.CompletedProcess(args, -9, "", "") if len(calls) == killed else real(name, args, env, **kw)
+            reasons, why = self.in_process(executables__run=run)
+            self.assertEqual((bool(reasons), bool(why)), (killed is None, killed is not None), killed)
+
     def test_timeouts(self):
         real = executables.run
 
