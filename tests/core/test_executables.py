@@ -473,6 +473,16 @@ class Launcher(Rule):
         (new / "python3.11").symlink_to(PYTHON)
         self.assertEqual(self.launch(launcher=launcher).returncode, 0)
 
+    def test_the_first_good_python_is_the_one_used(self):
+        ran = self.w.tmp / "ran"
+        for path in (self.dir / "one" / "python3.11", self.dir / "two" / "python3", self.dir / "two" / "python3.14", self.dir / "three" / "python3"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"#!/bin/sh\necho {path.parent.name}/{path.name} >> '{ran}'\nexec {shlex.quote(PYTHON)} \"$@\"\n")
+            path.chmod(0o755)
+        p = self.launch(launcher=self.places(*(self.dir / d for d in ("one", "two", "three"))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(set(ran.read_text().split()), {"two/python3"})  # the plain name first, then the order of the places
+
     def test_the_oldest_version_is_3_11(self):
         program = self.dir / "python3"
         for version, ok in (((3, 10, 99), False), ((3, 11, 0), True), ((4, 0, 0), True)):
@@ -534,8 +544,9 @@ class Find(Case):
         self.patch(shared)
         with self.assertRaisesRegex(executables.ProgramError, f"{shared}/gh {OTHERS}"):
             executables.find("gh", {})
-        with self.assertRaisesRegex(executables.ProgramError, "git was not found.*GREENLIGHT_GIT"):
+        with self.assertRaisesRegex(executables.ProgramError, "git was not found.*GREENLIGHT_GIT") as e:
             executables.find("git", {"PATH": str(self.dir)})
+        self.assertNotIn("executable file", str(e.exception))  # what does not exist is not worth a word
 
     def test_an_explicit_one_is_never_replaced(self):
         good = self.fake(self.dir / "good" / "git")
