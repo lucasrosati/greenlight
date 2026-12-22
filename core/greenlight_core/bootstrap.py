@@ -174,11 +174,20 @@ class _Scan:
             raise BootstrapError(f"the first levels of the repository have more than {MAX_ENTRIES} entries; discovery refuses to guess")
         return listed
 
+    def nested(self, listed, path):
+        """Whether a directory below the top is another repository, from its listing alone."""
+        if ".git" in listed:
+            self.gaps.append(f"{path}: is another repository; not looked at")
+        return ".git" in listed
+
+    def xcode(self, fd, path, native):
+        if not self.nested(self.list(fd), path):
+            self.marked(fd, path, "project.pbxproj", "xcode", native)
+
     def walk(self, fd, path=".", depth=0, native=False):
         """`native`: inside a platform folder of a mobile app, whose native projects are the app's own."""
         listed = self.list(fd)
-        if depth and ".git" in listed:
-            self.gaps.append(f"{path}: is another repository; not looked at")
+        if depth and self.nested(listed, path):
             return
         regular, dirs, links = set(), [], []
         for name in listed:
@@ -207,7 +216,7 @@ class _Scan:
             if not _safe(name):
                 self.questions.append(f"{path}: has a directory or link whose name cannot be shown safely; not looked at")
             elif bundle:
-                self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcode", native))
+                self.enter(fd, name, _at(path, name), lambda sub, at: self.xcode(sub, at, native))
             else:
                 inner = native or name in platforms
                 self.enter(fd, name, _at(path, name), lambda sub, at: self.walk(sub, at, depth + 1, inner))  # noqa: B023 — called now

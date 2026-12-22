@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 from greenlight_core import bootstrap, policy
 
@@ -217,6 +218,28 @@ class Ambiguity(Tree):
         self.assertEqual((d["recommendation"]["profile"], [f["path"] for f in d["files"]]), ("cli", ["go.mod"]))
         self.assertIn("beta: is another repository", " ".join(d["gaps"]))
         self.assertIn("sub: is another repository", " ".join(d["gaps"]))
+
+    def test_no_file_of_a_nested_xcode_repository_is_opened(self):
+        """Not even its project file: only the listing of the directory shows that it is another repository."""
+        ios = "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"
+        for git in (".git/HEAD", ".git"):  # a clone; a submodule or linked worktree
+            for bundle in ("App.xcodeproj", "apps/ios/App.xcodeproj"):
+                with self.subTest(git=git, bundle=bundle):
+                    self.fresh({**GREENFIELD["web-react"], f"{bundle}/{git}": "gitdir: x", f"{bundle}/project.pbxproj": ios, f"{bundle}/package.json": "{"})
+                    opened, real = [], os.open
+
+                    def spy(path, flags, *a, dir_fd=None, **kw):
+                        opened.append((path, os.fstat(dir_fd).st_ino if dir_fd is not None else None))
+                        return real(path, flags, *a, dir_fd=dir_fd, **kw)
+                    with unittest.mock.patch.object(os, "open", spy):
+                        d = self.scan(bootstrap.discover)
+                    nested = {p.stat().st_ino for p in [self.root / bundle, *(self.root / bundle).rglob("*")]}
+                    self.assertIn("App.xcodeproj", [name for name, _ in opened])  # the spy sees the directory itself
+                    self.assertEqual([name for name, parent in opened if parent in nested], [])
+                    self.assertEqual((d["recommendation"]["status"], d["recommendation"]["profile"]), ("recommended", "web-react"))
+                    self.assertEqual([f["path"] for f in d["files"]], ["package.json"])
+                    self.assertIn(f"{bundle}: is another repository; not looked at", d["gaps"])
+        self.assertEqual(self.recommended({"App.xcodeproj/project.pbxproj": ios})[1], "mobile")  # its own project still counts
 
     def test_react_alone_is_not_a_web_app(self):
         self.undecided({"package.json": npm(dependencies={"react": "19"})}, "unknown")

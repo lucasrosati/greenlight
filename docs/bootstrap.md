@@ -31,8 +31,8 @@ matches its record is refused.
 ## Discovery
 
 It looks at the top level and two levels below it, so `apps/web` is seen. Hidden directories, installed
-packages, build output, `examples`, `fixtures` and `testdata` are left out. So is a directory with its own `.git`:
-it is another repository, and the plan says so.
+packages, build output, `examples`, `fixtures` and `testdata` are left out. So is a directory with its own `.git`,
+an `*.xcodeproj` included: it is another repository, no file of it is opened, and the plan says so.
 
 | Ecosystem | Manifest | Commands |
 |---|---|---|
