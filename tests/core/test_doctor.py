@@ -80,7 +80,7 @@ class Output(Case):
             return p.returncode, p.stdout
         rc, out = text()
         self.assertEqual((rc, out.count("\n")), (0, 1))
-        self.assertIn("doctor 'alpha': ok", out)
+        self.assertIn("doctor 'alpha': ok — REGISTERED (not READY", out)
         self.assertNotIn("not verified", out)
         self.w.git("remote", "set-url", "origin", OTHER, cwd=self.repo)
         rc, out = text(GH_BIN=self.script("gh", "exit 1"))
