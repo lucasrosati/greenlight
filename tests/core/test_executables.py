@@ -399,6 +399,9 @@ class Launcher(Rule):
         for name, target in (("loop", "loop"), ("linked.json", config)):
             (w.tmp / name).symlink_to(target)
         yield "JSON escapes", plain.replace("/", "\\/"), {}
+        yield "one JSON escape inside a root", plain.replace('/dev"', '/d\\u0065v"'), {}
+        yield "something before it", "x" + plain, {}
+        yield "something after a NUL", plain + "\0x", {}
         for text in ("", "{", "[]", "{}", plain[:-1], plain + "x", plain.replace("1", "2"), plain.replace("1", "1.0"), plain.replace("authorized_roots", "roots"),
                      plain.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'), plain.replace("]", ', "relative"]'), plain.replace("]", ", 1]"),
                      plain.replace("]", ",]"), plain.replace("}", ', "more": ["/x"]}'), plain.replace('/dev"', '/de\nv"'), plain.replace('/dev"', '/de\0v"')):
