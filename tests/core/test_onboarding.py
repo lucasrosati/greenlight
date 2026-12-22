@@ -492,6 +492,38 @@ class Separation(Base):
         self.assertEqual((self.tree(), self.onboarding()), (tree, ("applied", h)))
         self.assertEqual(self.do(h=h)["action"], "unchanged")
 
+    def test_a_plan_that_only_changes_the_configuration(self):
+        first = self.hash()
+        self.do(h=first)
+        tree = self.tree()
+        self.overrides(self.a, limits={"max_attempts": 1})
+        second = self.hash()
+        out = self.do(h=second)
+        self.assertEqual((out["action"], self.record()["limits"]["max_attempts"], self.tree()), ("applied", 1, tree))
+        history = json.loads(self.w.run("config", "history", "--project", "alpha", check=True).stdout)
+        self.write({"Makefile": "lint:\n"})
+        self.do()  # and one that does not change it adds no revision of it
+        self.assertEqual(json.loads(self.w.run("config", "history", "--project", "alpha", check=True).stdout), history)
+
+    def test_a_file_that_can_no_longer_be_managed_is_not_verified(self):
+        self.do()
+        self.files({"AGENTS.md": b"\xff"})
+        err = self.go("--verify", rc=1).stderr
+        self.assertIn("AGENTS.md: is not UTF-8 text", err)
+
+    def test_a_record_that_changed_during_the_check(self):
+        """doctor does not take the lock: what it writes in the meantime stops the operation, not the other way round."""
+        h, real = self.hash(), bootstrap.look
+
+        def look(*a):
+            self.doctor()
+            return real(*a)
+        for args in ((*APPLY, h), ("--verify",)):
+            with unittest.mock.patch.object(bootstrap, "look", look):
+                self.refused(self.go(*args, rc=1), "changed")
+            self.assertNotIn(self.onboarding()[0], ("planned", "verified"))
+            self.do(h=h)
+
     def test_a_failed_verification_says_why_and_never_blocks(self):
         h = self.hash()
         self.do(h=h)
@@ -575,6 +607,7 @@ class Rollback(Base):
         dump = self.dump(self.a)
         self.assertEqual(self.undo(h)["action"], "unchanged")
         self.assertEqual(self.dump(self.a), dump)
+        self.refused(self.undo("sha256:" + "0" * 64, rc=1), "last")
         self.do()  # and it can be applied again
         self.assertEqual(self.onboarding()[0], "applied")
 
@@ -725,9 +758,14 @@ class Manifest(Base):
         self.assertNotIn("Private", json.dumps(out))
         self.assertNotIn("an older block", json.dumps(out))
         self.assertEqual((out["configured"], out["onboarding"], out["approved"], out["pending"]), (True, "none", False, None))
-        text = self.w.run("bootstrap", "status", "--project", "alpha", check=True).stdout
-        for part in (h, "rollback", "approved: no", "AGENTS.md"):
-            self.assertIn(part, text)
+        self.assertEqual(first["profile"], {"name": "cli", "version": 1})
+        self.assertEqual(first["config"]["effective_config_hash"], self.record()["config"]["effective_config_hash"])
+        self.assertEqual((second["profile"], second["config"], second["files"]), (None, None, None))
+        lines = self.w.run("bootstrap", "status", "--project", "alpha", check=True).stdout.splitlines()
+        self.assertEqual([line for line in lines if not line.startswith("20")],
+                         ["'alpha' REGISTERED", f"configuration applied: {out['effective_config_hash']}", "onboarding: none", "approved: no",
+                          "  done AGENTS.md", "  done CLAUDE.md", "  done CLAUDE.md", "  done AGENTS.md"])
+        self.assertEqual([line.split(" ", 1)[1] for line in lines if line.startswith("20")], [f"apply {h}: finished", f"rollback {h}: finished"])
 
     def test_the_status_is_read_at_one_moment(self):
         """An apply that starts between the two reads must not look like an inconsistent registry."""
@@ -769,13 +807,25 @@ class Manifest(Base):
         first = "(SELECT operation_id FROM bootstrap_operations WHERE seq = 1)"
         for s in (f"UPDATE bootstrap_operations SET undoes = NULL {last}", f"UPDATE bootstrap_operations SET undoes = {first} {last}",
                   f"UPDATE bootstrap_operations SET plan_hash = '{hashes[0]}' {last}", f"UPDATE bootstrap_operations SET undoes = {first}, plan_hash = '{hashes[0]}' {last}",
-                  f"UPDATE bootstrap_operations SET manifest_json = '{{}}' {last}", "UPDATE bootstrap_operations SET undoes = operation_id WHERE seq = 1"):
+                  f"UPDATE bootstrap_operations SET manifest_json = '{{}}' {last}", "UPDATE bootstrap_operations SET undoes = operation_id WHERE seq = 1",
+                  f"DELETE FROM bootstrap_events WHERE step = 'operation' AND operation_id = {first}"):
             with self.subTest(s):
-                self.sql("DROP TRIGGER bootstrap_operations_no_update", s)
+                self.sql("DROP TRIGGER bootstrap_operations_no_update", "DROP TRIGGER bootstrap_events_no_delete", s)
                 self.refused(self.w.run("bootstrap", "status", "--project", "alpha"), "inconsistent")
                 for f in self.w.db_files():
                     f.unlink()
                 self.db.write_bytes(saved)
+
+    def test_the_text_output(self):
+        def lines(*args):
+            return self.w.run("init", "--project", "alpha", *args, check=True).stdout.splitlines()
+        self.assertIn("configuration applied: no", self.w.run("bootstrap", "status", "--project", "alpha", check=True).stdout)
+        h = self.hash()
+        self.assertEqual(lines(*APPLY, h), [f"applied: 'alpha' {h}", "  done AGENTS.md", "  done CLAUDE.md",
+                                            "onboarding: applied; REGISTERED; this is not an approval, and the project is not READY"])
+        self.assertEqual(lines(*ROLLBACK, h), [f"rolled-back: 'alpha' {h}", "  done CLAUDE.md", "  done AGENTS.md",
+                                               "onboarding: none; REGISTERED; the configuration stays as it is"])
+        self.assertEqual(lines(*ROLLBACK, h)[0], f"unchanged: 'alpha' {h}")
 
     def test_the_record_must_name_the_plan_that_is_applied(self):
         self.do()
@@ -1279,9 +1329,35 @@ class Interrupted(Faults):
             _, (_, pending) = self.pending()
             if pending:
                 self.assertEqual(pending["kind"], "rollback")
-                self.assertIn("rollback", self.finish(*APPLY, self.h, rc=1))
+                err = self.finish(*APPLY, self.h, rc=1)
+                self.assertIn("rollback", err)
+                self.assertNotIn("or undo it", err)
             self.finish(*ROLLBACK, self.h)
             self.undone()
+
+    def test_the_second_of_two_operations_interrupted(self):
+        self.finish(*APPLY, self.h)
+        first = self.tree()
+        self.write({"Makefile": "lint:\n"})
+        self.h = self.hash()
+        self.save()
+        for n in (7, 13, 15, 16):  # before and after the exchange, and with nothing left but to say so
+            self.restore()
+            self.child(self.kill, n, *APPLY, self.h)
+            self.assertIn("UNFINISHED", self.w.run("bootstrap", "status", "--project", "alpha", check=True).stdout)
+            self.assertEqual(self.do(h=self.h)["action"], "applied")
+            self.assertEqual(self.onboarding(), ("applied", self.h))
+            self.child(self.kill, n, *ROLLBACK, self.h)
+            self.finish(*ROLLBACK, self.h)
+            self.assertEqual(self.tree()["AGENTS.md"], first["AGENTS.md"])
+            self.assertEqual((self.onboarding()[0], len(self.pending()[1][0])), ("applied", 1))
+
+    def test_a_chosen_profile_is_remembered_by_the_operation(self):
+        self.ambiguous()
+        self.h = self.hash("--profile", "web-react@1")
+        self.child(self.kill, HALFWAY, *APPLY, self.h, "--profile", "web-react@1")
+        self.finish(*APPLY, self.h)
+        self.assertEqual(self.record()["config"]["profile"]["name"], "web-react")
 
     def test_a_rollback_that_fails_says_how_to_go_on(self):
         self.finish(*APPLY, self.h)
@@ -1312,6 +1388,7 @@ class Interrupted(Faults):
         out = self.status()
         self.assertEqual((out["pending"], out["onboarding"]), (out["operations"][0]["operation_id"], "planned"))
         self.assertFalse(out["operations"][0]["finished"])
+        self.assertIn("or undo it with --rollback", self.finish("--verify", rc=1))
         plan = self.init(rc=1)
         self.assertEqual((plan["status"], plan["plan_hash"]), ("blocked", None))
         self.assertIn("unfinished", plan["blockers"][0])
