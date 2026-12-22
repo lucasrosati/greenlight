@@ -8,14 +8,14 @@
 # BASH_ENV and from importing functions. Interpreter: GREENLIGHT_PYTHON if set (an absolute path; no
 # fallback), else the first Python >= 3.11 in the directories below. Either one must pass the rule of
 # core/greenlight_core/executables.py before it runs, even to ask its version. bash 3.2 compatible.
-set +o posix
 set -euo pipefail
-# the first three redirect Apple's /usr/bin/git and /usr/bin/python3; Python obeys some of its own even with -I
+# nothing Greenlight starts may be redirected: DEVELOPER_DIR, SDKROOT and TOOLCHAINS do it to Apple's /usr/bin/git and
+# /usr/bin/python3, BASH_ENV and ENV to a wrapper in shell, and some PYTHON* to Python even with -I
 # shellcheck disable=SC2086 # names of variables, and nothing at all when there is none
-unset DEVELOPER_DIR SDKROOT TOOLCHAINS POSIXLY_CORRECT __PYVENV_LAUNCHER__ ${!PYTHON@}
+unset DEVELOPER_DIR SDKROOT TOOLCHAINS BASH_ENV ENV POSIXLY_CORRECT __PYVENV_LAUNCHER__ ${!PYTHON@}
 # for whatever a wrapper around Python starts; the core gets the caller's back, only to tell which tools are missing
 caller_path="${PATH-}"
-PATH=/usr/bin:/bin
+export PATH=/usr/bin:/bin  # without export, a PATH the caller did not have stays out of the environment
 
 dirs=(/opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin /usr/bin /bin)
 homebrew="/opt/homebrew"
@@ -89,11 +89,12 @@ if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
 
 # The authorized roots hold the projects' files, so no Python may come from there. This reads the strings of
 # config.json; the core parses it properly and checks again. Without escapes, a quote always ends a string.
-roots=("") escaped=""
+# The core also resolves `missing/..`, which the shell cannot.
+roots=("") unclear=""
 config="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/greenlight}/config.json"
 if [[ "$config" == /* && -f "$config" && -r "$config" ]]; then
   text="$(<"$config")"
-  if [[ "$text" == *\\* ]]; then escaped=1; text=""; fi
+  if [[ "$text" == *\\* || "$text" == */..[/\"]* ]]; then unclear=1; text=""; fi
   while [[ "$text" == *\"* ]]; do
     text="${text#*\"}"
     if [[ "$text" == /* ]]; then roots+=("${text%%\"*}"); fi
@@ -103,7 +104,7 @@ fi
 
 py="${GREENLIGHT_PYTHON:-}"
 if [[ -n "$py" ]]; then
-  if [[ -n "$escaped" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes"; fi
+  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes or .."; fi
   why="$(why_not "$py")"
   if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
   if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi

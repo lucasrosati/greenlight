@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,7 @@ class Case(unittest.TestCase):
             self.fake(pathlib.Path(directory) / name)
 
     def launch(self, *args, python=None, launcher=LAUNCHER, cwd=None, **env):
-        e = self.w.env(**env)
+        e = {k: v for k, v in self.w.env(**env).items() if v is not None}
         del e["GREENLIGHT_PYTHON"]
         if python is not None:
             e["GREENLIGHT_PYTHON"] = str(python)
@@ -73,7 +74,8 @@ class Rule(Case):
 
     def test_a_private_program_is_trusted(self):
         self.accepted(self.fake(self.dir / "python3"))
-        self.accepted(f"{self.dir}//./x/../python3") if (self.dir / "x").mkdir() is None else None
+        (self.dir / "x").mkdir()
+        self.accepted(f"{self.dir}//./x/../python3")
 
     def test_it_must_be_an_absolute_path_of_an_executable_file(self):
         self.refused("python3", "is not an absolute path")
@@ -101,8 +103,9 @@ class Rule(Case):
             program = self.fake(repo / "tools" / "bin" / "python3")
             make(repo)
             self.refused(program, REPO)
-        half = self.dir / "half"
-        self.accepted(self.fake(half / "python3")) if self.fake(half / "HEAD") else None
+        for name in ("HEAD", "refs"):  # one alone is just a name
+            self.fake(self.dir / f"only-{name}" / name)
+            self.accepted(self.fake(self.dir / f"only-{name}" / "python3"))
 
     def test_every_link_on_the_way_is_checked(self):
         repo = self.dir / "repo"
@@ -209,10 +212,65 @@ class Rule(Case):
             (fake_prefix / "Library" / ".git").mkdir(parents=True)
             self.assertEqual(executables.why_not(str(self.fake(fake_prefix / "Library" / "x"))), REPO)
         copy = self.launcher_with(f'homebrew="{executables.HOMEBREW}"', f'homebrew="{fake_prefix}"')
-        self.launch(python=program, launcher=copy)
-        self.assertTrue(self.canary.exists())
+        (self.dir / "brew").symlink_to(fake_prefix)
+        for path in (program, self.dir / "brew" / "bin" / "python3"):
+            self.launch(python=path, launcher=copy)
+            self.assertTrue(self.canary.exists())
+            self.canary.unlink()
+            with unittest.mock.patch.object(executables, "HOMEBREW", str(fake_prefix)):
+                self.assertIsNone(executables.why_not(str(path)))
+        p = self.launch(python=fake_prefix / "Library" / "x", launcher=copy)
+        self.assertIn(REPO, p.stderr)
+        self.assertNothingFakeRan()
+
+    def test_the_owner_of_every_step_counts(self):
+        """In a shared sticky directory, a link of somebody else can change at any time."""
+        program = self.fake(self.dir / "ok" / "python3")
+        (self.dir / "link").symlink_to(program)
+        for path, kind, foreign in ((self.dir / "link", "l", self.dir / "link"), (program, "d", self.dir), (program, "-", program)):
+            real = os.lstat
+
+            def lstat(p, foreign=foreign, **kw):
+                st = real(p, **kw)
+                return os.stat_result((*st[:4], 12345, *st[5:10])) if str(p) == str(foreign) else st
+            with self.subTest(kind):
+                with unittest.mock.patch.object(os, "lstat", lstat):
+                    self.assertEqual(executables.why_not(str(path)), "belongs to another user")
+                ls = self.w.tmp / "ls"
+                ls.write_text(f"#!/bin/sh\n/bin/ls \"$@\" | sed -E '/^{kind}/s/^([^ ]+ +[0-9]+ +)[0-9]+/\\112345/'\n")
+                ls.chmod(0o755)
+                p = self.launch(python=path, launcher=self.launcher_with('ls="$d/ls"', f"ls={shlex.quote(str(ls))}"))
+                self.assertIn("belongs to another user", p.stderr)
+                self.assertNothingFakeRan()
+
+    def test_the_launcher_reads_what_every_ls_prints(self):
+        """Modes and groups this machine may not have, such as Linux's lrwxrwxrwx."""
+        program = self.fake(self.dir / "python3")
+        (self.dir / "link").symlink_to(program)
+        me, admin = os.geteuid(), sys.platform == "darwin"
+        for path, edit, ok in ((self.dir / "link", "s/^l[rwx-]+/lrwxrwxrwx/", True), (program, "s/^(-rwxr)-x/\\1wx/; s/^(-[^ ]+ +[0-9]+ +[0-9]+ +)[0-9]+/\\10/", True),
+                               (program, f"s/^(-rwxr)-x/\\1wx/; s/^(-[^ ]+ +[0-9]+ +[0-9]+ +)[0-9]+/\\1{me}/", True),
+                               (program, "s/^(-rwxr)-x/\\1wx/; s/^(-[^ ]+ +[0-9]+ +[0-9]+ +)[0-9]+/\\180/", admin),
+                               (program, "s/^(-rwxr)-x/\\1wx/; s/^(-[^ ]+ +[0-9]+ +[0-9]+ +)[0-9]+/\\112345/", False),
+                               (program, "s/^([^ ]{10}) /\\1. /", True), (program, "s/^([^ ]{10})/\\1+/", True)):
+            with self.subTest(edit):
+                ls = self.w.tmp / "ls"
+                ls.write_text(f"#!/bin/sh\n/bin/ls \"$@\" | sed -E '{edit}'\n")
+                ls.chmod(0o755)
+                p = self.launch(python=path, launcher=self.launcher_with('ls="$d/ls"', f"ls={shlex.quote(str(ls))}"))
+                self.assertEqual(self.canary.exists(), ok, p.stderr)
+                self.canary.unlink(missing_ok=True)
+
+    def test_what_cannot_be_checked_is_refused(self):
+        (self.dir / "link").symlink_to(self.fake(self.dir / "python3"))
+        for old, new in (('ls="$d/ls"', "ls=/usr/bin/true"), ('readlink="$d/readlink"', "readlink=/usr/bin/false")):
+            p = self.launch(python=self.dir / "link", launcher=self.launcher_with(old, new))
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("could not be checked", p.stderr)
+            self.assertNothingFakeRan()
 
     def launcher_with(self, old, new):
+        shutil.rmtree(self.w.tmp / "greenlight-copy", ignore_errors=True)
         launcher = self.w.own_checkout() / "bin" / "greenlight"
         text = launcher.read_text()
         self.assertEqual(text.count(old), 1, old)
@@ -231,8 +289,9 @@ class Launcher(Rule):
     def test_the_usual_places_need_no_configuration(self):
         p = self.launch()
         self.assertEqual((p.returncode, p.stdout.split()[0]), (0, "greenlight"), p.stderr)
-        p = self.launch(PATH="")
-        self.assertEqual(p.returncode, 0, p.stderr)
+        for path in ("", None):  # None: no such variable
+            p = self.launch(PATH=path)
+            self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_nothing_is_taken_from_the_path_or_the_working_directory(self):
         here = self.w.repo("a")
@@ -281,11 +340,15 @@ class Launcher(Rule):
         here = self.w.repo("a")
         self.fakes(here)
         wrapper = self.dir / "wrapper"
-        wrapper.write_text(f"#!/bin/sh\npython3 -c 0 || true\nexec {PYTHON} \"$@\"\n")
-        wrapper.chmod(0o755)
-        p = self.launch("projects", "list", python=wrapper, cwd=here, PATH=f".{os.pathsep}{here}")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertNothingFakeRan()
+        (here / "env.sh").write_text(f"echo env >> '{self.canary}'\n")
+        for shell in ("sh", "bash"):
+            wrapper.write_text(f"#!/bin/{shell}\npython3 -c 0 || true\npython3.19 -c 0 2>/dev/null || true\nexec {shlex.quote(PYTHON)} \"$@\"\n")
+            wrapper.chmod(0o755)
+            for env in ({"PATH": f".{os.pathsep}{here}"}, {"PATH": None}, {"BASH_ENV": "./env.sh", "ENV": "./env.sh"}):
+                with self.subTest(shell=shell, env=env):
+                    p = self.launch("projects", "list", python=wrapper, cwd=here, **env)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertNothingFakeRan()
 
     def test_a_python_inside_an_authorized_root_is_not_even_probed(self):
         fake = self.fake(self.w.root / "tools" / "python3")
@@ -293,14 +356,16 @@ class Launcher(Rule):
         paths = [fake, self.dir / "link"]
         if (self.w.root.parent / self.w.root.name.upper()).exists():
             paths.append(self.w.root.parent / self.w.root.name.upper() / "tools" / "python3")
-        elsewhere = self.w.tmp / "xdg"
-        (elsewhere / "greenlight").mkdir(parents=True)
-        shutil.copy(self.w.ghome / "config.json", elsewhere / "greenlight")
-        default = self.w.home / ".local" / "state" / "greenlight"
-        default.mkdir(parents=True)
-        shutil.copy(self.w.ghome / "config.json", default)
-        for path in paths:
-            for env in ({}, {"GREENLIGHT_HOME": "", "XDG_STATE_HOME": str(elsewhere)}, {"GREENLIGHT_HOME": "", "XDG_STATE_HOME": ""}):
+        other = self.w.tmp / "other-root"
+        other.mkdir()
+        self.w.configure(roots=[self.w.root, other])
+        config = (self.w.ghome / "config.json").read_text()
+        xdg, home = self.w.tmp / "xdg" / "greenlight", self.w.home / ".local" / "state" / "greenlight"
+        for where, env in ((self.w.ghome, {}), (xdg, {"GREENLIGHT_HOME": "", "XDG_STATE_HOME": str(xdg.parent)}), (home, {"GREENLIGHT_HOME": None, "XDG_STATE_HOME": None})):
+            for d in (self.w.ghome, xdg, home):  # only one of the three says it
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "config.json").write_text(config if d == where else "{}")
+            for path in paths:
                 with self.subTest(path=str(path), env=env):
                     p = self.launch("projects", "list", python=path, **env)
                     self.assertEqual(p.returncode, 2)
@@ -310,13 +375,34 @@ class Launcher(Rule):
     def test_roots_the_launcher_cannot_read_stop_an_explicit_python(self):
         """JSON escapes are for a JSON parser, and there is none before Python runs."""
         config = self.w.ghome / "config.json"
-        config.write_text(config.read_text().replace("/", "\\/"))
+        plain = config.read_text()
         fake = self.fake(self.dir / "python3")
-        p = self.launch("projects", "list", python=fake)
-        self.assertEqual(p.returncode, 2)
-        self.assertIn("without backslashes", p.stderr)
-        self.assertNothingFakeRan()
-        self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
+        # the core resolves `gone/..` to the root, and the shell cannot; `..x` is only a name
+        for text in (plain.replace("/", "\\/"), plain.replace('/dev"', '/gone/../dev"'), plain.replace('/dev"', '/dev/gone/.."')):
+            self.assertNotEqual(text, plain)
+            config.write_text(text)
+            p = self.launch("projects", "list", python=fake)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("without backslashes or ..", p.stderr)
+            self.assertNothingFakeRan()
+            self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
+        config.write_text(plain.replace('/dev"', '/..x"'))
+        self.launch("projects", "list", python=fake)
+        self.assertTrue(self.canary.exists())
+
+    def test_the_core_checks_the_python_the_launcher_chose(self):
+        """Not what it resolves to: here a link inside a root leads to a Python outside."""
+        tools = self.w.root / "tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(PYTHON)
+        config = self.w.ghome / "config.json"
+        config.write_text(config.read_text().replace("/", "\\/"))
+        p = self.launch("register", "--repo", str(self.w.repo("a")), "--name", "alpha", launcher=self.places(tools))
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn(f"Python ({tools}/python3) is inside an authorized root", p.stderr)
+
+    def test_a_config_that_is_not_a_file_does_not_hang(self):
+        config = self.w.ghome / "config.json"
         config.unlink()
         os.mkfifo(config)
         self.launch(python=PYTHON)  # does not hang
@@ -336,7 +422,7 @@ class Launcher(Rule):
         self.assertEqual(self.launch(python=PYTHON).returncode, 0)
 
     def places(self, *dirs):
-        return self.launcher_with(f"dirs=({' '.join(executables.DIRS)})", f"dirs=({' '.join(map(str, dirs))})")
+        return self.launcher_with(f"dirs=({' '.join(executables.DIRS)})", f"dirs=({' '.join(shlex.quote(str(d)) for d in dirs)})")
 
     def test_an_untrusted_candidate_is_skipped_and_named(self):
         shared, good = self.dir / "shared", self.dir / "good"
@@ -361,8 +447,29 @@ class Launcher(Rule):
         p = self.launch(launcher=launcher)
         self.assertEqual(p.returncode, 2)
         self.assertIn("needs Python >= 3.11", p.stderr)
+        self.assertNotIn("is not an executable file", p.stderr)  # what does not exist is not worth a word
         (new / "python3.11").symlink_to(PYTHON)
         self.assertEqual(self.launch(launcher=launcher).returncode, 0)
+
+    def test_the_oldest_version_is_3_11(self):
+        program = self.dir / "python3"
+        for version, ok in (((3, 10, 99), False), ((3, 11, 0), True), ((4, 0, 0), True)):
+            program.write_text(f"#!/bin/sh\nexec {shlex.quote(PYTHON)} -c 'import sys; sys.version_info = {version}; exec(sys.argv[1])' \"$3\"\n")
+            program.chmod(0o755)
+            self.assertEqual("is not Python >= 3.11" in self.launch(python=program).stderr, not ok, version)
+
+    def test_no_module_comes_from_the_working_directory_or_the_user_site(self):
+        here = self.w.repo("a")
+        site = pathlib.Path(subprocess.run([PYTHON, "-c", "import site; print(site.getusersitepackages())"], env=self.w.env(), capture_output=True, text=True, check=True).stdout.strip())
+        self.assertTrue(site.is_relative_to(self.w.home), site)
+        site.mkdir(parents=True)
+        for path in (site / "usercustomize.py", *(here / f"{m}.py" for m in ("json", "argparse", "sqlite3", "greenlight_core"))):
+            path.write_text(f"open({str(self.canary)!r}, 'w')\n")
+        for python in (None, PYTHON):
+            p = self.launch("projects", "list", python=python, cwd=here)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNothingFakeRan()
+        self.assertFalse(list(self.w.tmp.glob("**/site-packages/__pycache__")))
 
     def test_a_link_to_the_launcher_runs_its_own_core(self):
         repo = self.w.repo("a")
