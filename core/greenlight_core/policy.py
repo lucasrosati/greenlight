@@ -9,6 +9,7 @@ Pure functions over documents; registry.py stores the inputs and recomputes the 
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -16,6 +17,7 @@ import hashlib
 import os
 import pathlib
 import re
+import stat
 
 from . import schema, strictjson
 
@@ -24,6 +26,10 @@ KINDS = ("global", "profile", "overrides")
 
 class PolicyError(ValueError):
     """An invalid, conflicting or widening policy document."""
+
+
+class Unavailable(RuntimeError):
+    """A policy document could not be read (exit code 2). It proves nothing about the document."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -112,30 +118,71 @@ def parse(contracts, kind, data: bytes) -> dict:
     return checked(contracts, kind, doc)
 
 
-def read(contracts, directory, profile, version) -> dict:
-    """The global policy and one profile version shipped with Greenlight."""
+def _absent(path) -> bool:
+    """Whether a name that could not be opened is known not to exist: its directory was listed without it."""
+    try:
+        return path.name not in os.listdir(path.parent)
+    except NotADirectoryError:
+        return True
+    except FileNotFoundError:
+        return _absent(path.parent)
+    except OSError:
+        return False
+
+
+def _bytes(kind, path) -> bytes:
+    """A policy file. PolicyError when it is not there or not a file, Unavailable when that cannot be told."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):  # some, like a socket, cannot even be opened
+            raise PolicyError(f"{kind}: {path.name} is not a regular file")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        if _absent(path):
+            raise PolicyError(f"{kind}: {path.name} does not exist") from None
+        raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
+    except OSError as e:
+        raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # replaced meanwhile
+            raise PolicyError(f"{kind}: {path.name} is not a regular file")
+        data = b""
+        while part := os.read(fd, 1 << 20):
+            data += part
+        return data
+    except OSError as e:
+        raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
+    finally:
+        with contextlib.suppress(OSError):  # everything needed was read, or the failure is already known
+            os.close(fd)
+
+
+def _shipped(contracts, directory, kind, profile, version) -> dict:
+    """One document shipped with Greenlight: the global policy, or one profile version."""
     directory = pathlib.Path(directory)
-
-    def load(kind, path):
-        try:
-            return parse(contracts, kind, path.read_bytes())
-        except OSError as e:
-            raise PolicyError(f"{kind}: {path.name} is not available ({e.strerror})") from None
-
+    if kind == "global":
+        return parse(contracts, kind, _bytes(kind, directory / "global.json"))
     names = contracts.schemas["project"]["properties"]["config"]["properties"]["profile"]["properties"]["name"]["enum"]
     if profile not in names:  # before it becomes part of a path
         raise PolicyError(f"profile: unknown profile {profile!r} (one of {', '.join(names)})")
-    doc = load("profile", directory / "profiles" / f"{profile}.v{version}.json")
+    doc = parse(contracts, kind, _bytes(kind, directory / "profiles" / f"{profile}.v{version}.json"))
     if (doc["name"], doc["version"]) != (profile, version):
         raise PolicyError(f"profile: {profile}.v{version}.json declares {doc['name']} version {doc['version']}")
-    return {"global": load("global", directory / "global.json"), "profile": doc}
+    return doc
+
+
+def read(contracts, directory, profile, version) -> dict:
+    """The global policy and one profile version shipped with Greenlight."""
+    return {kind: _shipped(contracts, directory, kind, profile, version) for kind in ("profile", "global")}
 
 
 def latest(directory) -> dict:
     """The newest version of every profile shipped with Greenlight, by name."""
-    found = [re.fullmatch(r"([a-z-]+)\.v([1-9][0-9]{0,5})\.json", n) for n in os.listdir(pathlib.Path(directory) / "profiles")]
+    try:
+        names = os.listdir(pathlib.Path(directory) / "profiles")
+    except OSError as e:
+        raise Unavailable(f"the profiles cannot be listed ({e.strerror})") from None
     versions = {}
-    for m in filter(None, found):
+    for m in filter(None, (re.fullmatch(r"([a-z-]+)\.v([1-9][0-9]{0,5})\.json", n) for n in names)):
         versions[m[1]] = max(int(m[2]), versions.get(m[1], 0))
     return versions
 
@@ -220,12 +267,21 @@ def refuse_reissued(current: dict, known: dict):
         raise PolicyError(f"profile: {p['name']} changed but still says version {p['version']}; a change needs a new version")
 
 
-def drift(contracts, directory, recorded: dict) -> list[str]:
-    """Doctor: why the policy in force is not the one recorded for a project ([] when it is)."""
-    p = recorded["profile"]
-    try:
-        current = read(contracts, directory, p["name"], p["version"])
-    except PolicyError as e:
-        return [f"policy: {e}"]
-    return [f"policy: {k} in force is not the one applied (version {recorded[k]['version']}, now version {current[k]['version']})"
-            for k in ("global", "profile") if current[k] != recorded[k]]
+def drift(contracts, directory, recorded: dict) -> tuple[list[str], str | None]:
+    """Doctor: (why the policy in force is not the one recorded for a project, what could not be checked or None).
+
+    Each document is compared on its own, so that a failure to read one never hides a difference in the other.
+    """
+    reasons, failures = [], []
+    for kind in ("global", "profile"):
+        try:
+            current = _shipped(contracts, directory, kind, recorded["profile"]["name"], recorded["profile"]["version"])
+        except Unavailable as e:
+            failures.append(f"policy: {e}")
+        except PolicyError as e:
+            reasons.append(f"policy: {e}")
+        else:
+            if current != recorded[kind]:
+                reasons.append(f"policy: {kind} in force is not the one applied (version {recorded[kind]['version']}, "
+                               f"now version {current['version']})")
+    return reasons, "; ".join(failures) or None

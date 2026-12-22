@@ -4,12 +4,13 @@ bootstrap discover, init --plan (P3).
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file, a missing
-or untrusted git or gh, an identity that could not be checked).
+or untrusted git or gh, an identity or a policy that could not be checked).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import pathlib
 import re
@@ -159,7 +160,9 @@ def cmd_doctor(a, env, home, validator):
         rec, inputs = store.get_config(a.project)
         reasons, unverified = identity.recheck(rec, roots, home, env)
         if inputs is not None:
-            reasons += policy.drift(validator, POLICY, inputs)
+            drift, unread = policy.drift(validator, POLICY, inputs)
+            reasons += drift
+            unverified = "; ".join(filter(None, (unverified, unread))) or None
         if unverified and not reasons:
             raise identity.unverified(rec, unverified)
         rec = store.record_doctor(rec, reasons)
@@ -179,10 +182,16 @@ def cmd_doctor(a, env, home, validator):
 
 def _read_overrides(home, validator, project_id):
     """The operator's file for exactly this project: never the target repository, the environment or the cwd."""
+    path = home / f"overrides-{project_id}.json"
+    if statefiles.check(path) is None:
+        with contextlib.suppress(OSError):
+            if path.name not in os.listdir(home):  # only a listing without it proves that there is none
+                return None
+        raise statefiles.StateError(f"whether state file {path} exists cannot be told")
     try:
-        data = statefiles.read(home / f"overrides-{project_id}.json")
-    except FileNotFoundError:
-        return None
+        data = statefiles.read(path)
+    except FileNotFoundError:  # not the same as never having had one
+        raise statefiles.StateError(f"state file {path} disappeared while it was being read") from None
     return policy.parse(validator, "overrides", data)
 
 
@@ -408,7 +417,7 @@ def main(argv=None) -> int:
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except (EnvError, executables.ProgramError, identity.Unverified, statefiles.StateError, schema.SchemaError) as e:
+    except (EnvError, executables.ProgramError, identity.Unverified, policy.Unavailable, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (bootstrap.BootstrapError, paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,

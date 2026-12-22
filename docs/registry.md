@@ -38,7 +38,7 @@ bin/greenlight doctor --project my-app [--json]     # re-validate; BLOCKED on dr
 
 Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, doctor failing);
 `2` usage or environment (no config, Python < 3.11, state inside a repository, a missing or untrusted program, an
-identity that [could not be verified](#what-doctor-records)).
+identity or a policy that [could not be verified](#what-doctor-records)).
 
 ## Programs Greenlight runs
 
@@ -169,7 +169,7 @@ Limits:
 | nothing differs, but something could not be checked | **nothing** | 2 |
 
 The third row is neither drift nor a pass. It covers `git` or `gh` failing, killed, missing or timing out, GitHub not
-reachable or refusing, and files that exist and cannot be read. The last recorded result stays as it was, with its own
+reachable or refusing, and files that exist and cannot be read, the [policy](policy.md#drift) included. The last recorded result stays as it was, with its own
 date. When one thing differs and another cannot be checked, the project is blocked for the first, and the output names
 the second in `unverified`. The remote is compared before GitHub is asked, so a changed remote blocks offline too.
 

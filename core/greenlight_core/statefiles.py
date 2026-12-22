@@ -37,6 +37,8 @@ def check(path) -> os.stat_result | None:
         st = os.lstat(path)
     except FileNotFoundError:
         return None
+    except OSError as e:
+        raise StateError(f"state file {path} could not be inspected ({e.strerror})") from None
     _refuse(path, st)
     return st
 
@@ -67,4 +69,7 @@ def open_checked(path, flags) -> int:
 def read(path) -> bytes:
     """The content of a state file (FileNotFoundError when it does not exist)."""
     with os.fdopen(open_checked(path, os.O_RDONLY), "rb") as f:
-        return f.read()
+        try:
+            return f.read()
+        except OSError as e:  # also "no such file": it was there
+            raise StateError(f"state file {path} could not be read ({e.strerror})") from None
