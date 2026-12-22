@@ -96,6 +96,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   operation_id TEXT NOT NULL REFERENCES bootstrap_operations(operation_id),
   step         TEXT NOT NULL,
   status       TEXT NOT NULL CHECK (status IN ('intent', 'staged', 'done', 'kept')),
+  access       TEXT,  -- staged: mode, owner and group of the file being replaced
   recorded_at  TEXT NOT NULL
 )""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
@@ -347,8 +348,8 @@ class Store:
         self._write_revision(rec, new, reason)
         return new
 
-    def _event(self, operation_id, step, status):
-        self.db.execute("INSERT INTO bootstrap_events VALUES (NULL, ?, ?, ?, ?)", (operation_id, step, status, ids.now()))
+    def _event(self, operation_id, step, status, access=None):
+        self.db.execute("INSERT INTO bootstrap_events VALUES (NULL, ?, ?, ?, ?, ?)", (operation_id, step, status, access, ids.now()))
 
     def begin_bootstrap(self, rec, kind, plan_hash, manifest=None, undoes=None) -> dict:
         """Record an operation before its first effect. The caller holds the project's lock."""
@@ -360,9 +361,9 @@ class Store:
                             (op, rec["project_id"], kind, plan_hash, manifest and strictjson.dumps(manifest), undoes, _actor(), ids.now()))
             return load_operations(self.db, self._onboarding(rec, "planned", plan_hash, f"bootstrap: {kind} started"))[2]
 
-    def bootstrap_event(self, operation_id, step, status):
+    def bootstrap_event(self, operation_id, step, status, access=None):
         with self.tx():
-            self._event(operation_id, step, status)
+            self._event(operation_id, step, status, access)
 
     def finish_bootstrap(self, op, project_id, shipped=None, overrides=None) -> dict:
         """The end of an operation and what it means for the record, in one transaction. A configuration is never undone."""
@@ -539,8 +540,8 @@ def _operations(conn, rec):
     for op_id, kind, plan_hash, manifest, undoes, actor, at in conn.execute(
             "SELECT operation_id, kind, plan_hash, manifest_json, undoes, actor, started_at FROM bootstrap_operations "
             "WHERE project_id = ? ORDER BY seq", (rec["project_id"],)).fetchall():
-        events = [dict(zip(("step", "status", "recorded_at"), e)) for e in
-                  conn.execute("SELECT step, status, recorded_at FROM bootstrap_events WHERE operation_id = ? ORDER BY seq", (op_id,))]
+        events = [dict(zip(("step", "status", "access", "recorded_at"), e)) for e in
+                  conn.execute("SELECT step, status, access, recorded_at FROM bootstrap_events WHERE operation_id = ? ORDER BY seq", (op_id,))]
         where = f"project {rec['alias']!r} is inconsistent: bootstrap operation {op_id}"
         try:
             manifest = manifest and strictjson.loads(manifest)
@@ -551,7 +552,7 @@ def _operations(conn, rec):
         if not fits:
             raise InconsistentRecord(f"{where} does not follow from the ones before it")
         op = {"operation_id": op_id, "kind": kind, "plan_hash": plan_hash, "manifest": manifest, "undoes": undoes, "actor": actor,
-              "started_at": at, "events": events, "last": {e["step"]: e["status"] for e in events}}
+              "started_at": at, "events": events, "last": {e["step"]: e["status"] for e in events}, "access": {e["step"]: e["access"] for e in events}}
         op["finished"] = op["last"].get("operation") == "done"
         ops.append(op)
         by_id[op_id] = op

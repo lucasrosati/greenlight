@@ -616,6 +616,8 @@ def checkout(rec, roots, home, env):
     root = rec["checkout_root"]
     try:
         fd = os.open(root, _DIR)
+    except (FileNotFoundError, NotADirectoryError):
+        raise Mismatch(f"the checkout of '{rec['alias']}' is not there any more") from None
     except OSError as e:
         raise BootstrapError(f"the checkout of '{rec['alias']}' cannot be opened ({e.strerror})") from None
     try:

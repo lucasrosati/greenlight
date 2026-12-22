@@ -298,6 +298,14 @@ class Brownfield(Base):
         self.undo(h)
         self.assertEqual(self.attributes(f), before)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_a_new_file_that_could_not_be_read_again_is_not_put_in_place(self):
+        subprocess.run(["/bin/chmod", "+a", "everyone deny read,file_inherit,only_inherit", self.repo], check=True)
+        before, h = self.tree(), self.hash()
+        self.assertIn("cannot be read", self.do(h=h, rc=1).stderr)
+        self.undo(h)
+        self.assertEqual(self.tree(), before)
+
     def test_the_group_is_preserved(self):
         self.files({"AGENTS.md": b"# Mine\n"})
         f = self.repo / "AGENTS.md"
@@ -511,6 +519,19 @@ class Separation(Base):
         self.assertIn("does not match its record", self.go("--verify", rc=1).stderr)
         self.assertEqual((self.onboarding(), self.record()["lifecycle"]), (("applied", h), "REGISTERED"))
 
+    def test_a_checkout_that_is_gone_is_not_verified(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        self.repo.rename(self.w.root / "moved")
+        self.go("--verify", rc=1)
+        self.assertEqual(self.onboarding(), ("applied", h))
+
+    def test_a_verification_that_cannot_be_recorded(self):
+        self.do()
+        with unittest.mock.patch.object(registry.Store, "record_verification", side_effect=sqlite3.OperationalError("database or disk is full")):
+            self.go("--verify", rc=2)
+
     def test_ready_is_out_of_reach(self):
         self.do()
         self.go("--verify")
@@ -556,6 +577,18 @@ class Rollback(Base):
         self.assertEqual((self.tree(), self.onboarding()), ({**trees[1], "Makefile": makefile}, ("applied", hashes[0])))
         self.undo(hashes[0])
         self.assertEqual((self.tree(), self.onboarding()), ({**trees[0], "Makefile": makefile}, ("none", None)))
+
+    def test_the_same_plan_applied_twice_is_undone_twice(self):
+        self.apply(check=True)
+        before, h = self.tree(), self.hash()
+        self.do(h=h)
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            (self.repo / name).unlink()
+        self.assertEqual(self.do(h=h)["action"], "applied")
+        self.assertEqual(self.undo(h)["onboarding"], "applied")
+        self.assertEqual(self.undo(h)["onboarding"], "none")
+        self.assertEqual(self.undo(h)["action"], "unchanged")
+        self.assertEqual(self.tree(), before)
 
     def test_an_edited_file_stops_the_whole_rollback(self):
         for edited in ("AGENTS.md", "CLAUDE.md"):
@@ -706,6 +739,10 @@ class Manifest(Base):
 
     def test_a_database_from_p3_is_used_as_it_is(self):
         self.sql(*(f"DROP TABLE bootstrap_{t}" for t in ("events", "operations")))
+        before = self.w.snapshot()
+        self.status()
+        self.hash()
+        self.assertEqual(self.w.snapshot(), before)
         self.do()
         self.assertEqual(self.onboarding()[0], "applied")
 
@@ -822,10 +859,42 @@ class Settling(unittest.TestCase):
 
     def test_other_permissions_are_an_edit(self):
         self.put(b"new", b"old")
-        before = os.stat(self.dir / self.TMP)
-        (self.dir / self.TMP).chmod(0o600 if stat.S_IMODE(before.st_mode) != 0o600 else 0o640)
-        onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append, before)
-        self.assertEqual((self.got(), self.log), ((b"old", None), ["intent"]))
+        for displaced in (b"old", b"new"):  # even when the content is what was planned
+            self.log.clear()
+            self.put(b"new", displaced)
+            (self.dir / self.TMP).chmod(0o640)
+            access = onboarding._access(os.stat(self.dir / self.TMP))
+            (self.dir / self.TMP).chmod(0o600)
+            onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.log.append, access)
+            self.assertEqual((self.got(), self.log), ((displaced, None), ["intent"]))
+            self.assertEqual(stat.S_IMODE((self.dir / "AGENTS.md").stat().st_mode), 0o600)
+
+    def test_stopped_while_settling_and_settled_again(self):
+        """Every call fails once, before or after its effect; the next attempt starts from what is recorded."""
+        change, removal = self.step(b"old", b"new"), self.step(b"old", None)
+        for step, target in ((change, b"new"), (change, None), (removal, None)):
+            for name in ("_rename", "log", "unlink"):
+                for effect in (False, True):
+                    with self.subTest(step=step.new, target=target, stopped_at=name, effect=effect):
+                        self.put(target, b"edit")
+                        self.log[:] = ["staged"]
+                        stop = [True]
+
+                        def stopping(real):
+                            def call(*a, **kw):
+                                if not stop:
+                                    return real(*a, **kw)
+                                stop.clear()
+                                if effect:
+                                    real(*a, **kw)
+                                raise OSError
+                            return call
+                        with unittest.mock.patch.object(onboarding, "_rename", stopping(onboarding._rename)) if name == "_rename" else \
+                                unittest.mock.patch.object(os, "unlink", stopping(os.unlink)) if name == "unlink" else contextlib.nullcontext(), \
+                                contextlib.suppress(OSError):
+                            onboarding._settle(self.fd, step, self.TMP, "staged", stopping(self.log.append) if name == "log" else self.log.append)
+                        onboarding._settle(self.fd, step, self.TMP, self.log[-1], self.log.append)
+                        self.assertEqual(self.got(), (b"edit", None))
 
     def test_an_edit_while_putting_back_is_kept_too(self):
         self.put(b"new", b"edit")
@@ -852,6 +921,14 @@ class Settling(unittest.TestCase):
                 onboarding._write(self.fd, step, self.TMP, b"new", 0o022)
         self.assertFalse(outside.exists())
         self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_an_acl_that_cannot_be_read_is_an_error(self):
+        self.put(b"old", b"new")
+        to = os.open(self.dir / self.TMP, os.O_RDWR)
+        self.addCleanup(os.close, to)
+        with self.assertRaises(OSError):
+            onboarding._copy_acl(9999, to)
 
     def test_a_rename_never_replaces(self):
         self.put(b"old", b"new")
@@ -1247,6 +1324,40 @@ class Raced(Faults):
             if pending:
                 self.finish(*ROLLBACK, self.h, "--keep-changed")
                 self.assertEqual(set(self.tree()), set(self.before) - {"AGENTS.md"})
+
+    def test_what_was_undone_by_hand_after_a_kill_is_not_done_again(self):
+        original, stopped = self.before["AGENTS.md"][1], 0
+        for _ in self.each_point(self.kill, *APPLY, self.h, least=26):
+            _, (_, pending) = self.pending()
+            written = (self.repo / "AGENTS.md").read_bytes() != original
+            if not (pending and written):
+                continue
+            stopped += 1
+            created = (self.repo / "CLAUDE.md").exists()
+            (self.repo / "CLAUDE.md").unlink() if created else (self.repo / "AGENTS.md").write_bytes(original)
+            tree = {n: v for n, v in self.tree().items() if not n.startswith(".greenlight-")}
+            self.assertIn("CLAUDE.md" if created else "AGENTS.md", self.finish(*APPLY, self.h, rc=1))
+            self.assertEqual(self.tree(), tree)
+            self.finish(*ROLLBACK, self.h)
+            self.undone()
+        self.assertGreater(stopped, 8)
+
+    def test_permissions_changed_just_before_a_kill(self):
+        """Between the last look and the exchange, which is where only the record can tell."""
+        (self.repo / "AGENTS.md").chmod(0o644)
+        self.before = self.tree()
+        self.save()
+        real = onboarding._rename
+
+        def rename(*a):
+            os.chmod(self.repo / "AGENTS.md", 0o600)
+            real(*a)
+            os.kill(os.getpid(), signal.SIGKILL)
+        with unittest.mock.patch.object(onboarding, "_rename", rename):
+            self.child(self.kill, 0, *APPLY, self.h)
+        self.finish(*APPLY, self.h)
+        self.assertEqual(stat.S_IMODE((self.repo / "AGENTS.md").stat().st_mode), 0o600)
+        self.assertEqual((self.repo / "AGENTS.md").read_text().count(BEGIN), 1)
 
     def test_the_operator_writes_the_same_content_meanwhile(self):
         """Then the file is the operator's: a rollback does not remove it."""

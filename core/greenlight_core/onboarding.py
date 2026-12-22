@@ -115,21 +115,21 @@ def _refusal(fd, step) -> str | None:
     return None
 
 
-def _access(st):
-    return st.st_mode, st.st_uid, st.st_gid
+def _access(st) -> str:
+    return f"{st.st_mode:o} {st.st_uid} {st.st_gid}"
 
 
-def _settle(fd, step, tmp, status, log, before=None):
+def _settle(fd, step, tmp, status, log, access=None):
     """Decide about the file beside the artifact, if there is one: remove what is Greenlight's, put back what is not.
 
-    `before` is what the replaced file was when its metadata was copied, when that is known. The status goes back to
-    `intent` whenever what is in place now is not what Greenlight wrote.
+    `access` is the _access() the replaced file had, and so the new one. The status goes back to `intent` when what is
+    in place is not what Greenlight wrote; only after it is, or an interruption would take an edit for a leftover.
     """
     there = _digest(fd, tmp)
     if there is None:
         return
     now = _digest(fd, step.path)
-    if there == step.old and before and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != _access(before):
+    if status == "staged" and there in (step.old, step.new) and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
         there = "has other permissions"
     if status != "staged":
         pass  # not finished, never in place
@@ -138,14 +138,16 @@ def _settle(fd, step, tmp, status, log, before=None):
     elif there == step.old:
         pass  # what was replaced, as expected
     elif now is None:
-        log("intent")
         _rename(fd, tmp, step.path, _NEW_NAME)
+        os.fsync(fd)
+        log("intent")
         return
     elif now == step.new:  # something else was replaced: an edit made in the meantime
-        log("intent")
         _rename(fd, tmp, step.path, _SWAP)
+        os.fsync(fd)
         if _digest(fd, tmp) != step.new:
             raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}, to be compared by hand")
+        log("intent")
     else:
         raise bootstrap.BootstrapError(f"{step.path} changed twice; an earlier edit of it is in {tmp}, to be compared by hand")
     os.unlink(tmp, dir_fd=fd)
@@ -191,13 +193,16 @@ def _take(fd, step, tmp, data, umask, log):
             before = _write(fd, step, tmp, data, umask)
         except FileNotFoundError:  # the artifact was removed in the meantime, and nothing was created yet
             return
+        if _digest(fd, tmp) != step.new:  # an ACL of the directory can forbid it
+            raise bootstrap.BootstrapError(f"the new {step.path} cannot be read back; it was not put in place")
         source, target, flag = tmp, step.path, _NEW_NAME if step.old is None else _SWAP
-    log("staged")
+    access = before and _access(before)
+    log("staged", access)
     if before is None or _same(fd, step.path, before):
         with contextlib.suppress(FileExistsError, FileNotFoundError):  # created or removed in the meantime: seen below
             _rename(fd, source, target, flag)
         os.fsync(fd)
-    _settle(fd, step, tmp, "staged", log, before)
+    _settle(fd, step, tmp, "staged", log, access)
 
 
 # ------------------------------------------------------------------------------------------ one operation
@@ -226,15 +231,26 @@ def manifest(fd, plan) -> dict:
     return {"kind": "bootstrap-manifest", "schema_version": 1, "plan": plan, "replaced": replaced}
 
 
-def check(fd, todo, keep=False):
+def _finished(op, step) -> bool:
+    """Whether this operation is past the step: then any other state of the file is someone's decision.
+
+    A new file that is `staged`, with nothing beside it any more, was put in place. A removal shows no such trace.
+    """
+    status = op["last"].get(step.path)
+    return status in ("done", "kept") or status == "staged" and step.new is not None
+
+
+def check(fd, todo, keep=False, op=None):
     """Refuse, before the first of these steps, what would stop at one of them."""
     wrong = []
     for s in todo:
         now = _digest(fd, s.path)
-        if now == s.old:
+        if now == s.new:
+            continue
+        if now == s.old and not (op and _finished(op, s)):
             why = _refusal(fd, s)
         else:
-            why = None if now == s.new or keep else "was changed by someone else"
+            why = None if keep else "was changed by someone else"
         if why:
             wrong.append(f"{s.path} {why}")
     if wrong:
@@ -242,16 +258,16 @@ def check(fd, todo, keep=False):
 
 
 def _log(store, op, step):
-    def log(status):
-        store.bootstrap_event(op["operation_id"], step.path, status)
-        op["last"][step.path] = status
+    def log(status, access=None):
+        store.bootstrap_event(op["operation_id"], step.path, status, access)
+        op["last"][step.path], op["access"][step.path] = status, access
     return log
 
 
 def settle(store, op, fd, todo):
     """Clear what an interrupted operation left beside the artifacts."""
     for s in todo:
-        _settle(fd, s, _beside(op, s), op["last"].get(s.path), _log(store, op, s))
+        _settle(fd, s, _beside(op, s), op["last"].get(s.path), _log(store, op, s), op["access"].get(s.path))
 
 
 def _wrote(op, path) -> bool:
@@ -271,12 +287,12 @@ def perform(store, op, fd, todo, umask, keep=False) -> dict:
     """Take every step that is not taken yet; {path: done, or kept when it is someone else's}."""
     out = {}
     settle(store, op, fd, todo)
-    check(fd, todo, keep)
+    check(fd, todo, keep, op)
     for s in todo:
         log = _log(store, op, s)
         with contextlib.suppress(bootstrap._Unusable):  # not a plain file any more: seen below
             old = bootstrap._read(fd, s.path)
-            if _sha256(old) == s.old:
+            if _sha256(old) == s.old and not _finished(op, s):
                 data = s.make(old)
                 if _sha256(data) != s.new:
                     raise registry.InconsistentRecord(f"the stored plan does not give the {s.path} it promises")

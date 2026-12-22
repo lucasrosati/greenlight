@@ -133,7 +133,8 @@ operation stays **unfinished**: `onboarding.state` is `planned`, `bootstrap stat
 - the same `--apply --plan-hash` again finishes it, if the inputs of the plan are still the same;
 - `--rollback --plan-hash` undoes what was written.
 
-What to do is decided from the content on the disk, compared with the digests of the plan. An interrupted rollback is
+What to do is decided from the content on the disk, compared with the digests of the plan. A file you changed, removed or put
+back after Greenlight wrote it is not written again: the operation stops, and `--rollback` closes it. An interrupted rollback is
 finished by the same command.
 
 ### Rollback
