@@ -79,10 +79,9 @@ def _copy_metadata(src, to):
         _copy_acl(src, to)
         _libc("fcopyfile", src, to, None, ctypes.c_uint(_XATTR))
     else:
-        names = os.listxattr(src)
-        if _POSIX_ACL not in names and _POSIX_ACL in os.listxattr(to):  # inherited from the directory
+        if _POSIX_ACL in os.listxattr(to):  # inherited from the directory
             os.removexattr(to, _POSIX_ACL)
-        for a in names:
+        for a in os.listxattr(src):
             os.setxattr(to, a, os.getxattr(src, a))
 
 
@@ -125,18 +124,21 @@ def _settle(fd, step, tmp, status, log, access=None):
     `access` is the _access() the replaced file had, and so the new one. Each status is recorded before the effect that
     would otherwise be read wrongly after an interruption.
     """
-    placed = status in ("staged", "displaced")
-    there = _digest(fd, tmp)
+    def beside():
+        digest = _digest(fd, tmp)
+        if digest in (step.old, step.new) and digest and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
+            return "has other permissions"
+        return digest
+
+    there = beside()
     if there is None:
         return
     now = _digest(fd, step.path)
-    if placed and there in (step.old, step.new) and access and _access(os.stat(tmp, dir_fd=fd, follow_symlinks=False)) != access:
-        there = "has other permissions"
-    if not placed:
+    if status not in ("staged", "displaced"):
         pass  # not finished, never in place; or a removal that is done
     elif there == step.new:  # complete, but not in place, or in the place of an equal one
         log("intent")
-    elif there == step.old:
+    elif there == step.old and status == "staged":
         if step.new is None:  # as expected, and that was all: one made again from now on is not Greenlight's
             log("done")
     elif now is None:  # something else was replaced or removed: an edit made in the meantime
@@ -148,7 +150,7 @@ def _settle(fd, step, tmp, status, log, access=None):
         log("displaced", access)
         _rename(fd, tmp, step.path, _SWAP)
         os.fsync(fd)
-        if _digest(fd, tmp) != step.new:
+        if beside() != step.new:
             raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}: compare them, and move that one away")
     else:
         raise bootstrap.BootstrapError(f"{step.path} changed twice; an earlier edit of it is in {tmp}: compare them, and move that one away")

@@ -863,6 +863,7 @@ class Settling(unittest.TestCase):
                 (change, "staged", None, edit, edit, ["displaced"]),
                 (change, "displaced", new, edit, edit, ["displaced"]),
                 (change, "displaced", edit, new, edit, ["intent"]),
+                (change, "displaced", edit, old, "refused", []),  # a second edit, back to what it was
                 (change, "staged", other, edit, "refused", []),
                 (removal, "staged", None, old, None, ["done"]),
                 (removal, "done", old, old, old, []),
@@ -931,6 +932,19 @@ class Settling(unittest.TestCase):
         with unittest.mock.patch.object(onboarding, "_rename", rename), self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
             onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note)
         self.assertEqual(self.got(), (b"edit", b"new, edited"))
+
+    def test_permissions_changed_while_putting_back_are_kept_too(self):
+        self.put(b"new", b"edit")
+        (self.dir / "AGENTS.md").chmod(0o640)
+        access, real = onboarding._access(os.stat(self.dir / "AGENTS.md")), onboarding._rename
+
+        def rename(*a):
+            (self.dir / "AGENTS.md").chmod(0o600)
+            real(*a)
+        for _ in range(2):  # and the next attempt does not remove it either
+            with unittest.mock.patch.object(onboarding, "_rename", rename), self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
+                onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, self.log[-1] if self.log else "staged", self.note, access)
+            self.assertEqual(self.got(), (b"edit", b"new"))
 
     def test_writing_uses_a_name_that_is_free_and_leaves_no_descriptor(self):
         step = self.step(b"old", b"new")
