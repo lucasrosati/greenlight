@@ -22,7 +22,7 @@ import stat
 import tomllib
 import typing
 
-from . import gitio, identity, policy, strictjson
+from . import executables, gitio, identity, policy, strictjson
 
 MAX_DEPTH = 2  # apps/web is a component; anything deeper is not looked at
 MAX_BYTES = 1 << 20
@@ -635,12 +635,25 @@ def _has_block(data) -> bool:
         return False
 
 
+def _listed(fd) -> list[str]:
+    return os.listdir(fd)
+
+
+def _confirmed(fd, name) -> bool:
+    """Whether a file that could not be opened as if it were not there is absent: only a listing without it says so."""
+    try:
+        return name not in _listed(fd)
+    except OSError:
+        return False
+
+
 def artifacts(fd, commands, base_branch) -> list[Seen]:
     out = []
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
             data = _read(fd, path)
-            out.append(Seen(_edit(path, data, block, managed), block=managed and _has_block(data)))
+            read = data is not None or _confirmed(fd, path)
+            out.append(Seen(_edit(path, data, block, managed), read, managed and _has_block(data)))
         except _Unusable as e:
             out.append(Seen(_entry(path, "skip", str(e)), read=not isinstance(e, _Unreadable)))
         except OSError as e:
@@ -722,7 +735,7 @@ def inspect(rec, fd, env) -> tuple[list[str], list[Seen]]:
     try:
         commands = _discovery(rec, fd, env, unread)["commands"]
         unread = [f"{path} cannot be read" for path in dict.fromkeys(unread)]
-    except (BootstrapError, gitio.GitError) as e:
+    except (BootstrapError, gitio.GitError, executables.ProgramError) as e:
         unread = [str(e)]
     with _reading(rec):
         seen = artifacts(fd, commands, rec["base_branch"])

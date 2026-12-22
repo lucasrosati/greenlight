@@ -487,18 +487,20 @@ def _evidence(seen, incomplete):
     return wrong, unread
 
 
-def _configuration(store, home, validator, rec, inputs):
-    """(why the applied configuration is not the current one, why that cannot be told or None)."""
+def _configuration(home, validator, rec, inputs):
+    """(why the applied configuration is not the current one, what could not be checked). Each input on its own."""
+    if inputs is None:
+        return ["no configuration is applied"], []
+    wrong, unknown = policy.drift(validator, POLICY, inputs)
+    unknown = [unknown] if unknown else []
     try:
-        overrides = _read_overrides(home, validator, rec["project_id"])
-        now = _option(store.db, validator, rec, inputs["profile"]["name"], inputs["profile"]["version"], overrides)
+        if _read_overrides(home, validator, rec["project_id"]) != inputs["overrides"]:
+            wrong.append("the overrides are not the ones that were applied: run config apply")
     except (policy.Unavailable, statefiles.StateError) as e:
-        return [], str(e)
+        unknown.append(str(e))
     except policy.PolicyError as e:
-        return [f"the overrides: {e}"], None
-    if now["action"] == "refused":
-        return [f"the configuration: {now['reason']}"], None
-    return ["the configuration is not the one the policy and the overrides give now"] if now["action"] == "apply" else [], None
+        wrong.append(f"the overrides: {e}")
+    return wrong, unknown
 
 
 def cmd_init_verify(a, env, home, validator):
@@ -514,19 +516,22 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
+        reasons, unverified = _configuration(home, validator, rec, inputs)
+        reasons += [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]]
+        seen = []
         try:
             with bootstrap.checkout(rec, roots, home, env) as fd:
-                unverified, seen = bootstrap.inspect(rec, fd, env)
+                incomplete, seen = bootstrap.inspect(rec, fd, env)
         except bootstrap.Mismatch as e:
-            reasons, unverified, seen = [str(e)], [], []
+            reasons.append(str(e))
+        except identity.Unverified as e:
+            unverified.append(e.why)
         except bootstrap.BootstrapError as e:
-            raise identity.unverified(rec, str(e)) from None
+            unverified.append(str(e))
         else:
-            reasons, unread = _evidence(seen, bool(unverified))
-            unverified += [f"{path} cannot be read" for path in unread]
-            wrong, unknown = _configuration(store, home, validator, rec, inputs)
-            reasons += wrong + [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]]
-            unverified += [unknown] if unknown else []
+            wrong, unread = _evidence(seen, bool(incomplete))
+            reasons += wrong
+            unverified += incomplete + [f"{path} cannot be read" for path in unread]
         if unverified and not reasons:
             raise identity.unverified(rec, "; ".join(unverified))
         with _recording("the verification"):

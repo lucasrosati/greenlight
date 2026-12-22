@@ -131,7 +131,7 @@ def _flags(f) -> int:
     """The flags that someone sets on an open file (chflags, chattr). There are others, which say how it is stored."""
     if not _MAC:
         try:
-            return struct.unpack("l", fcntl.ioctl(f, _GETFLAGS, struct.pack("l", 0)))[0] & 0xfb  # all of the first eight but "compressed"
+            return struct.unpack("l", fcntl.ioctl(f, _GETFLAGS, struct.pack("l", 0)))[0] & 0x1000fb  # all of the first eight but "compressed", and verity
         except OSError as e:
             if e.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
                 return 0  # this filesystem has none
@@ -151,7 +151,7 @@ def _refusal(fd, step) -> str | None:
     try:
         if os.fstat(f).st_uid != os.geteuid():
             return "belongs to another user"
-        if _flags(f):
+        if step.new is not None and _flags(f):  # one to be removed has only what it was given, or it is not removed
             return "has file flags, which would be lost"
     finally:
         os.close(f)
@@ -184,10 +184,14 @@ def _settle(fd, step, tmp, status, log, access=None):
     the effect that would otherwise be read wrongly after an interruption.
     """
     def beside():
+        try:
+            before = os.stat(tmp, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
         digest = _digest(fd, tmp)
-        if digest in (step.old, step.new) and digest and access and _access(fd, tmp) != access:
+        if digest in (step.old, step.new) and access and _access(fd, tmp) != access:
             return "has other permissions"
-        return digest
+        return digest if _same(fd, tmp, before) else "is being changed"
 
     there = beside()
     if there is None:

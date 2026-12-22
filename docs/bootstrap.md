@@ -197,7 +197,7 @@ Overrides that were read and are not valid are a difference: they are not the on
 
 A proven difference is recorded also when something else could not be read, and the message names both. A block of `AGENTS.md` that differs while discovery is incomplete, because a manifest
 could not be read, is no proof, because the commands in it come from the manifests. `verified` says that the artifacts are there; whether the commands they name work is not tested.
-A manifest that discovery does not use, because it is not valid or too large, is a question of the plan, which you answered when you reviewed it; it does not stop the verification.
+A manifest that discovery does not use, because it is not valid, too large, or has another hard link, is a question of the plan, which you answered when you reviewed it; it does not stop the verification. If it became so later, the plan would write another block now, and that is a difference.
 A new configuration takes `verified` back to `applied`. None of this blocks the project.
 
 ### The lifecycle stays `REGISTERED`

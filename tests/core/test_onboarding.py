@@ -26,7 +26,7 @@ import unittest
 import unittest.mock
 import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once here, not in every fork
 
-from greenlight_core import bootstrap, cli, identity, onboarding, registry
+from greenlight_core import bootstrap, cli, executables, identity, onboarding, registry
 from support import CLI
 from test_bootstrap_cli import Base as BootstrapBase
 from test_discover import GREENFIELD
@@ -740,7 +740,7 @@ class Verification(Base):
         self.go("--verify", rc=2)
         self.assertEqual(self.onboarding(), ("verified", h))
         (self.repo / "CLAUDE.md").unlink()
-        self.differs(h, "CLAUDE.md", "not checked: profile: cli.v1.json cannot be read")
+        self.differs(h, "CLAUDE.md", "not checked: policy: profile: cli.v1.json cannot be read")
 
     def test_overrides_that_are_not_valid_are_a_difference_and_unreadable_ones_are_not(self):
         h = self.hash()
@@ -829,7 +829,67 @@ class Verification(Base):
         (copy / "policy/profiles/web-react.v1.json").chmod(0)
         self.assertEqual(self.go("--verify")["onboarding"], "verified")
         self.overrides(self.a, limits={"max_attempts": 1})
-        self.differs(h, "configuration")
+        self.differs(h, "overrides", absent=["not checked"])
+
+    def test_no_part_of_the_configuration_hides_another(self):
+        copy = self.w.own_checkout()
+        h = self.hash()
+        self.do(h=h)
+        profile, shipped = copy / "policy/profiles/cli.v1.json", copy / "policy/global.json"
+        original = json.loads(shipped.read_text())
+        for what, change in {"overrides": lambda: self.overrides(self.a, limits={"max_attempts": 1}),
+                             "global": lambda: shipped.write_text(json.dumps({**original, "version": 2}))}.items():
+            with self.subTest(what):
+                self.go("--verify")
+                change()
+                profile.chmod(0)
+                self.differs(h, what, "cli.v1.json cannot be read")
+                profile.chmod(0o644)
+                shipped.write_text(json.dumps(original))
+                self.overrides_path(self.a).unlink(missing_ok=True)
+
+    def test_an_identity_that_cannot_be_checked_does_not_hide_the_configuration(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        err = self.go("--verify", rc=2, SHIM_NODE_IDS="{}").stderr
+        self.assertEqual(err.count("could not be verified"), 1)
+        self.overrides_path(self.a).write_text("{")
+        err = self.go("--verify", rc=1, SHIM_NODE_IDS="{}").stderr
+        self.assertIn("overrides", err)
+        self.assertIn("node_id", err)
+        self.assertEqual(self.onboarding(), ("applied", h))
+
+    def test_a_git_that_does_not_start_does_not_hide_an_artifact(self):
+        h, real = self.hash(), bootstrap.gitio.git
+        self.do(h=h)
+        self.go("--verify")
+
+        def git(args, *a, **kw):
+            if "for-each-ref" in args:
+                raise executables.ProgramError("git is not there")
+            return real(args, *a, **kw)
+        with unittest.mock.patch.object(bootstrap.gitio, "git", git):
+            self.go("--verify", rc=2)
+            (self.repo / "CLAUDE.md").unlink()
+            self.differs(h, "CLAUDE.md", "git is not there")
+
+    def test_only_a_listing_without_the_name_proves_that_a_file_is_absent(self):
+        h, real_open = self.hash(), os.open
+        self.do(h=h)
+        self.go("--verify")
+
+        def opened(path, *a, **kw):
+            if path == "AGENTS.md":
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+            return real_open(path, *a, **kw)
+        with unittest.mock.patch.object(os, "open", opened):
+            self.go("--verify", rc=2)
+        self.assertEqual(self.onboarding(), ("verified", h))
+        (self.repo / "AGENTS.md").unlink()
+        with unittest.mock.patch.object(bootstrap, "_listed", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.go("--verify", rc=2)
+        self.differs(h, "AGENTS.md: does not have")
 
     def test_a_blocked_project_is_not_verified(self):
         h = self.hash()
@@ -1421,6 +1481,29 @@ class Settling(unittest.TestCase):
                 onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, self.log[-1] if self.log else "staged", self.note, access)
             self.assertEqual(self.got(), (b"edit", b"new"))
 
+    def test_a_file_that_changes_while_it_is_looked_at_is_not_removed(self):
+        self.put(None, b"old")
+        access, real = onboarding._access(self.fd, self.TMP), onboarding._access
+
+        def looked(fd, name):
+            answer = real(fd, name)
+            (self.dir / name).chmod(0o600)  # what was read is not so any more
+            return answer
+        time.sleep(0.02)
+        with unittest.mock.patch.object(onboarding, "_access", looked):
+            onboarding._settle(self.fd, self.step(b"old", None), self.TMP, "staged", self.note, access)
+        self.assertEqual((self.got(), self.log), ((b"old", None), ["displaced"]))
+        self.assertEqual(stat.S_IMODE((self.dir / "AGENTS.md").stat().st_mode), 0o600)
+
+    def test_a_flag_that_greenlight_gave_it_does_not_keep_a_file(self):
+        """A file created in a directory with chattr +d has the flag from the start."""
+        self.put(b"old", None)
+        with unittest.mock.patch.object(onboarding, "_flags", lambda f: 0x40):
+            access = onboarding._access(self.fd, "AGENTS.md")
+            onboarding.check(self.fd, [self.step(b"old", None)._replace(access=access)])
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "flags"):
+                onboarding.check(self.fd, [self.step(b"old", b"new")])
+
     def test_what_cannot_go_back_is_said(self):
         self.put(None, b"edit")
         for _ in range(2):
@@ -1495,7 +1578,7 @@ class Settling(unittest.TestCase):
             if sys.platform == "darwin":
                 return unittest.mock.patch.object(os, "fstat", lambda f: unittest.mock.Mock(st_flags=value))
             return unittest.mock.patch.object(fcntl, "ioctl", lambda f, request, buffer: struct.pack("l", value))
-        names = {"immutable": 0x10, "append only": 0x20, "no dump": 0x40, "no atime": 0x80, "sync": 0x8}
+        names = {"immutable": 0x10, "append only": 0x20, "no dump": 0x40, "no atime": 0x80, "sync": 0x8, "verity": 0x100000}
         if sys.platform == "darwin":
             names = {n: getattr(stat, n) for n in ("UF_NODUMP", "UF_IMMUTABLE", "UF_APPEND", "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND")}
         for name, value in names.items():
