@@ -247,6 +247,20 @@ class Ambiguity(Tree):
             self.assertEqual(self.recommended({**many, "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"})[1], "mobile")
             self.assertIn("App.xcodeproj: is another repository; not looked at", self.fresh({**GREENFIELD["cli"], **many, "App.xcodeproj/.git": ""})["gaps"])
 
+    def test_an_xcode_project_is_not_read_when_its_git_cannot_be_checked(self):
+        self.write({**GREENFIELD["cli"], "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 18.0;"})
+        real = os.stat
+
+        def failing(path, *a, **kw):
+            if path == ".git":
+                raise OSError(5, "Input/output error")
+            return real(path, *a, **kw)
+        with unittest.mock.patch.object(os, "stat", failing):
+            d = self.discover()
+        self.assertEqual([f["path"] for f in d["files"]], ["go.mod"])
+        self.assertEqual(d["recommendation"], {"status": "ambiguous", "profile": None, "candidates": ["cli"],
+                                               "questions": ["App.xcodeproj: cannot be inspected; not looked at"]})
+
     def test_an_xcode_project_that_cannot_be_inspected_is_a_question(self):
         self.write({**GREENFIELD["cli"], "App.xcodeproj/.git": ""})
         (self.root / "App.xcodeproj").chmod(0o400)

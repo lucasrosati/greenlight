@@ -177,8 +177,10 @@ class _Scan:
     def xcode(self, fd, path, native):
         try:
             os.stat(".git", dir_fd=fd, follow_symlinks=False)
-        except OSError:  # usually absent; when it cannot be known, the project file cannot be opened either
+        except FileNotFoundError:
             self.marked(fd, path, "project.pbxproj", "xcode", native)
+        except OSError:
+            self.questions.append(f"{path}: cannot be inspected; not looked at")
         else:
             self.gaps.append(f"{path}: is another repository; not looked at")
 
