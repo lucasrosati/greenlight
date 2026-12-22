@@ -272,6 +272,14 @@ class Disk(Case):
             with unittest.mock.patch.object(os, "open", lambda p, *a, other=other, **kw: other() if str(p) == str(self.policy / GLOBAL) else real(p, *a, **kw)):
                 self.assertEqual(policy.drift(V, self.policy, inputs), (["policy: global: global.json is not a regular file"], None))
 
+    def test_a_pipe_put_there_after_the_look_does_not_hang(self):
+        path, real = self.policy / GLOBAL, os.stat
+        inputs, before = self.inputs(), os.stat(path)
+        path.unlink()
+        os.mkfifo(path)
+        with unittest.mock.patch.object(os, "stat", lambda p, *a, **kw: before if str(p) == str(path) else real(p, *a, **kw)):
+            self.assertEqual(policy.drift(V, self.policy, inputs), (["policy: global: global.json is not a regular file"], None))
+
     def test_an_error_on_closing_hides_nothing(self):
         inputs = self.inputs()
         self.edit(CLI, restrict={})
