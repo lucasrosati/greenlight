@@ -4,7 +4,7 @@ bootstrap discover, init --plan (P3).
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file, a missing
-or untrusted git or gh, an identity that could not be checked).
+or untrusted git or gh, an identity or a policy that could not be checked).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
@@ -159,7 +159,9 @@ def cmd_doctor(a, env, home, validator):
         rec, inputs = store.get_config(a.project)
         reasons, unverified = identity.recheck(rec, roots, home, env)
         if inputs is not None:
-            reasons += policy.drift(validator, POLICY, inputs)
+            drift, unread = policy.drift(validator, POLICY, inputs)
+            reasons += drift
+            unverified = "; ".join(filter(None, (unverified, unread))) or None
         if unverified and not reasons:
             raise identity.unverified(rec, unverified)
         rec = store.record_doctor(rec, reasons)
@@ -408,7 +410,7 @@ def main(argv=None) -> int:
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except (EnvError, executables.ProgramError, identity.Unverified, statefiles.StateError, schema.SchemaError) as e:
+    except (EnvError, executables.ProgramError, identity.Unverified, policy.Unavailable, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (bootstrap.BootstrapError, paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,

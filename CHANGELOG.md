@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed (#22, P3.2):** a policy document that exists and could not be read (permission, I/O) is no longer recorded by
+  `doctor` as drift. Nothing is recorded, it is not a pass, and the command exits 2; `config apply`, `init --plan` and
+  `bootstrap discover` do the same. Each document is now compared on its own, so a proven difference in one still
+  blocks when the other cannot be read. See [docs/policy.md](docs/policy.md#drift).
 - **Security (#20, P3.1):** `bin/greenlight` and the core no longer look for bash, Python, `git`, `gh` or any helper in
   the caller's `PATH`. They use a fixed list of places or an explicit absolute path (`GREENLIGHT_PYTHON`,
   `GREENLIGHT_GIT`, `GH_BIN`), and every file, directory and link on the way must belong to root or the user, not be

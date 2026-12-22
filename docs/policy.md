@@ -97,7 +97,19 @@ sets (capabilities, checks) are sorted first, so neither formatting nor order ch
 ## Drift
 
 For a configured project, `doctor` compares the global policy and the profile in force with the ones
-applied. If either changed, disappeared or is invalid, the project becomes `BLOCKED`, with reasons.
+applied, each on its own. If either is proved to be another one, the project becomes `BLOCKED`, with reasons:
+
+| Observed | It is |
+|---|---|
+| read, and the content differs, is invalid, or declares another name or version | drift |
+| not in its directory, which could be listed; or not a regular file | drift |
+| it exists and cannot be opened or read (permission, I/O, a link that leads nowhere), or its directory cannot be listed | not verified |
+
+What is not verified is neither drift nor a pass: with no difference proved, nothing is recorded and `doctor` exits 2
+([registry.md](registry.md#what-doctor-records)). A failure in one document never hides a difference in the other.
+`config apply`, `init --plan` and `bootstrap discover` also exit 2 when a policy document, or the operator's overrides
+file, exists and cannot be read. Nothing is applied, and it is never taken for "no overrides".
+
 `config apply` on a `BLOCKED` project is allowed and keeps it `BLOCKED`: unblocking is not available yet.
 
 **After upgrading Greenlight to a new global policy version, run `config apply` for each project before
@@ -111,6 +123,8 @@ capability, and `config show` reports `"configured": false`.
 - A configuration that is tighter than intended cannot be loosened until approvals exist. Use `--plan` first.
 - Agents cannot be switched per project: that needs a new global policy version and, for a project already
   configured, an approval.
+- A document that is missing or half written while Greenlight itself is being updated is read as it is, and that is
+  drift. Do not run `doctor` during an update of its checkout.
 - `doctor` reads the policy files one after the other. Someone swapping them during that moment can hide a
   change from that run, not from the next one.
 - Whoever can write `$GREENLIGHT_HOME` or Greenlight's own checkout as the same OS user can forge a

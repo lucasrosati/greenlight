@@ -52,7 +52,8 @@ monotonicity against an independent oracle, hashes, drift, tampered rows and iso
 hostile repositories, what is opened and started (audit hook), plan staleness and isolation.
 `test_executables.py` covers which programs may run: the same cases against the rule in bash (the launcher) and in
 Python (the core), and fake programs in every place a careless lookup would find them.
-`test_doctor.py` covers what is a proof and what is only a failure to check.
+`test_doctor.py` (identity) and `test_policy_verification.py` (policy) cover what is a proof and what is only a failure
+to check.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
