@@ -1050,12 +1050,14 @@ class Rollback(Base):
     def attributes(self, name):
         return Brownfield.attributes(self, self.repo / name)
 
-    @unittest.skipUnless(sys.platform == "darwin", "file flags are of macOS")
     def test_keep_changed_also_keeps_a_modified_file_that_is_protected_now(self):
         self.files(BROWNFIELD["both"])
         h = self.hash()
         self.do(h=h)
-        os.chflags(self.repo / "AGENTS.md", stat.UF_HIDDEN)
+        if sys.platform == "darwin":
+            os.chflags(self.repo / "AGENTS.md", stat.UF_HIDDEN)
+        elif not self.nodump(self.repo / "AGENTS.md", True):
+            self.skipTest("this filesystem has no flags")
         tree = self.tree()
         self.refused(self.undo(h, rc=1), "AGENTS.md")
         self.assertEqual(self.tree(), tree)
