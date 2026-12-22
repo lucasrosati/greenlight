@@ -487,12 +487,18 @@ def _evidence(seen, incomplete):
     return wrong, unread
 
 
-def _configuration(home, validator, rec, inputs):
+def _configuration(store, home, validator, rec, inputs):
     """(why the applied configuration is not the current one, what could not be checked). Each input on its own."""
     if inputs is None:
         return ["no configuration is applied"], []
     wrong, unknown = policy.drift(validator, POLICY, inputs)
     unknown = [unknown] if unknown else []
+    try:  # what was applied, against every document ever used on this host
+        registry.next_config(store.db, validator, rec["project_id"], {k: inputs[k] for k in ("global", "profile")}, inputs["overrides"])
+    except registry.InconsistentRecord:
+        raise
+    except (policy.PolicyError, registry.RegistryError) as e:
+        wrong.append(f"policy: {e}")
     try:
         if _read_overrides(home, validator, rec["project_id"]) != inputs["overrides"]:
             wrong.append("the overrides are not the ones that were applied: run config apply")
@@ -516,7 +522,7 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
-        reasons, unverified = _configuration(home, validator, rec, inputs)
+        reasons, unverified = _configuration(store, home, validator, rec, inputs)
         reasons += [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]]
         seen = []
         try:

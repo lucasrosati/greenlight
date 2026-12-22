@@ -848,6 +848,24 @@ class Verification(Base):
                 shipped.write_text(json.dumps(original))
                 self.overrides_path(self.a).unlink(missing_ok=True)
 
+    def test_a_policy_older_than_one_used_on_this_host_is_a_difference(self):
+        """Another project already has version 2: going back to 1 is what a plan would refuse too."""
+        copy = self.w.own_checkout()
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        shipped = copy / "policy/global.json"
+        first = shipped.read_text()
+        shipped.write_text(json.dumps({**json.loads(first), "version": 2}))
+        self.register("b", "beta")
+        self.apply("beta", check=True)
+        shipped.write_text(first)
+        self.init(rc=1)
+        for mode in (0o644, 0):  # also when the profile cannot be read now
+            (copy / "policy/profiles/cli.v1.json").chmod(mode)
+            self.differs(h, "older" if mode else "cli.v1.json cannot be read")
+        (copy / "policy/profiles/cli.v1.json").chmod(0o644)
+
     def test_an_identity_that_cannot_be_checked_does_not_hide_the_configuration(self):
         h = self.hash()
         self.do(h=h)
