@@ -386,6 +386,11 @@ class Launcher(Rule):
             self.assertIn("without backslashes or ..", p.stderr)
             self.assertNothingFakeRan()
             self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
+        config.write_text(plain)
+        p = self.launch("projects", "list", python=fake, GREENLIGHT_HOME=f"{self.w.ghome}/gone/..")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("without backslashes or ..", p.stderr)
+        self.assertNothingFakeRan()
         config.write_text(plain.replace('/dev"', '/..x"'))
         self.launch("projects", "list", python=fake)
         self.assertTrue(self.canary.exists())
@@ -525,18 +530,14 @@ class Find(Case):
                     executables.find(name, {var: bad})
         self.assertEqual(executables.find("git", {"GREENLIGHT_GIT": ""}), str(good))
 
-    def test_children_see_only_trusted_places(self):
-        shared, good = self.dir / "shared", self.dir / "good"
-        for d in (shared, good):
-            d.mkdir()
-        shared.chmod(0o777)
+    def test_children_see_only_the_system(self):
+        """The other places may hold a link into a repository, and nobody checks what a child looks up."""
         out = self.w.tmp / "path"
         program = self.dir / "git"
         program.write_text(f"#!/bin/sh\necho \"$PATH\" > '{out}'\n")
         program.chmod(0o755)
-        self.patch(shared, self.dir / "gone", good)
         executables.run("git", [], {"PATH": ".", "GREENLIGHT_GIT": str(program)})
-        self.assertEqual(out.read_text().strip(), str(good))
+        self.assertEqual(out.read_text().strip(), "/usr/bin:/bin")
 
 
 class Commands(Case):
@@ -568,7 +569,7 @@ class Commands(Case):
     def test_an_untrusted_git_or_gh_is_an_environment_error_and_changes_nothing(self):
         self.fakes(self.repo)
         before = self.w.snapshot()
-        for args in self.commands[:5]:
+        for args in self.commands:  # also the ones that would not have used it
             for var, name in (("GH_BIN", "gh"), ("GREENLIGHT_GIT", "git")):
                 for value in (name, f"./{name}", str(self.repo / name)):
                     with self.subTest(args=args[:2], var=var, value=value):
@@ -641,8 +642,7 @@ class Commands(Case):
         p = self.launch("doctor", "--project", "alpha", PATH=f".{os.pathsep}/usr/bin", DEVELOPER_DIR="/x", SDKROOT="/x", TOOLCHAINS="x")
         self.assertEqual(p.returncode, 0, p.stderr)
         env = json.loads(seen.read_text())
-        self.assertLessEqual(set(env["PATH"].split(os.pathsep)), set(executables.DIRS))
-        self.assertIn("/usr/bin", env["PATH"].split(os.pathsep))
+        self.assertEqual(env["PATH"], "/usr/bin:/bin")
         self.assertFalse({"DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"} & set(env))
 
     def test_every_program_is_started_through_the_shared_place(self):

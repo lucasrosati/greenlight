@@ -401,6 +401,7 @@ def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     env = dict(os.environ)
     try:
+        executables.refuse_untrusted(env)
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)

@@ -88,7 +88,7 @@ class World:
     def configure(self, roots=None):
         self.ghome.mkdir(parents=True, exist_ok=True)
         cfg = {"schema_version": 1, "authorized_roots": [str(r) for r in (roots if roots is not None else self.roots)]}
-        (self.ghome / "config.json").write_text(json.dumps(cfg))
+        (self.ghome / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 
     def own_checkout(self):
         """Run from a private copy of Greenlight, so a test can change the policy files it ships."""

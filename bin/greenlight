@@ -92,6 +92,7 @@ if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
 # The core also resolves `missing/..`, which the shell cannot.
 roots=("") unclear=""
 config="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/greenlight}/config.json"
+if [[ "$config" == */../* ]]; then unclear=1; fi
 if [[ "$config" == /* && -f "$config" && -r "$config" ]]; then
   text="$(<"$config")"
   if [[ "$text" == *\\* || "$text" == */..[/\"]* ]]; then unclear=1; text=""; fi
@@ -104,7 +105,7 @@ fi
 
 py="${GREENLIGHT_PYTHON:-}"
 if [[ -n "$py" ]]; then
-  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes or .."; fi
+  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs $config, and the authorized_roots in it, written without backslashes or .."; fi
   why="$(why_not "$py")"
   if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
   if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi

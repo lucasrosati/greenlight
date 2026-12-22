@@ -9,6 +9,7 @@ by tests/core/test_executables.py.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import subprocess
@@ -48,7 +49,12 @@ def _repository(d) -> bool:
     return os.path.lexists(f"{d}/.git") or os.path.exists(f"{d}/HEAD") and os.path.exists(f"{d}/refs")
 
 
-def _unsafe(path) -> str | None:
+def why_not(path) -> str | None:
+    """Why the program `path` cannot be trusted; None when it can."""
+    if not path.startswith("/"):
+        return "is not an absolute path"
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        return "is not an executable file"
     steps = _steps(path)
     if any("\n" in s for s in steps):
         return "has a line break in its path"
@@ -61,15 +67,6 @@ def _unsafe(path) -> str | None:
         if shared and not stat.S_ISLNK(st.st_mode) and not (stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX):
             return "can be changed by other users"
     return None
-
-
-def why_not(path) -> str | None:
-    """Why the program `path` cannot be trusted; None when it can."""
-    if not path.startswith("/"):
-        return "is not an absolute path"
-    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
-        return "is not an executable file"
-    return _unsafe(path)
 
 
 def find(name, env) -> str:
@@ -91,26 +88,28 @@ def find(name, env) -> str:
     raise ProgramError("; ".join([f"{name} was not found in {', '.join(DIRS)} (set {variable} to its absolute path)", *refused]))
 
 
+def refuse_untrusted(env):
+    """An explicit choice is checked in every command, also in those that would not run it."""
+    for name, variable in _VARIABLES.items():
+        if env.get(variable):
+            find(name, env)
+
+
 def refuse_inside(roots, env):
     """The authorized roots hold the projects' files: neither this Python nor git or gh may come from there."""
     programs = {"Python": PYTHON}
-    for name, variable in _VARIABLES.items():
-        try:
+    for name in _VARIABLES:
+        with contextlib.suppress(ProgramError):  # missing: only a command that needs it fails
             programs[name] = find(name, env)
-        except ProgramError:
-            if env.get(variable):
-                raise
-            # missing: only a command that needs it fails
     for name, path in programs.items():
         if any(os.path.samefile(step, root) for step in _steps(path) for root in roots):
             raise ProgramError(f"{name} ({path}) is inside an authorized root; it is not used")
 
 
 def run(name, args, env, **options) -> subprocess.CompletedProcess:
-    """Run git or gh. Whatever they start in turn is looked for in the same trusted places."""
-    path = os.pathsep.join(d for d in DIRS if os.path.isdir(d) and not _unsafe(d))
+    """Run git or gh. Whatever they start in turn comes from the operating system's own directories."""
     program = find(name, env)
     try:
-        return subprocess.run([program, *args], env={**env, "PATH": path}, stdin=subprocess.DEVNULL, **options)
+        return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, **options)
     except OSError as e:
         raise ProgramError(f"{name} ({program}) could not be started ({e.strerror})") from None
