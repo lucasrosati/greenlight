@@ -73,6 +73,32 @@ def contextlib_patches(patches):
     return stack
 
 
+class Output(Case):
+    def test_text_and_exit_code_of_each_result(self):
+        def text(**env):
+            p = self.w.run("doctor", "--project", "alpha", **env)
+            return p.returncode, p.stdout
+        rc, out = text()
+        self.assertEqual((rc, out.count("\n")), (0, 1))
+        self.assertIn("doctor 'alpha': ok", out)
+        self.assertNotIn("not verified", out)
+        self.w.git("remote", "set-url", "origin", OTHER, cwd=self.repo)
+        rc, out = text(GH_BIN=self.script("gh", "exit 1"))
+        self.assertEqual(rc, 1)
+        self.assertIn("doctor 'alpha': failing", out)
+        self.assertIn("\n  - identity: canonical_remote changed", out)
+        self.assertIn("\n  not verified: could not resolve the GitHub node_id", out)
+        self.w.git("remote", "set-url", "origin", "https://github.com/synthetic/fixture-a.git", cwd=self.repo)
+        rc, out = text()  # everything matches again, and the block stays
+        self.assertEqual(rc, 1)
+        self.assertIn("doctor 'alpha': ok — checks pass, but the project stays BLOCKED", out)
+
+    def test_no_descriptor_is_left_open(self):
+        before = len(os.listdir("/dev/fd"))
+        self.assertEqual(self.in_process(), ([], None))
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+
 class Unverified(Case):
     """Nothing was proven, so nothing is recorded."""
 
