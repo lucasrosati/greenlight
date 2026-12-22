@@ -566,7 +566,7 @@ def preview(fd, commands, base_branch) -> list[dict]:
 
 
 # -------------------------------------------------------------------- one registered project
-def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
+def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
     """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
     try:
@@ -574,14 +574,11 @@ def observe(rec, roots, home, env, gh_bin) -> tuple[dict, list[dict]]:
     except OSError as e:
         raise BootstrapError(f"the checkout of '{rec['alias']}' cannot be opened ({e.strerror})") from None
     try:
-        env = {**env, "PATH": _host_path(env.get("PATH"), root) or os.defpath}
-        for program in ("git", gh_bin):  # the host's, never the project's
-            found = shutil.which(program, path=env["PATH"])
-            if found and _inside(found, root):
-                raise BootstrapError(f"{os.path.basename(program)} is a program inside the checkout; it is not run")
-        reasons = identity.recheck(rec, roots, home, env, gh_bin)
+        reasons, unverified = identity.recheck(rec, roots, home, env)
         if reasons:
             raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
+        if unverified:
+            raise identity.unverified(rec, unverified)
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
         base = [f"refs/heads/{rec['base_branch']}", f"refs/remotes/origin/{rec['base_branch']}"]
         refs = gitio.git([f"--git-dir={root}/.git", "for-each-ref", "--format=%(refname)", *base], root, env).splitlines()

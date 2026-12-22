@@ -38,7 +38,7 @@ class Base(unittest.TestCase):
     def candidate(self, repo, alias):
         env = self.w.env()
         roots = paths.authorized_roots([str(self.w.root)], home=self.w.home, greenlight_home=self.w.ghome)
-        return identity.candidate(str(repo), alias, roots, self.w.ghome, env, env["GH_BIN"], lifecycle="REGISTERED")
+        return identity.candidate(str(repo), alias, roots, self.w.ghome, env, lifecycle="REGISTERED")
 
     def store(self):
         s = registry.Store(self.db, VALIDATOR)

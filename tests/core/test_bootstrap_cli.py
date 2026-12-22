@@ -362,13 +362,14 @@ class ReadOnly(Base):
         for name in ("git", "gh"):
             shutil.copy(self.repo / "run.sh", self.repo / name)
         for path in (".", "", str(self.repo)):
-            p = self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, PATH=f"{path}{os.pathsep}{self.w.env()['PATH']}", GH_BIN="gh")
+            p = self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, PATH=f"{path}{os.pathsep}{self.w.env()['PATH']}", )
             self.assertEqual(p.returncode, 0, p.stderr)
         linked = self.w.tmp / "linked-bin"
         linked.mkdir()
         (linked / "git").symlink_to(self.repo / "git")
-        for kw in ({"GH_BIN": str(self.repo / "gh")}, {"GH_BIN": "./gh"}, {"PATH": f"{linked}{os.pathsep}{self.w.env()['PATH']}"}):
-            self.refused(self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, **kw), "inside the checkout")
+        for rc, kw in ((2, {"GH_BIN": str(self.repo / "gh")}), (2, {"GH_BIN": "./gh"}), (0, {"PATH": f"{linked}{os.pathsep}{self.w.env()['PATH']}"})):
+            p = self.w.run("init", "--project", "alpha", "--plan", "--profile", "cli@1", cwd=self.repo, **kw)
+            self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
         self.assertFalse(canary.exists())
 
     def test_only_manifests_are_opened_and_only_git_and_gh_started(self):
@@ -392,7 +393,7 @@ class ReadOnly(Base):
         relative = {a for e, a in seen if e == "open" and not os.path.isabs(a) and not a.isdigit()}
         self.assertEqual(relative, {".github", "api", "package.json", "go.mod", "build.gradle", "Makefile", "AGENTS.md", "CLAUDE.md"})
         inside = {os.path.relpath(a, self.repo) for e, a in seen if e == "open" and a.startswith(str(self.repo))}
-        self.assertEqual(inside, {"."})
+        self.assertEqual(inside, {".", ".git/config"})  # git gets the text of the second
 
     def test_a_database_from_p1_is_read_as_it_is(self):
         self.sql("DROP TABLE config_revisions")
@@ -429,7 +430,9 @@ class Trust(Base):
         self.refused(self.w.run("bootstrap", "discover", "--project", "alpha"), "node_id changed")
 
     def test_a_missing_gh_is_a_refusal(self):
-        self.refused(self.w.run("bootstrap", "discover", "--project", "alpha", GH_BIN="no-such-gh"), "could not resolve the GitHub node_id")
+        p = self.w.run("bootstrap", "discover", "--project", "alpha", GH_BIN="/no/such/gh")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("GH_BIN", p.stderr)
 
     def test_an_altered_history_of_another_project_stops_the_plan(self):
         b = self.register("b", "beta")
@@ -438,27 +441,23 @@ class Trust(Base):
         self.refused(self.w.run("init", "--project", "alpha", "--plan"), "inconsistent")
 
     def observe(self, recheck, **patches):
-        env = {**self.w.env(), "PATH": str(self.repo)}
+        env = self.w.env()
         before = len(os.listdir("/dev/fd"))
         with unittest.mock.patch.object(bootstrap.identity, "recheck", recheck), unittest.mock.patch.multiple(bootstrap, **patches) if patches else unittest.mock.MagicMock():
             try:
-                return bootstrap.observe(self.record(), self.w.roots, self.w.ghome, env, "gh")
+                return bootstrap.observe(self.record(), self.w.roots, self.w.ghome, env)
             finally:
                 self.assertEqual(len(os.listdir("/dev/fd")), before)
 
     def test_a_checkout_replaced_during_the_check_is_refused(self):
-        paths = []
-
-        def recheck(rec, roots, home, env, gh):
-            paths.append(env["PATH"])
-            return []
+        def recheck(*_):
+            return [], None
         self.assertEqual(self.observe(recheck)[0]["recommendation"]["profile"], "cli")
-        self.assertEqual(paths, [os.defpath])  # nothing was left of a PATH inside the checkout
 
         def swap(*_):
             self.repo.rename(self.w.root / "old")
             shutil.copytree(self.w.root / "old", self.repo)
-            return []
+            return [], None
         with self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"):
             self.observe(swap)
         with self.assertRaisesRegex(bootstrap.BootstrapError, "changed while it was being read"):

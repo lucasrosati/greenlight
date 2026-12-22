@@ -17,16 +17,17 @@ or environment. `bootstrap discover` exits `0` even when the stack is ambiguous:
 ## What it never does
 
 - **Runs nothing of the project.** It starts only the sanitized `git` commands and the `gh api` identity lookup
-  that `register` uses. No script, package manager, compiler or `--version` probe; nothing is installed.
+  that `register` uses, from [trusted places](registry.md#programs-greenlight-runs). No script, package manager,
+  compiler or `--version` probe; nothing is installed.
 - **Writes nothing**, neither in the repository nor in `$GREENLIGHT_HOME`. The Registry and the effective
   configuration are read from the private temporary copy described in [registry.md](registry.md#storage).
 - **Opens no `.env*` file.** Only the manifests listed below, `AGENTS.md` and `CLAUDE.md` are opened, and a
-  symlink is never followed. Directories of `PATH` inside the checkout are ignored.
+  symlink is never followed.
 - **Repeats no content.** The output has only paths, digests, and names Greenlight already knows. Script
   bodies, dependency URLs, unknown dependencies and the text of an existing `AGENTS.md` are never printed.
 
 Before reading, the checkout and its identity are checked again as in `doctor`. A project that no longer
-matches its record is refused.
+matches its record is refused, and so is one that [could not be verified](registry.md#what-doctor-records) (exit code 2).
 
 ## Discovery
 
@@ -103,8 +104,6 @@ contract stays `null` until P4.
   parsed, only searched, so an invalid one is not noticed. The plan shows the evidence for a human to check.
 - Components more than two levels down are not seen, and neither are directories with the names left out above.
 - Package aliases (`"x": "npm:express@5"`, `package = "axum"`) are not resolved.
-- `bin/greenlight` itself finds `dirname` and Python through the caller's `PATH`, as in every command since P1. Do not put
-  a checkout first in it.
 - Uncommitted files count: discovery reads the working tree, not a commit.
 - No CI workflow is generated; its absence is only reported.
 - Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which P4 must catch.

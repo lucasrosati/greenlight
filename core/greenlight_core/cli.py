@@ -3,7 +3,8 @@ bootstrap discover, init --plan (P3).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
-2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file).
+2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file, a missing
+or untrusted git or gh, an identity that could not be checked).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ import shlex
 import sqlite3
 import sys
 
-from . import VERSION, bootstrap, canon, gitio, identity, paths, policy, registry, schema, statefiles, strictjson
+from . import VERSION, bootstrap, canon, executables, gitio, identity, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
 POLICY = SCHEMAS.parents[1] / "policy"
@@ -70,9 +71,11 @@ def load_roots(home: pathlib.Path, env):
     if type(version) is not int or version != 1 or set(data) - {"schema_version", "authorized_roots"}:
         raise EnvError(f"{cfg} must be {{\"schema_version\": 1, \"authorized_roots\": [...]}} with no other keys")
     try:
-        return paths.authorized_roots(data.get("authorized_roots"), home=env.get("HOME", "/"), greenlight_home=home)
+        roots = paths.authorized_roots(data.get("authorized_roots"), home=env.get("HOME", "/"), greenlight_home=home)
     except paths.PathError as e:
         raise EnvError(str(e)) from None
+    executables.refuse_inside(roots, env)
+    return roots
 
 
 def _print(obj, as_json):
@@ -90,10 +93,9 @@ def _summary(rec):
 
 def cmd_register(a, env, home, validator):
     roots = load_roots(home, env)
-    gh = env.get("GH_BIN", "gh")
     db = home / "greenlight.db"
     if a.plan:
-        rec = identity.candidate(a.repo, a.name, roots, home, env, gh, lifecycle="DISCOVERED")
+        rec = identity.candidate(a.repo, a.name, roots, home, env, lifecycle="DISCOVERED")
         validator.check("project", rec)
         action, existing, reasons = "create", None, []
         if statefiles.check_database(db) is not None:
@@ -105,7 +107,7 @@ def cmd_register(a, env, home, validator):
             f"plan: {action} '{a.name}' {rec['repo']['canonical_remote']} at {rec['checkout_root']} (nothing written)"
             + ("".join(f"\n  refused: {r}" for r in reasons)))
         return 1 if action == "refuse" else 0
-    rec = identity.candidate(a.repo, a.name, roots, home, env, gh, lifecycle="REGISTERED")
+    rec = identity.candidate(a.repo, a.name, roots, home, env, lifecycle="REGISTERED")
     store = registry.Store(db, validator)
     try:
         action, stored = store.register(rec)
@@ -155,9 +157,11 @@ def cmd_doctor(a, env, home, validator):
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
     try:
         rec, inputs = store.get_config(a.project)
-        reasons = identity.recheck(rec, roots, home, env, env.get("GH_BIN", "gh"))
+        reasons, unverified = identity.recheck(rec, roots, home, env)
         if inputs is not None:
             reasons += policy.drift(validator, POLICY, inputs)
+        if unverified and not reasons:
+            raise identity.unverified(rec, unverified)
         rec = store.record_doctor(rec, reasons)
         if reasons:
             status, note = "failing", "BLOCKED until an explicit operator decision"
@@ -167,8 +171,9 @@ def cmd_doctor(a, env, home, validator):
             status, note = "ok", "REGISTERED (not READY: onboarding and approval come later)"
     finally:
         store.close()
-    out = {**_summary(rec), "status": status, "reasons": reasons, "note": note}
-    _print(out, a.json) if a.json else print(f"doctor '{rec['alias']}': {status} — {note}" + "".join(f"\n  - {r}" for r in reasons))
+    out = {**_summary(rec), "status": status, "reasons": reasons, "unverified": unverified, "note": note}
+    _print(out, a.json) if a.json else print(f"doctor '{rec['alias']}': {status} — {note}" + "".join(f"\n  - {r}" for r in reasons)
+                                             + (f"\n  not verified: {unverified}" if unverified else ""))
     return 0 if status == "ok" and rec["lifecycle"] == "REGISTERED" else 1
 
 
@@ -250,7 +255,7 @@ def cmd_bootstrap_discover(a, env, home, validator):
     roots = load_roots(home, env)
     with _snapshot(home, a.project) as conn:
         rec, _ = registry.load_one(conn, validator, a.project)
-    found, _ = bootstrap.observe(rec, roots, home, env, env.get("GH_BIN", "gh"))
+    found, _ = bootstrap.observe(rec, roots, home, env)
     r = found["recommendation"]
     profile = r["profile"] and {"name": r["profile"], "version": policy.latest(POLICY).get(r["profile"], 1)}
     missing = bootstrap.missing_tools(found["tools"], env.get("PATH"), rec["checkout_root"])
@@ -290,7 +295,7 @@ def cmd_init(a, env, home, validator):
     with _snapshot(home, a.project) as conn:
         rec, inputs = registry.load_one(conn, validator, a.project)
         overrides = _read_overrides(home, validator, rec["project_id"])
-        found, files = bootstrap.observe(rec, roots, home, env, env.get("GH_BIN", "gh"))
+        found, files = bootstrap.observe(rec, roots, home, env)
         r, latest = found["recommendation"], policy.latest(POLICY)
         if a.profile:
             source, chosen = "operator", a.profile
@@ -399,10 +404,11 @@ def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     env = dict(os.environ)
     try:
+        executables.refuse_untrusted(env)
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except (EnvError, statefiles.StateError, schema.SchemaError) as e:
+    except (EnvError, executables.ProgramError, identity.Unverified, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (bootstrap.BootstrapError, paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,

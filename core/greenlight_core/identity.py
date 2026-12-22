@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 
-from . import canon, gitio, ids, paths, policy
+from . import canon, executables, gitio, ids, paths, policy
 
 _NODE_ID = re.compile(r"R_[A-Za-z0-9_-]+")
 _GH_REDIRECTS = {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO"}
@@ -19,14 +19,14 @@ class IdentityError(ValueError):
     pass
 
 
-def github_node_id(owner, name, env, gh_bin) -> str:
+def github_node_id(owner, name, env) -> str:
     """The repository's GitHub node id through `gh api` (read-only). Fails closed."""
     # pinned to github.com: GH_HOST or an enterprise token must not redirect the identity lookup
     gh_env = {k: v for k, v in env.items() if k not in _GH_REDIRECTS}
     try:
-        p = subprocess.run([gh_bin, "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"],
-                           capture_output=True, encoding="utf-8", errors="replace", env=gh_env, timeout=30, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        p = executables.run("gh", ["api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"], gh_env,
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except subprocess.TimeoutExpired:
         p = None
     node = p.stdout.strip() if p is not None and p.returncode == 0 else ""
     if not _NODE_ID.fullmatch(node):
@@ -42,22 +42,27 @@ def _stat(p):
         raise paths.PathError("the checkout disappeared while it was being registered") from None
 
 
-def repo_identity(checkout, alias, env, gh_bin) -> dict:
+def local_identity(checkout, alias, env) -> dict:
+    """The identity as the checkout's own config says it; node_id is still None."""
     url = gitio.origin_url(checkout, env)
     if url is None:
         return {"host": "local", "node_id": None, "owner": "local", "name": alias,
                 "canonical_remote": f"local/{alias}", "provisional": True}
     remote = canon.canonical_remote(url)  # RemoteError messages carry no credentials
-    return {"host": "github.com", "node_id": github_node_id(remote.owner, remote.name, env, gh_bin),
-            "owner": remote.owner, "name": remote.name, "canonical_remote": remote.canonical,
-            "provisional": False}
+    return {"host": "github.com", "node_id": None, "owner": remote.owner, "name": remote.name,
+            "canonical_remote": remote.canonical, "provisional": False}
 
 
-def candidate(path, alias, roots, greenlight_home, env, gh_bin, lifecycle) -> dict:
+def repo_identity(checkout, alias, env) -> dict:
+    repo = local_identity(checkout, alias, env)
+    return repo if repo["provisional"] else {**repo, "node_id": github_node_id(repo["owner"], repo["name"], env)}
+
+
+def candidate(path, alias, roots, greenlight_home, env, lifecycle) -> dict:
     """A full, contract-shaped project record for `path` (nothing is written)."""
     checkout = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
     before = _stat(checkout)
-    repo = repo_identity(checkout, alias, env, gh_bin)
+    repo = repo_identity(checkout, alias, env)
     # the identity was read through the path: re-authorize it and require the very same directory
     # (residual: a swap undone before this re-check is not visible; write access to a root is trusted)
     again = paths.resolve_checkout(path, roots, greenlight_home=greenlight_home, env=env)
@@ -82,20 +87,38 @@ def candidate(path, alias, roots, greenlight_home, env, gh_bin, lifecycle) -> di
     }
 
 
-def recheck(rec, roots, greenlight_home, env, gh_bin) -> list[str]:
-    """Doctor: the reasons a registered project no longer matches its record ([] when it does)."""
+class Unverified(RuntimeError):
+    """The identity could not be checked now: neither drift nor a pass (exit code 2). Nothing is recorded."""
+
+
+def recheck(rec, roots, greenlight_home, env) -> tuple[list[str], str | None]:
+    """(why the project no longer matches its record, what could not be checked or None).
+
+    A reason is always something that was read and differs. A failure of git, gh, the network or the disk is
+    never a reason, and never hides one: the remote is compared before GitHub is asked.
+    """
     reasons = []
+
+    def compare(now, *keys):
+        reasons.extend(f"identity: {k} changed ({rec['repo'][k]} -> {now[k]})" for k in keys if now[k] != rec["repo"][k])
     try:
+        if os.path.realpath(rec["checkout_root"]) != rec["checkout_root"]:
+            reasons.append("checkout: the path now resolves elsewhere")
         checkout = paths.resolve_checkout(rec["checkout_root"], roots, greenlight_home=greenlight_home, env=env)
+        now = local_identity(checkout, rec["alias"], env)
+        compare(now, "canonical_remote", "provisional")
+        if not now["provisional"]:
+            now["node_id"] = github_node_id(now["owner"], now["name"], env)
+        compare(now, "node_id")
+    except (paths.Unreadable, gitio.GitError, IdentityError, executables.ProgramError, OSError) as e:
+        return reasons, str(e)
     except paths.PathError as e:
-        return [f"checkout: {e}"]
-    if str(checkout) != rec["checkout_root"]:
-        reasons.append("checkout: the path now resolves elsewhere")
-    try:
-        now = repo_identity(checkout, rec["alias"], env, gh_bin)
-    except (canon.RemoteError, IdentityError, gitio.GitError) as e:
-        return reasons + [f"identity: {e}"]
-    for key in ("canonical_remote", "node_id", "provisional"):
-        if now[key] != rec["repo"][key]:
-            reasons.append(f"identity: {key} changed ({rec['repo'][key]} -> {now[key]})")
-    return reasons
+        return [*reasons, f"checkout: {e}"], None
+    except canon.RemoteError as e:
+        return [*reasons, f"identity: {e}"], None
+    return reasons, None
+
+
+def unverified(rec, why) -> Unverified:
+    return Unverified(f"the identity of '{rec['alias']}' could not be verified: {why}. This is neither drift nor a pass, "
+                      "and nothing was recorded; try again")

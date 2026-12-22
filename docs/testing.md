@@ -50,6 +50,9 @@ registrations. `test_policy.py` and `test_config_cli.py` cover the policy layers
 monotonicity against an independent oracle, hashes, drift, tampered rows and isolation between projects.
 `test_discover.py` and `test_bootstrap_cli.py` cover [bootstrap.md](bootstrap.md): greenfield fixtures, ambiguity,
 hostile repositories, what is opened and started (audit hook), plan staleness and isolation.
+`test_executables.py` covers which programs may run: the same cases against the rule in bash (the launcher) and in
+Python (the core), and fake programs in every place a careless lookup would find them.
+`test_doctor.py` covers what is a proof and what is only a failure to check.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
