@@ -22,7 +22,7 @@ homebrew="/opt/homebrew"
 
 # walk ABSOLUTE_PATH: `steps` gets everything the system goes through to reach it, `real` where it leads
 walk() {
-  local rest="$1" part link
+  local rest="$1" part link links=0
   steps=(/) real="" unread=""
   while [[ -n "$rest" ]]; do
     part="${rest%%/*}"; rest="${rest#"$part"}"; rest="${rest#/}"
@@ -32,6 +32,8 @@ walk() {
       *)
         steps+=("$real/$part")
         if [[ -L "$real/$part" ]]; then
+          links=$((links + 1))
+          if (( links > 40 )); then unread=1; return; fi  # a loop: no system follows more
           # the x keeps the line breaks that $(...) would drop from the end
           link="$("$readlink" -n "$real/$part" && echo x)" || unread=1
           link="${link%x}"
@@ -89,23 +91,22 @@ if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
 
 # The authorized roots hold the projects' files, so no Python may come from there. This reads the strings of
 # config.json; the core parses it properly and checks again. Without escapes, a quote always ends a string.
-# The core also resolves `missing/..`, which the shell cannot.
 roots=("") unclear=""
 config="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/greenlight}/config.json"
-if [[ "$config" == */../* ]]; then unclear=1; fi
+if [[ "$config" == /* ]]; then walk "$config"; config="$real"; fi  # as Python's realpath: also past what does not exist
 if [[ "$config" == /* && -f "$config" && -r "$config" ]]; then
   text="$(<"$config")"
-  if [[ "$text" == *\\* || "$text" == */..[/\"]* ]]; then unclear=1; text=""; fi
+  if [[ "$text" == *\\* ]]; then unclear=1; text=""; fi
   while [[ "$text" == *\"* ]]; do
     text="${text#*\"}"
-    if [[ "$text" == /* ]]; then roots+=("${text%%\"*}"); fi
+    if [[ "$text" == /* ]]; then walk "${text%%\"*}"; roots+=("$real"); fi
     text="${text#*\"}"
   done
 fi
 
 py="${GREENLIGHT_PYTHON:-}"
 if [[ -n "$py" ]]; then
-  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs $config, and the authorized_roots in it, written without backslashes or .."; fi
+  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes"; fi
   why="$(why_not "$py")"
   if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
   if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi

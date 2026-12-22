@@ -372,28 +372,35 @@ class Launcher(Rule):
                     self.assertIn("inside an authorized root", p.stderr)
                     self.assertNothingFakeRan()
 
-    def test_roots_the_launcher_cannot_read_stop_an_explicit_python(self):
-        """JSON escapes are for a JSON parser, and there is none before Python runs."""
+    def test_the_state_directory_and_the_roots_are_resolved_as_the_core_does(self):
+        """Python's realpath goes past what does not exist; the shell alone would find no such directory."""
+        fake = self.fake(self.w.root / "tools" / "python3")
         config = self.w.ghome / "config.json"
         plain = config.read_text()
-        fake = self.fake(self.dir / "python3")
-        # the core resolves `gone/..` to the root, and the shell cannot; `..x` is only a name
-        for text in (plain.replace("/", "\\/"), plain.replace('/dev"', '/gone/../dev"'), plain.replace('/dev"', '/dev/gone/.."')):
-            self.assertNotEqual(text, plain)
+        (self.w.tmp / "state-link").symlink_to("state/gone/../greenlight")
+        (self.w.tmp / "root-link").symlink_to("gone/../dev")
+        cases = [(plain.replace('/dev"', new), {}) for new in ('/gone/../dev"', '/dev/gone/.."', '//./dev/"', '/root-link"')]
+        cases += [(plain, {"GREENLIGHT_HOME": str(home)}) for home in (f"{self.w.ghome}/gone/..", self.w.tmp / "state-link")]
+        for text, env in cases:
             config.write_text(text)
-            p = self.launch("projects", "list", python=fake)
-            self.assertEqual(p.returncode, 2)
-            self.assertIn("without backslashes or ..", p.stderr)
-            self.assertNothingFakeRan()
-            self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
-        config.write_text(plain)
-        p = self.launch("projects", "list", python=fake, GREENLIGHT_HOME=f"{self.w.ghome}/gone/..")
-        self.assertEqual(p.returncode, 2)
-        self.assertIn("without backslashes or ..", p.stderr)
-        self.assertNothingFakeRan()
-        config.write_text(plain.replace('/dev"', '/..x"'))
-        self.launch("projects", "list", python=fake)
+            with self.subTest(text=text, env=env):
+                self.assertEqual(json.loads(text)["authorized_roots"] and os.path.realpath(json.loads(text)["authorized_roots"][0]), str(self.w.root))
+                p = self.launch("projects", "list", python=fake, **env)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("is inside an authorized root", p.stderr)
+                self.assertNothingFakeRan()
+        self.launch("projects", "list", python=self.fake(self.dir / "python3"))
         self.assertTrue(self.canary.exists())
+
+    def test_roots_with_json_escapes_stop_an_explicit_python(self):
+        """They are for a JSON parser, and there is none before Python runs."""
+        config = self.w.ghome / "config.json"
+        config.write_text(config.read_text().replace("/", "\\/"))
+        p = self.launch("projects", "list", python=self.fake(self.dir / "python3"))
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("without backslashes", p.stderr)
+        self.assertNothingFakeRan()
+        self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
 
     def test_the_core_checks_the_python_the_launcher_chose(self):
         """Not what it resolves to: here a link inside a root leads to a Python outside."""
@@ -405,6 +412,14 @@ class Launcher(Rule):
         p = self.launch("register", "--repo", str(self.w.repo("a")), "--name", "alpha", launcher=self.places(tools))
         self.assertEqual((p.returncode, p.stdout), (2, ""))
         self.assertIn(f"Python ({tools}/python3) is inside an authorized root", p.stderr)
+
+    def test_a_loop_of_links_does_not_hang(self):
+        (self.w.tmp / "loop").symlink_to("loop")
+        config = self.w.ghome / "config.json"
+        config.write_text(config.read_text().replace('/dev"', '/loop/x"'))
+        for env in ({}, {"GREENLIGHT_HOME": str(self.w.tmp / "loop")}):
+            p = subprocess.run([str(LAUNCHER), "--version"], env=self.w.env(**env), capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_a_config_that_is_not_a_file_does_not_hang(self):
         config = self.w.ghome / "config.json"

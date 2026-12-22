@@ -61,7 +61,8 @@ by another program.
 - cannot be written by others. Group write is accepted for group 0, for a group with your own user number (Linux
   private groups) and, on macOS, for `admin`, which owns Homebrew. A sticky directory such as `/tmp` is accepted;
 - is not inside a git repository. The one exception is `/opt/homebrew` itself, which is Homebrew's own clone;
-- is not inside an authorized root. The launcher checks its Python, and the core checks all three.
+- is not inside an authorized root. The launcher checks its Python; the core checks all three, in the
+  commands that work on a repository.
 
 Nothing is run before it passes, not even to ask its version. The launcher uses `/bin/bash -p`, which ignores
 `BASH_ENV` and exported functions, plus `ls` and `readlink` from `/bin` or `/usr/bin`. It drops `DEVELOPER_DIR`,
@@ -75,8 +76,8 @@ Limits:
   Python, git or gh from Nix, MacPorts, Snap or a version manager need an explicit choice that passes the rule.
 - An absolute path you choose yourself is your decision, wherever you are: it is not refused for being below the
   current directory, only for breaking the rule.
-- With `GREENLIGHT_PYTHON` set, `$GREENLIGHT_HOME` and `authorized_roots` must be written without JSON backslash escapes or `..`, because the
-  launcher reads them before any Python runs. Without it, the core makes that check.
+- With `GREENLIGHT_PYTHON` set, `authorized_roots` must be written without JSON backslash escapes, because the launcher
+  reads them before any Python runs. Without it, the core makes that check.
 - `/bin/bash` must exist (it does not on NixOS or the BSDs).
 - `/bin`, `/usr/bin` and the operating system are trusted. Access control lists are not read: one that lets another
   user write is not noticed.
