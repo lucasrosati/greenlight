@@ -40,7 +40,7 @@ def run(args, cwd, env, timeout=20):
     try:
         p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout,
                             encoding="utf-8", errors="surrogateescape")  # as Python decodes paths
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
         raise GitError(f"git {args[0]} could not run ({type(e).__name__})") from None
     return p.returncode, p.stdout
 

@@ -109,4 +109,8 @@ def refuse_inside(roots, env):
 def run(name, args, env, **options) -> subprocess.CompletedProcess:
     """Run git or gh. Whatever they start in turn is looked for in the same trusted places."""
     path = os.pathsep.join(d for d in DIRS if os.path.isdir(d) and not _unsafe(d))
-    return subprocess.run([find(name, env), *args], env={**env, "PATH": path}, stdin=subprocess.DEVNULL, **options)
+    program = find(name, env)
+    try:
+        return subprocess.run([program, *args], env={**env, "PATH": path}, stdin=subprocess.DEVNULL, **options)
+    except OSError as e:
+        raise ProgramError(f"{name} ({program}) could not be started ({e.strerror})") from None

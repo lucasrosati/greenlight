@@ -26,7 +26,7 @@ def github_node_id(owner, name, env) -> str:
     try:
         p = executables.run("gh", ["api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"], gh_env,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         p = None
     node = p.stdout.strip() if p is not None and p.returncode == 0 else ""
     if not _NODE_ID.fullmatch(node):

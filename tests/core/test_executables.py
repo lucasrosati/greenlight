@@ -89,6 +89,10 @@ class Rule(Case):
         self.fake(self.dir / "c\nd" / "python3")
         (self.dir / "to-break").symlink_to("c\nd/python3")
         self.refused(self.dir / "to-break", "has a line break in its path")
+        self.fake(self.dir / "tools" / "python3")
+        self.fake(self.dir / "tools\n" / "python3")  # $(readlink) alone would drop the line break
+        (self.dir / "ends").symlink_to("tools\n")
+        self.refused(self.dir / "ends" / "python3", "has a line break in its path")
 
     def test_not_inside_a_repository(self):
         for name, make in (("clone", lambda d: (d / ".git").mkdir()), ("worktree", lambda d: (d / ".git").write_text("gitdir: x")),
@@ -254,6 +258,7 @@ class Launcher(Rule):
         body = f"() {{ echo function >> '{self.canary}'; }}"
         for env in ({"BASH_ENV": "./env.sh"}, {"ENV": "./env.sh"}, {"CDPATH": str(here)}, {"SHELLOPTS": "xtrace", "PS4": f"$(echo ps4 >> '{self.canary}')"},
                     {f"BASH_FUNC_{f}%%": body for f in ("unset", "cd", "read", "exec", "local", "echo", "printf", "set")},
+                    {"POSIXLY_CORRECT": "1"}, {"TIME_STYLE": "+%n"}, {"LS_COLORS": "x", "QUOTING_STYLE": "c"},
                     {"DEVELOPER_DIR": str(here)}, {"SDKROOT": str(here)}, {"TOOLCHAINS": str(here)}):
             with self.subTest(list(env)):
                 p = self.launch("projects", "list", cwd=here, **env)
@@ -265,9 +270,56 @@ class Launcher(Rule):
         subprocess.run([PYTHON, "-m", "venv", "--without-pip", str(venv)], check=True, env=self.w.env())
         site = next(venv.glob("lib/python3*/site-packages"))
         (site / "x.pth").write_text(f"import os; open({str(self.canary)!r}, 'w')\n")
-        p = self.launch("projects", "list", __PYVENV_LAUNCHER__=str(venv / "bin" / "python3"))
+        for variable in ("__PYVENV_LAUNCHER__", "PYTHONEXECUTABLE", "PYTHONHOME", "PYTHONPLATLIBDIR"):
+            for python in (None, PYTHON):
+                with self.subTest(variable, python=python):
+                    p = self.launch("projects", "list", python=python, **{variable: str(venv / "bin" / "python3")})
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertNothingFakeRan()
+
+    def test_a_wrapper_finds_no_program_of_the_caller(self):
+        here = self.w.repo("a")
+        self.fakes(here)
+        wrapper = self.dir / "wrapper"
+        wrapper.write_text(f"#!/bin/sh\npython3 -c 0 || true\nexec {PYTHON} \"$@\"\n")
+        wrapper.chmod(0o755)
+        p = self.launch("projects", "list", python=wrapper, cwd=here, PATH=f".{os.pathsep}{here}")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNothingFakeRan()
+
+    def test_a_python_inside_an_authorized_root_is_not_even_probed(self):
+        fake = self.fake(self.w.root / "tools" / "python3")
+        (self.dir / "link").symlink_to(fake)
+        paths = [fake, self.dir / "link"]
+        if (self.w.root.parent / self.w.root.name.upper()).exists():
+            paths.append(self.w.root.parent / self.w.root.name.upper() / "tools" / "python3")
+        elsewhere = self.w.tmp / "xdg"
+        (elsewhere / "greenlight").mkdir(parents=True)
+        shutil.copy(self.w.ghome / "config.json", elsewhere / "greenlight")
+        default = self.w.home / ".local" / "state" / "greenlight"
+        default.mkdir(parents=True)
+        shutil.copy(self.w.ghome / "config.json", default)
+        for path in paths:
+            for env in ({}, {"GREENLIGHT_HOME": "", "XDG_STATE_HOME": str(elsewhere)}, {"GREENLIGHT_HOME": "", "XDG_STATE_HOME": ""}):
+                with self.subTest(path=str(path), env=env):
+                    p = self.launch("projects", "list", python=path, **env)
+                    self.assertEqual(p.returncode, 2)
+                    self.assertIn("inside an authorized root", p.stderr)
+                    self.assertNothingFakeRan()
+
+    def test_roots_the_launcher_cannot_read_stop_an_explicit_python(self):
+        """JSON escapes are for a JSON parser, and there is none before Python runs."""
+        config = self.w.ghome / "config.json"
+        config.write_text(config.read_text().replace("/", "\\/"))
+        fake = self.fake(self.dir / "python3")
+        p = self.launch("projects", "list", python=fake)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("without backslashes", p.stderr)
+        self.assertNothingFakeRan()
+        self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
+        config.unlink()
+        os.mkfifo(config)
+        self.launch(python=PYTHON)  # does not hang
 
     def test_an_explicit_python_is_never_replaced(self):
         repo = self.w.repo("a")
@@ -440,13 +492,40 @@ class Commands(Case):
         p = self.launch(*self.commands[0], python=PYTHON)
         self.assertEqual(p.returncode, 2)
         self.assertIn("inside an authorized root", p.stderr)
+        with unittest.mock.patch.object(executables, "PYTHON", PYTHON), self.assertRaisesRegex(executables.ProgramError, "Python .*authorized root"):
+            executables.refuse_inside([root], self.w.env())  # the core's own check, for roots the launcher cannot read
 
-    def test_a_project_without_a_remote_needs_no_gh(self):
+    def test_gh_is_needed_only_for_a_remote(self):
         bare = self.w.repo("local", remote=None)
-        with unittest.mock.patch.object(executables, "DIRS", ()):
-            self.assertRaises(executables.ProgramError, executables.find, "gh", {})
-            executables.refuse_inside([self.w.root], {"GREENLIGHT_GIT": executables_git()})
-        self.assertEqual(self.launch("register", "--repo", str(bare), "--name", "local").returncode, 0)
+        launcher = self.w.own_checkout() / "bin" / "greenlight"
+        module = launcher.parents[1] / "core" / "greenlight_core" / "executables.py"
+        module.write_text(re.sub(r"(?m)^DIRS = .*$", "DIRS = ()", module.read_text()))
+        env = {"GH_BIN": "", "GREENLIGHT_GIT": executables.find("git", {})}
+        self.assertEqual(self.launch("register", "--repo", str(bare), "--name", "local", launcher=launcher, **env).returncode, 0)
+        before = self.w.snapshot()
+        p = self.launch("doctor", "--project", "alpha", launcher=launcher, **env)
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("gh was not found", p.stderr)
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_a_program_that_cannot_start_is_not_drift(self):
+        broken = self.dir / "gh"
+        broken.write_bytes(b"\x7fELF not really")
+        broken.chmod(0o755)
+        before = self.w.snapshot()
+        for var in ("GH_BIN", "GREENLIGHT_GIT"):
+            p = self.launch("doctor", "--project", "alpha", **{var: str(broken)})
+            self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+            self.assertIn("could not be started", p.stderr)
+        self.assertEqual(self.w.snapshot(), before)
+
+    def test_the_callers_path_still_tells_which_tools_are_missing(self):
+        tools = self.w.tmp / "tools"
+        self.fake(tools / "go")
+        out = [json.loads(self.launch("bootstrap", "discover", "--project", "alpha", "--json", PATH=path).stdout)["missing_tools"]
+               for path in (str(tools), str(self.dir))]
+        self.assertEqual(out, [[], ["go"]])
+        self.assertNothingFakeRan()
 
     def test_gh_gets_the_trusted_path_and_no_developer_tools(self):
         seen = self.w.tmp / "seen.json"
@@ -463,10 +542,6 @@ class Commands(Case):
         core = ROOT / "core" / "greenlight_core"
         users = {p.name for p in core.glob("*.py") if re.search(r"\bsubprocess\.(run|Popen|call|check)|os\.(system|exec|spawn|posix_spawn|popen)", p.read_text())}
         self.assertEqual(users, {"executables.py"})
-
-
-def executables_git():
-    return next(f"{d}/git" for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin") if os.path.exists(f"{d}/git"))
 
 
 if __name__ == "__main__":
