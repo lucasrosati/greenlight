@@ -468,19 +468,23 @@ def cmd_init_rollback(a, env, home, validator):
     return _report(a, rec, "rolled-back", op, files, note)
 
 
-def _without_evidence(files, unread):
-    """The artifacts that were looked at and are not in place, with the reason."""
-    found = {f["path"]: f for f in files}
+def _evidence(seen, incomplete):
+    """(artifacts that are not in place, with the reason; artifacts that could not be looked at). None of either: both are in place."""
+    found = {f["path"]: (f, read) for f, read in seen}
+    wrong, unread = [], []
     for path in onboarding.ARTIFACTS:
-        f = found.get(path)
+        f, read = found.get(path, (None, True))
         if f is None:
-            yield f"{path}: there is no evidence of it"
-        elif f["action"] == "unchanged" or path in unread:
-            continue
+            wrong.append(f"{path}: there is no evidence of it")
+        elif not read:
+            unread.append(path)
+        elif f["action"] == "unchanged" or incomplete and (f["change"] == "replace-block" or f["reason"] == bootstrap.TOO_LARGE):
+            continue  # in the second case, what the block should say depends on what discovery could not look at: no proof
         elif f["action"] == "skip":
-            yield f"{path}: {f['reason']}; Greenlight does not manage it, so nothing shows that it works"
-        elif not (f["change"] == "replace-block" and unread):  # what the block should say depends on all that was read
-            yield f"{path}: does not have what a plan would write now"
+            wrong.append(f"{path}: {f['reason']}; Greenlight does not manage it, so nothing shows that it works")
+        else:
+            wrong.append(f"{path}: does not have what a plan would write now")
+    return wrong, unread
 
 
 def cmd_init_verify(a, env, home, validator):
@@ -496,27 +500,34 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
-        unread, files = [], []
+        reasons, unverified, seen = [], [], []
         try:
-            _, files = observed = bootstrap.observe(rec, roots, home, env, unread)
+            with bootstrap.checkout(rec, roots, home, env) as fd:
+                found, unread, seen = bootstrap.inspect(rec, fd, env)
         except bootstrap.Mismatch as e:
-            reasons = [str(e)]
+            reasons.append(str(e))
         except (bootstrap.BootstrapError, gitio.GitError) as e:
             raise identity.unverified(rec, str(e)) from None
         else:
-            p = _propose(store.db, home, validator, rec, inputs, observed, None)
-            reasons = list(p["blockers"])
-            if p["choice"]["action"] == "apply":
-                reasons.append("the configuration is not the one the policy and the overrides give now")
-            reasons += _without_evidence(files, unread)
-        not_read = f"cannot be read: {', '.join(dict.fromkeys(unread))}" if unread else None
-        if unread and not reasons:
-            raise identity.unverified(rec, not_read)
+            reasons, more = _evidence(seen, bool(unread))
+            unverified += [f"cannot be read: {', '.join(dict.fromkeys(unread + more))}"] if unread + more else []
+            try:
+                p = _propose(store.db, home, validator, rec, inputs, (found, bootstrap.planned(seen)), None)
+            except (policy.Unavailable, statefiles.StateError) as e:
+                unverified.append(str(e))
+            except policy.PolicyError as e:
+                reasons.append(f"the overrides: {e}")
+            else:
+                reasons += p["blockers"]
+                if p["choice"]["action"] == "apply":
+                    reasons.append("the configuration is not the one the policy and the overrides give now")
+        if unverified and not reasons:
+            raise identity.unverified(rec, "; ".join(unverified))
         with _recording("the verification"):
             rec = store.record_verification(rec, not reasons)
     if reasons:
-        raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join([*reasons, *filter(None, [not_read])])}")
-    return _report(a, rec, "verified", None, {f["path"]: f["action"] for f in files}, "this is not an approval, and the project is not READY")
+        raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join([*reasons, *(f'not checked: {u}' for u in unverified)])}")
+    return _report(a, rec, "verified", None, {f["path"]: f["action"] for f, _ in seen}, "this is not an approval, and the project is not READY")
 
 
 def cmd_init(a, env, home, validator):

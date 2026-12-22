@@ -14,10 +14,12 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import fcntl
 import functools
 import os
 import sqlite3
 import stat
+import struct
 import sys
 import typing
 
@@ -28,6 +30,7 @@ _MAC = sys.platform == "darwin"
 _SWAP, _NEW_NAME = (2, 4) if _MAC else (2, 1)  # RENAME_SWAP, RENAME_EXCL; RENAME_EXCHANGE, RENAME_NOREPLACE
 _XATTR, _EXTENDED = 4, 0x100  # COPYFILE_XATTR, ACL_TYPE_EXTENDED
 _POSIX_ACL = "system.posix_acl_access"
+_GETFLAGS = 0x80000000 | struct.calcsize("l") << 16 | ord("f") << 8 | 1  # FS_IOC_GETFLAGS, on the usual architectures
 _DELETE_OK = 1 << 12  # access(2) on macOS: also asks the ACLs whether the file may be renamed or removed
 
 
@@ -90,7 +93,8 @@ def _acl(f) -> bytes:
         if not text:
             raise OSError(ctypes.get_errno(), "the ACL cannot be read")
         try:
-            return ctypes.string_at(text).partition(b"\n")[2]  # after its header, one line for each entry
+            data = ctypes.string_at(text)  # a header, which also has the flags of the whole list, and a line for each entry
+            return b"" if data.strip() == b"!#acl 1" else data
         finally:
             libc.acl_free(text)
 
@@ -123,22 +127,34 @@ def _digest(fd, name) -> str | None:
         return str(e)
 
 
-def _flags(st) -> int:
-    """The file flags of macOS that someone sets. The system has others, which say how a file is stored."""
-    return getattr(st, "st_flags", 0) & (stat.UF_NODUMP | stat.UF_IMMUTABLE | stat.UF_APPEND | stat.UF_OPAQUE | stat.UF_HIDDEN
+def _flags(f) -> int:
+    """The flags that someone sets on an open file (chflags, chattr). There are others, which say how it is stored."""
+    if not _MAC:
+        try:
+            return struct.unpack("l", fcntl.ioctl(f, _GETFLAGS, struct.pack("l", 0)))[0] & 0x70  # immutable, append only, no dump
+        except OSError as e:
+            if e.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+                return 0  # this filesystem has none
+            raise
+    return os.fstat(f).st_flags & (stat.UF_NODUMP | stat.UF_IMMUTABLE | stat.UF_APPEND | stat.UF_OPAQUE | stat.UF_HIDDEN
                                          | stat.SF_ARCHIVED | stat.SF_IMMUTABLE | stat.SF_APPEND)
 
 
 def _refusal(fd, step) -> str | None:
     """Why the file of a step that is still to be taken could not be replaced with everything it has."""
-    try:
-        st = os.stat(step.path, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
+    if step.old is None:
         return None
-    if st.st_uid != os.geteuid():
-        return "belongs to another user"
-    if _flags(st):
-        return "has file flags, which would be lost"
+    try:
+        f = os.open(step.path, bootstrap._FILE, dir_fd=fd)
+    except OSError:
+        return "was changed by someone else"
+    try:
+        if os.fstat(f).st_uid != os.geteuid():
+            return "belongs to another user"
+        if _flags(f):
+            return "has file flags, which would be lost"
+    finally:
+        os.close(f)
     if _MAC and not os.access(step.path, _DELETE_OK, dir_fd=fd):
         return "may not be replaced (its permissions or ACL)"
     return None
@@ -147,7 +163,7 @@ def _refusal(fd, step) -> str | None:
 def _access_of(f) -> str:
     """Who may do what with an open file: type and mode, owner, group, flags, and the digest of its ACL."""
     st, acl = os.fstat(f), _acl(f)
-    return f"{st.st_mode:o} {st.st_uid} {st.st_gid} {_flags(st):x} {bootstrap.sha256(acl) if acl else '-'}"
+    return f"{st.st_mode:o} {st.st_uid} {st.st_gid} {_flags(f):x} {bootstrap.sha256(acl) if acl else '-'}"
 
 
 def _access(fd, name) -> str:
@@ -184,15 +200,15 @@ def _settle(fd, step, tmp, status, log, access=None):
     elif there == step.old and status == "staged":
         if step.new is None:  # as expected, and that was all: one made again from now on is not Greenlight's
             log("done")
-    elif now is None:  # something else was replaced or removed: an edit made in the meantime
+    elif now in (None, step.new):  # something else was replaced or removed: an edit made in the meantime
         log("displaced", access)
-        _rename(fd, tmp, step.path, _NEW_NAME)
+        try:
+            _rename(fd, tmp, step.path, _NEW_NAME if now is None else _SWAP)
+        except OSError as e:
+            raise bootstrap.BootstrapError(f"an edit of {step.path} could not be put back ({e.strerror}): it is in {tmp}, to be moved by hand") from None
         os.fsync(fd)
-        return
-    elif now == step.new:
-        log("displaced", access)
-        _rename(fd, tmp, step.path, _SWAP)
-        os.fsync(fd)
+        if now is None:
+            return
         if beside() != step.new:
             raise bootstrap.BootstrapError(f"{step.path} is being edited; an edit of it is in {tmp}: compare them, and move that one away")
     else:
@@ -218,7 +234,7 @@ def _write(fd, step, tmp, data, umask) -> tuple[os.stat_result | None, str]:
         # last, because writing clears some bits; Greenlight has to be able to read a file it creates
         os.fchmod(f, 0o666 & ~umask | 0o600 if before is None else stat.S_IMODE(before.st_mode))
         given = _access_of(f)
-        if access not in (None, given):
+        if access not in (None, given) and _access_of(src) == access:  # otherwise it changed meanwhile, and is not replaced
             raise bootstrap.BootstrapError(f"the permissions of {step.path} cannot be given to a new file; it was not replaced")
         os.fsync(f)
         return before, given

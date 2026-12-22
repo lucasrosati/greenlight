@@ -150,7 +150,7 @@ Before it undoes anything, it looks at every file. If one of them changed since,
 
 | File | Changed means |
 |---|---|
-| created by the plan | other content; removed and made again; or **other permissions**: mode, owner, group, file flags or ACL. Greenlight made the file, but its permissions are now your decision. Extended attributes that are not an ACL are not looked at, and go with the file |
+| created by the plan | other content, or **other permissions**: mode, owner, group, file flags or ACL. Greenlight made the file, but its permissions are now your decision. Extended attributes that are not an ACL are not looked at, and go with the file. A file you made again with the same content and the same permissions cannot be told from Greenlight's |
 | modified by the plan | other content, or a protection (flag, ACL) that keeps it from being replaced. Other permissions are kept, so they do not stop it |
 
 `--keep-changed` leaves the changed files as they are, undoes the rest and closes the operation. This also holds when a rollback was interrupted and is
@@ -164,7 +164,7 @@ Greenlight's lock keeps other Greenlight operations out, not an editor or `chmod
 |---|---|
 | before the first look at the files | nothing is undone |
 | after that look, before that file's turn | the rollback stops there. Files that had their turn before **are undone**, the changed one is not touched, and the rollback stays unfinished: `--keep-changed` closes it |
-| between the last look at that file and the moment it is taken away | the file is looked at again once it is out of the way: a change of content, mode, owner, group, flags or ACL is found, and the file goes back. The rollback stops |
+| between the last look at that file and the moment it is taken away | the file is looked at again once it is out of the way: a change of content, mode, owner, group, flags or ACL is found, and the file goes back. The rollback stops. If the file cannot go back, because the change was an ACL or a flag that forbids moving it, it stays beside as `.greenlight-<operation>-<file>`, and the message says so |
 | after that second look, by a program that still has the old file **open** | **lost**, with the file that was replaced or removed. This is the only window for content and permissions |
 | an extended attribute that is not an ACL, set between the copy of a modified file's attributes and its replacement | found by the file's change time, except in the instant between that check and the exchange: then it is **lost** |
 | after the file's turn | kept: Greenlight does not look at it again, except to say that a repeated rollback finds it changed |
@@ -191,8 +191,11 @@ Approving a plan is not evidence. If the plan skips a file, applying it is fine 
 | an artifact missing, skipped or different; another configuration or identity | `applied`, also if it was `verified` | 1 |
 | something that is there could not be read: an artifact, a manifest, a directory, `git`, GitHub, the policy, the overrides | nothing: the last result stays | 2 |
 
+Overrides that were read and are not valid are a difference: they are not the ones that were applied.
+
 A proven difference is recorded also when something else could not be read, and the message names both. A block of `AGENTS.md` that differs while a manifest
 could not be read is no proof, because the commands in it come from the manifests. `verified` says that the artifacts are there; whether the commands they name work is not tested.
+A manifest that discovery does not use, because it is not valid or too large, is a question of the plan, which you answered when you reviewed it; it does not stop the verification.
 A new configuration takes `verified` back to `applied`. None of this blocks the project.
 
 ### The lifecycle stays `REGISTERED`

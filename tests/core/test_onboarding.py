@@ -6,6 +6,7 @@ fault tests also replace the system calls that write and interrupt one of them. 
 """
 import contextlib
 import copy
+import ctypes
 import errno
 import fcntl
 import json
@@ -512,13 +513,13 @@ class Separation(Base):
 
     def test_a_record_that_changed_during_the_check(self):
         """doctor does not take the lock: what it writes in the meantime stops the operation, not the other way round."""
-        h, real = self.hash(), bootstrap.look
+        h, real = self.hash(), bootstrap.inspect
 
         def look(*a):
             self.doctor()
             return real(*a)
         for args in ((*APPLY, h), ("--verify",)):
-            with unittest.mock.patch.object(bootstrap, "look", look):
+            with unittest.mock.patch.object(bootstrap, "inspect", look):
                 self.refused(self.go(*args, rc=1), "changed")
             self.assertNotIn(self.onboarding()[0], ("planned", "verified"))
             self.do(h=h)
@@ -647,12 +648,14 @@ class Verification(Base):
         self.do()
         self.assertEqual(self.go("--verify")["onboarding"], "verified")
 
-    def test_an_artifact_without_an_answer_is_not_verified(self):
-        self.do()
-        real = bootstrap.preview
-        for keep in (slice(0, 1), slice(1, 2), slice(0, 0)):
-            with unittest.mock.patch.object(bootstrap, "preview", lambda *a, keep=keep, **kw: real(*a, **kw)[keep]):
-                self.assertIn("no evidence", self.go("--verify", rc=1).stderr)
+    def test_only_an_answer_about_both_artifacts_is_evidence(self):
+        ok = [({"path": p, "action": "unchanged", "change": None, "reason": ""}, True) for p in onboarding.ARTIFACTS]
+        self.assertEqual(cli._evidence(ok, False), ([], []))
+        for partial in ([], ok[:1], ok[1:]):
+            wrong, unread = cli._evidence(partial, False)
+            self.assertEqual((len(wrong), unread), (2 - len(partial), []))
+            self.assertIn("no evidence", wrong[0])
+        self.assertEqual(cli._evidence([ok[0], (ok[1][0], False)], False), ([], ["CLAUDE.md"]))
 
     def test_what_cannot_be_read_is_neither_verified_nor_a_failure(self):
         self.write({"api/README": "x"})
@@ -702,6 +705,73 @@ class Verification(Base):
             self.assertIn(part, err)
         self.assertNotIn("AGENTS.md:", err)  # its block depends on what could not be read: no proof
         self.assertEqual(self.onboarding(), ("applied", h))
+
+    def differs(self, h, *parts, absent=()):
+        """A proven difference: recorded, exit 1, and the message names what else could not be looked at."""
+        err = self.go("--verify", rc=1).stderr
+        for part in parts:
+            self.assertIn(part, err)
+        for part in absent:
+            self.assertNotIn(part, err)
+        self.assertEqual(self.onboarding(), ("applied", h))
+
+    def test_one_artifact_that_cannot_be_read_does_not_hide_the_other(self):
+        h = self.hash()
+        self.do(h=h)
+        text = (self.repo / "AGENTS.md").read_text()
+        for unread, other, change in (("AGENTS.md", "CLAUDE.md", lambda: (self.repo / "CLAUDE.md").unlink()),
+                                      ("CLAUDE.md", "AGENTS.md", lambda: self.write({"AGENTS.md": text.replace("One ticket", "Two tickets")}))):
+            with self.subTest(unread):
+                self.go("--verify")
+                change()
+                path, mode = self.unreadable(unread)
+                self.differs(h, f"{other}: does not have", f"cannot be read: {unread}")
+                path.chmod(mode)
+                self.write({"AGENTS.md": text, "CLAUDE.md": "@AGENTS.md\n"})
+
+    def test_a_configuration_that_cannot_be_judged_does_not_hide_an_artifact(self):
+        copy = self.w.own_checkout()
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        profiles = copy / "policy/profiles"
+        profiles.chmod(0)
+        self.addCleanup(profiles.chmod, 0o755)
+        self.go("--verify", rc=2)
+        self.assertEqual(self.onboarding(), ("verified", h))
+        (self.repo / "CLAUDE.md").unlink()
+        self.differs(h, "CLAUDE.md", "not checked: the profiles cannot be listed")
+
+    def test_overrides_that_are_not_valid_are_a_difference_and_unreadable_ones_are_not(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        path = self.overrides_path(self.a)
+        path.write_text("{}")
+        path.chmod(0)
+        self.go("--verify", rc=2)
+        self.assertEqual(self.onboarding(), ("verified", h))
+        path.chmod(0o600)
+        path.write_text("{")
+        self.differs(h, "overrides")
+
+    def test_a_block_that_would_be_too_large_because_of_what_was_not_read_is_no_proof(self):
+        """The extra command comes from a lockfile that could not be looked at; without it the file is as planned."""
+        self.write({"package.json": json.dumps({"scripts": {"test": "x"}, "devDependencies": {"x": "1"}}), "package-lock.json": "{}", "yarn.lock": ""})
+        h = self.hash("--profile", "cli@1")
+        self.do("--profile", "cli@1", h=h)
+        text = (self.repo / "AGENTS.md").read_text()
+        (self.repo / "AGENTS.md").write_text("x" * (bootstrap.MAX_BYTES - len(text) - 1) + "\n" + text)
+        self.go("--verify")
+        real = os.stat
+
+        def inspecting(path, *a, **kw):
+            if path == "yarn.lock":
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *a, **kw)
+        with unittest.mock.patch.object(os, "stat", inspecting):
+            self.go("--verify", rc=2)
+        self.assertEqual(self.onboarding(), ("verified", h))
 
     def test_the_registry_itself_refuses_to_verify_what_is_not_finished(self):
         h, plan = self.hash(), self.init()["plan"]
@@ -841,6 +911,9 @@ class Rollback(Base):
                 return
             finally:
                 f.chmod(mode)
+            if self.nodump(f, True):
+                self.nodump(f, False)
+                yield "flag", lambda: self.nodump(f, True), lambda: self.nodump(f, False)
             yield "acl", lambda: os.setxattr(f, "system.posix_acl_access", acl), lambda: (os.removexattr(f, "system.posix_acl_access"), f.chmod(mode))
 
     def test_permissions_changed_on_a_created_file_stop_the_rollback(self):
@@ -860,6 +933,17 @@ class Rollback(Base):
         self.undo(h)  # as Greenlight left it again
         self.assertEqual(self.tree(), before)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_a_flag_of_the_whole_acl_is_a_permission_too(self):
+        subprocess.run(["/bin/chmod", "+a", "everyone deny execute,file_inherit,only_inherit", self.repo], check=True)
+        h = self.hash()
+        self.do(h=h)
+        entries = self.attributes("CLAUDE.md")
+        self.assertIn("inherited", str(entries))
+        self.no_inherit(self.repo / "CLAUDE.md")
+        self.assertEqual(self.attributes("CLAUDE.md"), entries)  # ls does not even show it
+        self.refused(self.undo(h, rc=1), "CLAUDE.md")
+
     def test_keep_changed_keeps_a_file_whose_permissions_changed(self):
         self.files(BROWNFIELD["only AGENTS.md"])
         for what in ("wider", "narrower", "group", "acl", "protected", "flag"):
@@ -877,6 +961,25 @@ class Rollback(Base):
                 self.assertEqual(((self.repo / "AGENTS.md").read_bytes(), self.onboarding()), (b"# Mine\n", ("none", None)))
                 case[2]()
                 (self.repo / "CLAUDE.md").unlink()
+
+    @staticmethod
+    def no_inherit(path):
+        """The same entries, and a flag of the whole list."""
+        with open(path, "rb") as f, onboarding._mac_acl(f.fileno()) as (libc, acl):
+            flags = ctypes.c_void_p()
+            assert libc.acl_get_flagset_np(acl, ctypes.byref(flags)) == 0 and libc.acl_add_flag_np(flags, 1 << 17) == 0
+            onboarding._libc("acl_set_fd_np", f.fileno(), acl, 0x100)
+
+    @staticmethod
+    def nodump(path, on) -> bool:
+        """chattr +d / -d (Linux): the one flag that the owner may set. False when the filesystem has none."""
+        with open(path, "rb") as f:
+            try:
+                now, = struct.unpack("l", fcntl.ioctl(f, 0x80086601, struct.pack("l", 0)))
+                fcntl.ioctl(f, 0x40086602, struct.pack("l", now | 0x40 if on else now & ~0x40))
+            except OSError:
+                return False
+        return True
 
     def attributes(self, name):
         return Brownfield.attributes(self, self.repo / name)
@@ -1220,7 +1323,7 @@ class Settling(unittest.TestCase):
                             return call
                         with unittest.mock.patch.object(onboarding, "_rename", stopping(onboarding._rename)) if name == "_rename" else \
                                 unittest.mock.patch.object(os, "unlink", stopping(os.unlink)) if name == "unlink" else contextlib.nullcontext(), \
-                                contextlib.suppress(OSError):
+                                contextlib.suppress(OSError, bootstrap.BootstrapError):
                             onboarding._settle(self.fd, step, self.TMP, "staged", stopping(self.note) if name == "log" else self.note)
                         onboarding._settle(self.fd, step, self.TMP, self.log[-1], self.note)
                         self.assertEqual(self.got(), (b"edit", None))
@@ -1249,6 +1352,30 @@ class Settling(unittest.TestCase):
             with unittest.mock.patch.object(onboarding, "_rename", rename), self.assertRaisesRegex(bootstrap.BootstrapError, self.TMP):
                 onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, self.log[-1] if self.log else "staged", self.note, access)
             self.assertEqual(self.got(), (b"edit", b"new"))
+
+    def test_what_cannot_go_back_is_said(self):
+        self.put(None, b"edit")
+        for _ in range(2):
+            with unittest.mock.patch.object(onboarding, "_rename", side_effect=PermissionError(errno.EACCES, "Permission denied")), \
+                    self.assertRaisesRegex(bootstrap.BootstrapError, f"put back.*{self.TMP}"):
+                onboarding._settle(self.fd, self.step(b"old", None), self.TMP, self.log[-1] if self.log else "staged", self.note)
+            self.assertEqual(self.got(), (None, b"edit"))
+        onboarding._settle(self.fd, self.step(b"old", None), self.TMP, self.log[-1], self.note)
+        self.assertEqual(self.got(), (b"edit", None))
+
+    def test_a_group_that_changes_while_it_is_copied_is_an_edit_not_a_failure(self):
+        self.put(b"old", None)
+        path, real = self.dir / "AGENTS.md", onboarding._copy_metadata
+        other = next((g for g in os.getgroups() if g != path.stat().st_gid), None)
+        if other is None:
+            self.skipTest("the user has one group")
+
+        def copy(src, to):
+            os.chown(path, -1, other)
+            real(src, to)
+        with unittest.mock.patch.object(onboarding, "_copy_metadata", copy):
+            onboarding._take(self.fd, self.step(b"old", b"new"), self.TMP, b"new", 0o022, self.note)
+        self.assertEqual((self.got(), path.stat().st_gid, self.log[-1]), ((b"old", None), other, "intent"))
 
     def test_writing_uses_a_name_that_is_free_and_leaves_no_descriptor(self):
         step = self.step(b"old", b"new")
@@ -1296,9 +1423,18 @@ class Settling(unittest.TestCase):
         self.assertEqual((self.got(), (self.dir / "AGENTS.md").stat().st_flags & stat.UF_HIDDEN), ((b"old", None), stat.UF_HIDDEN))
 
     def test_every_flag_someone_can_set_counts(self):
-        for name in ("UF_NODUMP", "UF_IMMUTABLE", "UF_APPEND", "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND"):
-            self.assertTrue(onboarding._flags(unittest.mock.Mock(st_flags=getattr(stat, name))), name)  # some only root can set
-        self.assertFalse(onboarding._flags(unittest.mock.Mock(st_flags=stat.UF_COMPRESSED)))
+        def flags(value):  # some only root can set
+            if sys.platform == "darwin":
+                return unittest.mock.patch.object(os, "fstat", lambda f: unittest.mock.Mock(st_flags=value))
+            return unittest.mock.patch.object(fcntl, "ioctl", lambda f, request, buffer: struct.pack("l", value))
+        names = {"UF_NODUMP": 0x40, "UF_IMMUTABLE": 0x10, "UF_APPEND": 0x20}
+        if sys.platform == "darwin":
+            names = {n: getattr(stat, n) for n in (*names, "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND")}
+        for name, value in names.items():
+            with flags(value):
+                self.assertTrue(onboarding._flags(self.fd), name)
+        with flags(stat.UF_COMPRESSED if sys.platform == "darwin" else 0x80000):  # how it is stored: compressed; extents
+            self.assertFalse(onboarding._flags(self.fd))
 
     def test_a_manifest_is_not_authority_over_other_files(self):
         entry = {"path": "../evil.md", "action": "create", "before_sha256": None, "after_sha256": "x", "change": "create", "text": "x"}
@@ -1811,10 +1947,11 @@ class Raced(Faults):
         real = onboarding._rename
         for name in ("CLAUDE.md", "AGENTS.md"):
             self.restore()
-            path = self.repo / name
+            path, once = self.repo / name, [True]
 
-            def rename(fd, a, b, flag, path=path, name=name):
-                if name in (a, b) and path.exists() and not self.acl(path):
+            def rename(fd, a, b, flag, path=path, name=name, once=once):
+                if name in (a, b) and once:
+                    once.clear()
                     subprocess.run(["/bin/chmod", "+a", "everyone deny execute", path], check=True)
                 real(fd, a, b, flag)
             with unittest.mock.patch.object(onboarding, "_rename", rename):

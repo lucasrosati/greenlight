@@ -591,11 +591,14 @@ def undone(entry, replaced, new: bytes) -> bytes | None:
     return None if entry["change"] == "create" else new.removesuffix(entry["text"].encode("utf-8"))
 
 
+TOO_LARGE = "would become too large"
+
+
 def _edit(path, old, block, managed):
     """The entry for a file that must contain `block`; `managed` blocks are found again by their markers."""
     if old is None:
         if len(block.encode("utf-8")) > MAX_BYTES:
-            return _entry(path, "skip", "would become too large")
+            return _entry(path, "skip", TOO_LARGE)
         return _entry(path, "create", "does not exist", None, block.encode("utf-8"), "create", block)
     try:
         text = old.decode("utf-8")
@@ -615,23 +618,32 @@ def _edit(path, old, block, managed):
     if new == text:
         return _entry(path, "unchanged", "already up to date", old, old)
     if len(new.encode("utf-8")) > MAX_BYTES:
-        return _entry(path, "skip", "would become too large", old)
+        return _entry(path, "skip", TOO_LARGE, old)
     return _entry(path, "modify", "the rest of the file is kept", old, new.encode("utf-8"), change, added)
 
 
-def preview(fd, commands, base_branch, unread=None) -> list[dict]:
-    """What the plan writes in the repository. Existing text is only described by its digest."""
-    out, unread = [], [] if unread is None else unread
+def artifacts(fd, commands, base_branch) -> list[tuple[dict, bool]]:
+    """What the plan would do with each file on its own, and whether the file could be looked at."""
+    out = []
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
-            out.append(_edit(path, _read(fd, path), block, managed))
+            out.append((_edit(path, _read(fd, path), block, managed), True))
         except _Unusable as e:
-            out.append(_entry(path, "skip", str(e)))
-            if isinstance(e, _Unreadable):
-                unread += dict.fromkeys((path, "CLAUDE.md"))  # the second is not looked at without the first
-        if out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
-            return [*out, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
+            out.append((_entry(path, "skip", str(e)), not isinstance(e, _Unreadable)))
     return out
+
+
+def preview(fd, commands, base_branch) -> list[dict]:
+    """What the plan writes in the repository. Existing text is only described by its digest."""
+    return planned(artifacts(fd, commands, base_branch))
+
+
+def planned(seen) -> list[dict]:
+    """The two files of artifacts() together, as a plan has them."""
+    agents, claude = (f for f, _ in seen)
+    if agents["action"] == "skip":  # it may even be a link to CLAUDE.md
+        claude = _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")
+    return [agents, claude]
 
 
 # -------------------------------------------------------------------- one registered project
@@ -671,8 +683,8 @@ def _reading(rec):
         raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
 
 
-def look(rec, fd, env, unread=None) -> tuple[dict, list[dict]]:
-    """(discovery, file preview) of the checkout open at `fd`."""
+def inspect(rec, fd, env) -> tuple[dict, list[str], list[tuple[dict, bool]]]:
+    """(discovery, what it could not look at, artifacts) of the checkout open at `fd`."""
     root = rec["checkout_root"]
     with _reading(rec):
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
@@ -681,13 +693,20 @@ def look(rec, fd, env, unread=None) -> tuple[dict, list[dict]]:
         if not set(refs) & set(base):
             gaps.append(f"no commit on the base branch {rec['base_branch']}")
         _replaced(fd, root)  # git was given the path
+        unread = []
         discovery = discover(fd, gaps, unread)
-        return discovery, preview(fd, discovery["commands"], rec["base_branch"], unread)
+        return discovery, unread, artifacts(fd, discovery["commands"], rec["base_branch"])
 
 
-def observe(rec, roots, home, env, unread=None) -> tuple[dict, list[dict]]:
+def look(rec, fd, env) -> tuple[dict, list[dict]]:
+    """(discovery, file preview): what a plan is made of."""
+    discovery, _, seen = inspect(rec, fd, env)
+    return discovery, planned(seen)
+
+
+def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
     with checkout(rec, roots, home, env) as fd:
-        return look(rec, fd, env, unread)
+        return look(rec, fd, env)
 
 
 def plan(rec, discovery, files, overrides, option) -> dict:
