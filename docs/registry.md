@@ -181,7 +181,9 @@ the second in `unverified`. The remote is compared before GitHub is asked, so a 
 
 - `$GREENLIGHT_HOME/greenlight.db` is SQLite in WAL mode. The directory is `0700` and the file `0600`.
 - A file lock (`greenlight.db.init.lock`) serializes the schema initialization across processes.
-- State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, and `config.json`)
+- `project-<project_id>.lock` keeps two operations on one project apart ([bootstrap.md](bootstrap.md#applying-a-plan-p4)). It
+  is empty and stays there.
+- State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, the project locks, and `config.json`)
   must be regular files of `$GREENLIGHT_HOME`. A symlink (dangling or not), a FIFO, a directory or a
   file with a second hard link is refused before anything opens it or changes its mode.
 - `config.json` is strict JSON: no duplicate keys, and `schema_version` is the integer `1`.

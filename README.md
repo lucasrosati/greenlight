@@ -216,7 +216,7 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/baseline-v0.3.1.md](docs/baseline-v0.3.1.md) — audited baseline: behavior to preserve and open security findings.
 - [docs/spec/v1.md](docs/spec/v1.md) — multi-project spec v1: approved decisions, state machines, Journal and Checkpoint contracts ([schemas/v1](schemas/v1)), security model.
 - [docs/adr/](docs/adr/README.md) — architecture decision records.
-- [docs/bootstrap.md](docs/bootstrap.md) — Bootstrap (P3): read-only discovery, profile recommendation and the hashed plan.
+- [docs/bootstrap.md](docs/bootstrap.md) — Bootstrap (P3, P4): read-only discovery, profile recommendation, the hashed plan, and applying, verifying or undoing it.
 - [docs/policy.md](docs/policy.md) — effective configuration (P2): restrict-only layers, hashes, revisions, drift.
 - [docs/registry.md](docs/registry.md) — Project Registry (P1): `bin/greenlight register/projects/doctor`, setup, what is checked, limits.
 

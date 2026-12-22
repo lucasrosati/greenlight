@@ -1,20 +1,26 @@
-# Bootstrap: discover and plan (P3)
+# Bootstrap: discover, plan and apply (P3, P4)
 
 Onboarding a repository starts by looking at it. For one **registered** project, Greenlight observes the
 stack and the tools, recommends a profile with its evidence, and prints a plan of what onboarding would do
-(spec v1 §3, §5). P3 is **read-only**: a plan is not stored, approves nothing and changes no lifecycle.
-Applying it is P4, and there is no command for that yet.
+(spec v1 §3, §5). Discovering and planning are **read-only**: a plan is not stored, approves nothing and changes no
+lifecycle. A plan is [carried out](#applying-a-plan-p4) only when the operator names its hash.
 
 ```bash
 bin/greenlight bootstrap discover --project my-app [--json]            # what is there, what is missing
 bin/greenlight init --project my-app --plan [--json]                   # the plan, when one profile is clear
 bin/greenlight init --project my-app --plan --profile web-react@1      # the plan for the profile you decided
+bin/greenlight init --project my-app --apply --plan-hash sha256:…      # carry out the plan you reviewed, or finish it
+bin/greenlight init --project my-app --verify                          # record whether it is in place
+bin/greenlight init --project my-app --rollback --plan-hash sha256:…   # undo its files
+bin/greenlight bootstrap status --project my-app [--json]              # what was planned, what was done
 ```
 
 Exit codes of `init --plan`: `0` a proposed plan; `1` blocked, waiting for a decision, or refused; `2` usage
 or environment. `bootstrap discover` exits `0` even when the stack is ambiguous: that is an answer.
+`--apply`, `--rollback` and `--verify` exit `0` when done or when there was nothing to do; `1` refused, stopped by a change
+someone else made, or not verified; `2` usage or environment, a failed write included.
 
-## What it never does
+## What discovering and planning never do
 
 - **Runs nothing of the project.** It starts only the sanitized `git` commands and the `gh api` identity lookup
   that `register` uses, from [trusted places](registry.md#programs-greenlight-runs). No script, package manager,
@@ -81,8 +87,8 @@ A plan is `blocked` when the project is `BLOCKED` or when `config apply` would r
 The same inputs give the same hash on any run and from any directory. The hash does not depend on time, on unrelated
 files, on another project, on how the profile was chosen, or on the programs installed on the host.
 
-**Rule for P4:** compute the plan again, inside the operation that applies it, and refuse when the hash is not
-the approved one. Any change to an input above changes the hash.
+`--apply` computes the plan again and refuses when the hash is not the one it was given. Any change to an input above
+changes the hash.
 
 ### Files
 
@@ -91,12 +97,69 @@ the approved one. Any change to an input above changes the hash.
 | `AGENTS.md` | a block between `<!-- greenlight:begin -->` and `<!-- greenlight:end -->`: the commands found and the rules for agents |
 | `CLAUDE.md` | a line `@AGENTS.md` |
 
-A skipped file is not an input: P4 leaves it alone, and only its digest is recorded when it could be read.
+A skipped file is left alone, and only its digest is recorded when it could be read.
 Actions are `create`, `modify` (append, or replace only the block), `unchanged` and `skip` (a symlink, a second hard link, not UTF-8,
 damaged markers or CRLF inside the block, or too large). Existing text is kept. Once the files are written as shown, a new plan has nothing left to do.
 
-The plan is an internal document of the core; `schemas/v1` is unchanged. `onboarding.plan_hash` of the project
-contract stays `null` until P4.
+The plan is an internal document of the core; `schemas/v1` is unchanged.
+
+## Applying a plan (P4)
+
+`init --apply --plan-hash` needs the complete hash of the plan you reviewed. Inside one operation on the project it checks
+the checkout and its identity, computes the plan again, and refuses any other hash before writing. When the profile was
+your decision, repeat the same `--profile`. The refusal does not print the current hash: a new plan has to be read.
+
+- **What it writes.** In the repository, only the files the plan creates or modifies, `AGENTS.md` and `CLAUDE.md`. They are left
+  uncommitted; git is not touched. In `$GREENLIGHT_HOME`, the manifest and, last, the configuration, by the rules of
+  `config apply`. While a file is being replaced, `.greenlight-<operation>-<file>` exists beside it.
+- **What it keeps.** The text outside Greenlight's block, permissions, group, ACLs and extended attributes. A new file gets
+  the operator's umask. A file with flags (`uchg`, `hidden`), of another user, or that an ACL protects from being replaced
+  stops the plan before anything is written.
+- **Edits made meanwhile.** The new file and the old one change places in one step, and the old one is looked at after that. If it is not
+  what the plan expected, it goes back and the operation stops with the name of the file. Nobody sees half a file.
+- **Again.** Applying the same plan again changes nothing, as long as its result is still there. If you edited a file since, the
+  plan is stale: make a new one. Text outside the block is yours, and a new plan keeps it.
+- **One at a time.** `--apply`, `--rollback`, `--verify` and `config apply` on the same project exclude each other, through a file lock the
+  kernel releases when the process ends. Other projects are not affected. `doctor` does not take it: if it blocks the
+  project meanwhile, the operation does not finish.
+
+### After an interruption
+
+Each step is recorded in the Registry database before and after it is taken. If the process is killed or a write fails, the
+operation stays **unfinished**: `onboarding.state` is `planned`, `bootstrap status` shows it, and there is no new plan until one of these:
+
+- the same `--apply --plan-hash` again finishes it, if the inputs of the plan are still the same;
+- `--rollback --plan-hash` undoes what was written.
+
+What to do is decided from the content on the disk, compared with the digests of the plan. An interrupted rollback is
+finished by the same command.
+
+### Rollback
+
+`--rollback` undoes the files of the last applied plan; repeated with the hash of the plan before it, that one too. Files the plan
+created are removed, and the others get back their exact content; permissions you changed since are kept.
+
+- If any of the files is not as Greenlight left it, **nothing** is undone. `--keep-changed` leaves those files as they are, undoes
+  the rest and closes the operation.
+- The **configuration stays**. It can only get tighter ([policy.md](policy.md)), and going back would loosen it.
+
+### Three separate facts
+
+| Fact | Where | Set by |
+|---|---|---|
+| the configuration was applied | `config.effective_config_hash` | `init --apply`, `config apply` |
+| the onboarding is in place | `onboarding.state`: `none`, `planned`, `applied`, `verified` | `verified` only by `init --verify` |
+| a human approved it | `config.approved_hash` | nothing yet; always `null` |
+
+`--verify` makes the plan again and passes when nothing is left to do. A failed check says why and takes `verified`
+back to `applied`; it never blocks the project. A new configuration does the same. None of these commands changes the lifecycle: the
+project stays `REGISTERED`, is never `READY`, and nothing runs by itself.
+
+### The manifest
+
+`bootstrap_operations` and `bootstrap_events`, append-only tables of `greenlight.db`, hold each operation with its whole plan, and
+each step. The text of your files is not stored, with one exception: when an older Greenlight block is replaced, that block, so
+that it can be put back. The tables serve recovery only. They are not the Event Journal (spec §8), which starts in B5.
 
 ## Limits
 
@@ -106,4 +169,11 @@ contract stays `null` until P4.
 - Package aliases (`"x": "npm:express@5"`, `package = "axum"`) are not resolved.
 - Uncommitted files count: discovery reads the working tree, not a commit.
 - No CI workflow is generated; its absence is only reported.
-- Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which P4 must catch.
+- Reading takes a moment. A file changed meanwhile gives a plan that is already stale, which `--apply` refuses.
+- An editor that keeps the old file open and writes to it after it was checked and removed writes to a file that is gone, as
+  with any tool that replaces files. An editor that opens the file by name is safe.
+- The exchange needs `renameatx_np` (macOS) or `renameat2` (Linux) and a filesystem that supports it, such as APFS, ext4, XFS or Btrfs.
+  Elsewhere the first write fails and the original stays; `--rollback` closes the operation.
+- Files are flushed with `fsync`. macOS can keep them in the drive's cache for a while, so a power cut is covered less well there than
+  a killed process.
+- Whoever can write to the authorized root or to `$GREENLIGHT_HOME` as the same user is trusted, as everywhere in v1 (spec §12).

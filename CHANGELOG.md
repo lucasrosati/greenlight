@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Added (#24, P4):** `bin/greenlight init --apply --plan-hash sha256:…` carries out a reviewed Bootstrap Plan. The plan is
+  computed again and any other hash is refused. Only `AGENTS.md` and `CLAUDE.md` are written, each replaced in one step with
+  its permissions, ACLs and attributes, and an edit made meanwhile stops the operation instead of being lost. Every
+  step is recorded, so an interrupted operation can be finished by repeating it or undone with `init --rollback`, which
+  refuses when a file was edited since (`--keep-changed` leaves it alone). `init --verify` records that the onboarding
+  is in place, and `bootstrap status` shows the operations. `config apply` now waits for another operation on
+  the same project. Nothing makes a project `READY` or counts as an approval. `schemas/v1` and the legacy runner are
+  unchanged. See [docs/bootstrap.md](docs/bootstrap.md#applying-a-plan-p4).
 - **Fixed (#22, P3.2):** a policy document that exists and could not be read (permission, I/O) is no longer recorded by
   `doctor` as drift. Nothing is recorded, it is not a pass, and the command exits 2; so do `config apply` and
   `init --plan`. Each document is now compared on its own, so a proven difference in one still
