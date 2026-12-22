@@ -10,6 +10,7 @@ Registration is explicit per project. Nothing here makes a project READY or appr
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import pathlib
 import re
@@ -183,8 +184,9 @@ def _read_overrides(home, validator, project_id):
     """The operator's file for exactly this project: never the target repository, the environment or the cwd."""
     path = home / f"overrides-{project_id}.json"
     if statefiles.check(path) is None:
-        if policy.absent(path):
-            return None
+        with contextlib.suppress(OSError):
+            if path.name not in os.listdir(home):  # only a listing without it proves that there is none
+                return None
         raise statefiles.StateError(f"whether state file {path} exists cannot be told")
     try:
         data = statefiles.read(path)

@@ -360,8 +360,9 @@ class Overrides(Case):
             with self.assertRaisesRegex(statefiles.StateError, "cannot be told"):  # its directory still lists it
                 cli._read_overrides(self.w.ghome, V, self.pid)
         self.file.unlink()
-        with unittest.mock.patch.object(os, "listdir", side_effect=OSError(5, "Input/output error")), self.assertRaisesRegex(statefiles.StateError, "cannot be told"):
-            cli._read_overrides(self.w.ghome, V, self.pid)
+        for error in (OSError(5, "Input/output error"), NotADirectoryError(20, "Not a directory"), FileNotFoundError(2, "No such file or directory")):
+            with unittest.mock.patch.object(os, "listdir", side_effect=error), self.assertRaisesRegex(statefiles.StateError, "cannot be told"):
+                cli._read_overrides(self.w.ghome, V, self.pid)
         self.assertIsNone(cli._read_overrides(self.w.ghome, V, self.pid))
 
 

@@ -118,14 +118,14 @@ def parse(contracts, kind, data: bytes) -> dict:
     return checked(contracts, kind, doc)
 
 
-def absent(path) -> bool:
+def _absent(path) -> bool:
     """Whether a name that could not be opened is known not to exist: its directory was listed without it."""
     try:
         return path.name not in os.listdir(path.parent)
     except NotADirectoryError:
         return True
     except FileNotFoundError:
-        return absent(path.parent)
+        return _absent(path.parent)
     except OSError:
         return False
 
@@ -137,7 +137,7 @@ def _bytes(kind, path) -> bytes:
             raise PolicyError(f"{kind}: {path.name} is not a regular file")
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError) as e:
-        if absent(path):
+        if _absent(path):
             raise PolicyError(f"{kind}: {path.name} does not exist") from None
         raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
     except OSError as e:
