@@ -63,7 +63,10 @@ def read_config(config) -> str:
     """The text of a git config file, "" when it does not exist. git itself answers "not found" for one it cannot open."""
     name = os.path.basename(config)
     try:
-        fd = os.open(config, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            fd = os.open(config, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return ""
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise GitUnavailable(f"{name} is not a regular file")
@@ -72,8 +75,6 @@ def read_config(config) -> str:
                 data += part
         finally:
             os.close(fd)
-    except FileNotFoundError:
-        return ""
     except OSError as e:
         raise GitUnavailable(f"{name} cannot be read ({e.strerror})") from None
     return data.decode("utf-8", "surrogateescape")

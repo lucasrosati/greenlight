@@ -90,6 +90,18 @@ class Unverified(Case):
                 self.unverified(GREENLIGHT_GIT=self.script("git", body))
         self.recovers()
 
+    def test_git_that_fails_once_is_no_proof_of_a_malformed_config(self):
+        real = executables.run
+        for fails in ({1}, {1, 3}, {1, 2, 3}):  # the question, the same text again, another text
+            calls = []
+
+            def run(name, args, env, **kw):
+                calls.append(args)
+                return executables.subprocess.CompletedProcess(args, 128, "", "") if len(calls) in fails else real(name, args, env, **kw)
+            reasons, why = self.in_process(executables__run=run)
+            self.assertEqual(reasons, [], fails)
+            self.assertIn(".git/config", why)
+
     def test_timeouts(self):
         real = executables.run
 
@@ -162,6 +174,13 @@ class Unverified(Case):
         reasons, why = self.in_process(os__open=opened, os__read=read)
         self.assertEqual(reasons, [])
         self.assertIn("Input/output error", why)
+        def vanished(fd, n):
+            if fd in victims:
+                raise FileNotFoundError(2, "No such file or directory")  # after it was opened: not an absence
+            return real_read(fd, n)
+        reasons, why = self.in_process(os__open=opened, os__read=vanished)
+        self.assertEqual(reasons, [])
+        self.assertIn("config cannot be read", why)
         (self.repo / ".git/config").unlink()
         os.mkfifo(config)
         self.unverified("config is not a regular file")
@@ -238,6 +257,17 @@ class Proven(Case):
                     self.setUp()
                     change()
                     self.blocked(words, GREENLIGHT_GIT=self.script("git", body))
+
+    def test_missing_metadata_is_a_proof_even_if_the_rest_cannot_be_inspected(self):
+        shutil.rmtree(self.repo / ".git/objects")
+        real = os.lstat
+
+        def failing(path, *a, **kw):
+            if str(path).startswith(str(self.repo / ".git") + "/"):
+                raise OSError(5, "Input/output error")
+            return real(path, *a, **kw)
+        reasons, why = self.in_process(os__lstat=failing)
+        self.assertEqual((reasons, why), ([f"checkout: not a git repository: {self.repo}"], None))
 
     def test_a_replaced_checkout_reports_everything_that_differs(self):
         other = self.w.repo("b", remote=OTHER, node_id="R_b")

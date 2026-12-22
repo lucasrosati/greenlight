@@ -63,14 +63,21 @@ def authorized_roots(values, home, greenlight_home) -> list[pathlib.Path]:
 
 def _settings(file, pattern, env):
     """The names of the settings of one git config file that match, or None."""
+    def accepts(text):
+        try:
+            config(text, ["--list"], env)
+        except GitUnavailable:
+            raise
+        except GitError:
+            return False
+        return True
     try:
         text = read_config(file)
         try:
             return config(text, ["--name-only", "--get-regexp", pattern], env)
-        except GitUnavailable:
-            raise
         except GitError:
-            config("", ["--list"], env)  # the text is at fault only if git accepts another one
+            if accepts(text) or not accepts(""):  # a proof needs git to refuse this text again, and no other
+                raise
     except GitError as e:
         raise Unreadable(f".git/{file.name}: {e}") from None
     raise PathError(f"not a git repository with a readable .git/{file.name}: {file.parent.parent}")
@@ -89,16 +96,17 @@ def _require_internal_metadata(checkout: pathlib.Path, env):
                         "working tree that holds its own metadata, not a worktree")
     if st.st_uid != os.geteuid():  # git's own check is skipped when it is given an explicit --git-dir
         raise PathError(".git belongs to another user")
-    if os.path.lexists(gitdir / "commondir"):
+    names = sorted(os.listdir(gitdir))
+    if not {"HEAD", "objects", "refs"} <= set(names):
+        raise PathError(f"not a git repository: {checkout}")
+    if "commondir" in names:
         raise PathError(".git/commondir points to metadata outside the checkout")
-    for name in sorted(os.listdir(gitdir)):
+    for name in names:
         if not _within(_real(gitdir / name), gitdir):
             raise PathError(f".git/{name} is a symlink that leaves the checkout's metadata")
-    if not all(_exists(gitdir / part) for part in ("HEAD", "objects", "refs")):
-        raise PathError(f"not a git repository: {checkout}")
     # settings that would take the identity from elsewhere; read from each file alone, includes not followed
     for name, keys in (("config", "include(if)?|url"), ("config.worktree", "include(if)?|url|remote")):
-        if not os.path.lexists(gitdir / name):
+        if name not in names:
             continue
         found = _settings(gitdir / name, rf"^({keys})\.", env)
         if found:
