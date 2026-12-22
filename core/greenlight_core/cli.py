@@ -1,6 +1,8 @@
-"""`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2).
+"""`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
+bootstrap discover, init --plan (P3).
 
-Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing);
+Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
+blocked or waits for a decision);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
@@ -10,10 +12,11 @@ import argparse
 import os
 import pathlib
 import re
+import shlex
 import sqlite3
 import sys
 
-from . import VERSION, canon, gitio, identity, paths, policy, registry, schema, statefiles, strictjson
+from . import VERSION, bootstrap, canon, gitio, identity, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
 POLICY = SCHEMAS.parents[1] / "policy"
@@ -232,6 +235,112 @@ def cmd_config_history(a, env, home, validator):
     return _with_store(a, home, validator, lambda store: registry.config_history(store.db, validator, a.project))
 
 
+def _snapshot(home, ref):
+    db = home / "greenlight.db"
+    if statefiles.check_database(db) is None:
+        raise registry.NotFound(f"no project with alias or project_id {ref!r}")
+    return registry.snapshot(db)
+
+
+def _spell(profile):
+    return f"{profile['name']}@{profile['version']}"
+
+
+def cmd_bootstrap_discover(a, env, home, validator):
+    roots = load_roots(home, env)
+    with _snapshot(home, a.project) as conn:
+        rec, _ = registry.load_one(conn, validator, a.project)
+    found, _ = bootstrap.observe(rec, roots, home, env, env.get("GH_BIN", "gh"))
+    r = found["recommendation"]
+    profile = r["profile"] and {"name": r["profile"], "version": policy.latest(POLICY).get(r["profile"], 1)}
+    missing = bootstrap.missing_tools(found["tools"], env.get("PATH"), rec["checkout_root"])
+    out = {**_summary(rec), "discovery": found, "discovery_hash": policy.digest(found), "recommended_profile": profile,
+           "missing_tools": missing, "writes": "none"}
+    _print(out, a.json) if a.json else print("\n".join([
+        f"discover '{rec['alias']}': {r['status']} {_spell(profile) if profile else ', '.join(r['candidates'])}".rstrip(),
+        *_describe(found, missing)]))
+    return 0
+
+
+def _describe(found, missing):
+    evidence = [f"  {c['manifest']}: {', '.join(s['found'] for s in c['signals']) or 'no known signal'}" for c in found["components"]]
+    commands = [f"  {c['kind']}: {shlex.join(c['argv'])} (in {c['cwd']}, from {c['source']})" for c in found["commands"]]
+    return ["stack:", *(evidence or ["  nothing found"]), "commands (not run):", *(commands or ["  none"]),
+            *(f"missing on this host: {t}" for t in missing), *(f"gap: {g}" for g in found["gaps"]),
+            *(f"question: {q}" for q in found["recommendation"]["questions"])]
+
+
+def _option(conn, validator, rec, name, version, overrides):
+    """One profile as `config apply` would judge it now; "refused" with the reason when P2 would refuse it."""
+    out = {"profile": {"name": name, "version": version}, "action": "refused", "reason": None,
+           "policy_hash": None, "effective_config_hash": None, "capabilities": []}
+    try:
+        shipped = policy.read(validator, POLICY, name, version)
+        action, rec, inputs = registry.next_config(conn, validator, rec["project_id"], shipped, overrides)
+        e = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
+    except registry.InconsistentRecord:
+        raise
+    except (policy.PolicyError, registry.RegistryError) as e:
+        return {**out, "reason": str(e)}
+    return {**out, "action": action, "policy_hash": e.policy_hash, "effective_config_hash": e.config_hash, "capabilities": e.doc["capabilities"]}
+
+
+def cmd_init(a, env, home, validator):
+    roots = load_roots(home, env)
+    with _snapshot(home, a.project) as conn:
+        rec, inputs = registry.load_one(conn, validator, a.project)
+        overrides = _read_overrides(home, validator, rec["project_id"])
+        found, files = bootstrap.observe(rec, roots, home, env, env.get("GH_BIN", "gh"))
+        r, latest = found["recommendation"], policy.latest(POLICY)
+        if a.profile:
+            source, chosen = "operator", a.profile
+        elif inputs is not None:
+            source, chosen = "registry", (inputs["profile"]["name"], inputs["profile"]["version"])
+        elif r["profile"]:
+            source, chosen = "recommendation", (r["profile"], latest.get(r["profile"], 1))
+        else:
+            source, chosen = None, None
+        options = [_option(conn, validator, rec, n, v, overrides) for n, v in sorted(latest.items())]
+        choice = chosen and _option(conn, validator, rec, *chosen, overrides)
+    for o in options:
+        o["evidence"] = [f"{c['manifest']}: {s['found']}" for c in found["components"] for s in c["signals"] if s["profile"] == o["profile"]["name"]]
+    blockers = [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]] if rec["lifecycle"] == "BLOCKED" else []
+    if choice and choice["action"] == "refused":
+        blockers.append(f"{_spell(choice['profile'])}: {choice['reason']}")
+    notes = []
+    if choice and r["profile"] != choice["profile"]["name"]:
+        notes.append(f"the profile was chosen by a human ({source}); discovery "
+                     + (f"points to {r['profile']}" if r["profile"] else f"is {r['status']}: {'; '.join(r['questions']) or ', '.join(r['candidates'])}"))
+    status = "blocked" if blockers else "proposed" if choice else "needs-decision"
+    # only a complete plan has a hash: there is nothing to approve in the others
+    plan = bootstrap.plan(rec, found, files, inputs and inputs["overrides"], {**choice, "overrides": overrides}) if status == "proposed" else None
+    missing = bootstrap.missing_tools(found["tools"], env.get("PATH"), rec["checkout_root"])
+    out = {**_summary(rec), "status": status, "plan_hash": plan and policy.digest(plan), "plan": plan, "profile_source": source,
+           "recommendation": r, "options": options, "blockers": blockers, "notes": notes, "missing_tools": missing,
+           "approved": False, "writes": "none"}
+    if a.json:
+        _print(out, True)
+    else:
+        print("\n".join([f"plan '{rec['alias']}': {status}" + (f" {_spell(choice['profile'])} ({source}) {out['plan_hash']}" if plan else ""),
+                         *(f"blocked: {b}" for b in blockers), *(f"note: {n}" for n in notes), *_describe(found, missing),
+                         *(_files(files) if plan else _decide(options)), "nothing was written; a plan is not an approval"]))
+    return 0 if plan else 1
+
+
+def _files(files):
+    for f in files:
+        yield f"{f['action']} {f['path']}: {f['reason']}"
+        yield from (f"  | {line}" for line in (f["text"] or "").splitlines())
+
+
+def _decide(options):
+    yield "profiles:"
+    for o in options:
+        yield f"  {_spell(o['profile'])}: {o['action']}" + (f" ({o['reason']})" if o["reason"] else f"; capabilities {', '.join(o['capabilities']) or 'none'}")
+        yield from (f"    evidence: {e}" for e in o["evidence"])
+    yield "a human decides: run again with --profile NAME@VERSION. Once applied, a configuration cannot be loosened"
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="greenlight", description="Greenlight control plane (Project Registry, configuration and policy).")
     p.add_argument("--version", action="version", version=f"greenlight {VERSION}")
@@ -267,6 +376,18 @@ def build_parser():
         cs = csub.add_parser(name)
         cs.add_argument("--project", required=True, help="alias or project_id")
         cs.set_defaults(fn=fn)
+    b = sub.add_parser("bootstrap", help="onboarding, read-only")
+    bsub = b.add_subparsers(dest="bcmd", required=True)
+    bd = bsub.add_parser("discover", help="stack, commands, missing prerequisites and a recommended profile; writes and runs nothing")
+    bd.add_argument("--project", required=True, help="alias or project_id")
+    bd.add_argument("--json", action="store_true")
+    bd.set_defaults(fn=cmd_bootstrap_discover)
+    i = sub.add_parser("init", help="the bootstrap plan of a registered project")
+    i.add_argument("--project", required=True, help="alias or project_id")
+    i.add_argument("--plan", action="store_true", required=True, help="show the plan; write nothing (applying it is not available yet)")
+    i.add_argument("--profile", type=_profile, metavar="NAME@VERSION", help="the human decision, when discovery cannot recommend one profile")
+    i.add_argument("--json", action="store_true")
+    i.set_defaults(fn=cmd_init)
     return p
 
 
@@ -284,7 +405,7 @@ def main(argv=None) -> int:
     except (EnvError, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
-    except (paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,
+    except (bootstrap.BootstrapError, paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,
             policy.PolicyError, registry.RegistryError, schema.ContractError) as e:
         print(f"greenlight: refused: {e}", file=sys.stderr)
         return 1
