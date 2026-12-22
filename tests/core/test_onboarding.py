@@ -1,9 +1,11 @@
 """init --apply, --rollback, --verify and bootstrap status (P4): brownfield fixtures, recovery and races.
 
-The CLI runs end to end, except in the fault tests: those fork, replace the system calls that write, and run
-the same `main()` with one of them interrupted. Every repository is synthetic.
+Commands run in a fork of the test process, through the same `main()` and with real git; only the tests that need
+it (umask, races between processes, another policy) go through bin/greenlight, which the other modules cover. The
+fault tests also replace the system calls that write and interrupt one of them. Every repository is synthetic.
 """
 import contextlib
+import copy
 import errno
 import fcntl
 import json
@@ -15,10 +17,14 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import traceback
 import unittest
 import unittest.mock
+import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once here, not in every fork
 
 from greenlight_core import bootstrap, cli, identity, onboarding, registry
+from support import CLI
 from test_bootstrap_cli import Base as BootstrapBase
 from test_discover import GREENFIELD
 
@@ -38,13 +44,60 @@ BROWNFIELD = {
 }
 
 
+def forked(world, argv, main=cli.main, **extra):
+    """What World.run() returns, without starting bash and Python again."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        pid = os.fork()
+        if pid == 0:
+            rc = 99
+            try:
+                os.dup2(out.fileno(), 1)
+                os.dup2(err.fileno(), 2)
+                sys.stdout, sys.stderr = open(1, "w", closefd=False), open(2, "w", closefd=False)
+                os.environ.clear()
+                os.environ.update(world.env(**extra))
+                rc = main(argv)
+            except SystemExit as e:  # argparse
+                rc = e.code
+            except BaseException:  # noqa: BLE001 — the parent looks for a traceback
+                traceback.print_exc()
+            finally:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(rc)
+        _, status = os.waitpid(pid, 0)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, os.waitstatus_to_exitcode(status), out.read().decode(), err.read().decode())
+
+
 class Base(BootstrapBase):
+    fresh = None  # (world, project_id, copy of its files): made once, put back at the same path for every test
+
     def setUp(self):
-        super().setUp()
-        for p in self.repo.iterdir():  # a brownfield repository also has files that are nobody's business here
-            if p.name == "README.md":
-                p.chmod(0o640)
-        self.write({".env": "TOKEN=synthetic\n", "src/main.go": "package main\n"})
+        if Base.fresh is None:
+            super().setUp()
+            (self.repo / "README.md").chmod(0o640)  # a brownfield repository also has files that are nobody's business here
+            self.write({".env": "TOKEN=synthetic\n", "src/main.go": "package main\n"})
+            saved = tempfile.mkdtemp(prefix="greenlight-core-")
+            unittest.addModuleCleanup(shutil.rmtree, saved)
+            shutil.copytree(self.w.tmp, saved, symlinks=True, dirs_exist_ok=True)
+            Base.fresh = copy.deepcopy(self.w), self.a, saved
+        else:
+            w, self.a, saved = Base.fresh
+            self.w = copy.deepcopy(w)
+            self.addCleanup(self.w.close)
+            shutil.copytree(saved, self.w.tmp, symlinks=True)
+            self.db, self.repo = self.w.ghome / "greenlight.db", self.w.root / "a"
+        launched = self.w.run
+
+        def run(*args, check=False, **kw):
+            if self.w.cli != CLI or "cwd" in kw:
+                return launched(*args, check=check, **kw)
+            p = forked(self.w, list(args), **kw)
+            self.assertFalse(check and p.returncode, p.stdout + p.stderr)
+            return p
+        self.w.run = run
 
     def files(self, files):
         for name, data in files.items():
@@ -612,7 +665,11 @@ class Exclusion(Base):
 
 # ------------------------------------------------------------------------------------------ faults
 class Faults(Base):
-    """Runs `main()` in a fork where the n-th point around a write does something: kill, fail, or an edit by the operator."""
+    """Runs `main()` in a fork where something happens just before the n-th write: a kill, an error, or an edit.
+
+    For a kill and an edit, right after one write is the same moment as right before the next. An error is also
+    raised after each one: a call that had its effect and still failed.
+    """
 
     def setUp(self):
         super().setUp()
@@ -634,29 +691,11 @@ class Faults(Base):
 
     def child(self, action, n, *args):
         """(return code or -signal, stderr, points passed) of `greenlight init --project alpha <args>`."""
-        log = self.w.tmp / "child.log"
-        pid = os.fork()
-        if pid == 0:
-            rc = 99
-            try:
-                with open(log, "w") as f:
-                    os.dup2(f.fileno(), 2)
-                    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-                sys.stdout, sys.stderr = open(1, "w", closefd=False), open(2, "w", closefd=False)
-                os.environ.clear()
-                os.environ.update(self.w.env())
-                rc = self.with_faults(action, n, ["init", "--project", "alpha", *args])
-            except BaseException:  # noqa: BLE001 — the parent reports it
-                sys.excepthook(*sys.exc_info())
-            finally:
-                sys.stdout.flush()
-                sys.stderr.flush()
-                os._exit(rc)
-        _, status = os.waitpid(pid, 0)
-        err = log.read_text()
+        p = forked(self.w, ["init", "--project", "alpha", *args], lambda argv: self.with_faults(action, n, argv))
+        err = p.stderr
         self.assertNotIn("Traceback", err)
         points = [line for line in err.splitlines() if line.startswith("points=")]
-        return os.waitstatus_to_exitcode(status), err, int(points[0][7:]) if points else None
+        return p.returncode, err, int(points[0][7:]) if points else None
 
     @staticmethod
     def with_faults(action, n, argv):
@@ -668,11 +707,15 @@ class Faults(Base):
             if count[0] == n:
                 action(error)
 
+        def after(*error):
+            if action is Faults.broken:
+                point(*error)
+
         def around(f):
             def call(*a, **kw):
                 point()
                 out = f(*a, **kw)
-                point()
+                after()
                 return out
             return call
 
@@ -681,9 +724,9 @@ class Faults(Base):
 
         def write(fd, data):
             point()
-            half = real["write"](fd, data[:len(data) // 2 or 1])
-            point()
-            return half
+            part = real["write"](fd, data[:300])  # so a longer file is incomplete between two of them
+            after()
+            return part
 
         class Connection(sqlite3.Connection):
             def execute(self, sql, *a):
@@ -691,7 +734,7 @@ class Faults(Base):
                     return super().execute(sql, *a)
                 point(lambda: sqlite3.OperationalError("disk I/O error"))
                 out = super().execute(sql, *a)
-                point(lambda: sqlite3.OperationalError("disk I/O error"))
+                after(lambda: sqlite3.OperationalError("disk I/O error"))
                 return out
 
         with unittest.mock.patch.multiple(os, open=opened, write=write, **{k: around(real[k]) for k in ("fsync", "unlink", "fchmod")}), \
@@ -706,7 +749,7 @@ class Faults(Base):
         """Every point of the operation, one per round, from the same start. Yields (n, return code, stderr)."""
         self.restore()
         self.point = 0
-        rc, err, points = self.child(lambda _: None, 0, *args)
+        rc, err, points = self.child(action, 0, *args)
         self.assertEqual(rc, 0, err)
         self.assertGreaterEqual(points, least)
         for n in range(1, points + 1):
@@ -754,6 +797,7 @@ class Faults(Base):
 
 
 APPLY, ROLLBACK = ("--apply", "--plan-hash"), ("--rollback", "--plan-hash")
+HALFWAY = 19  # AGENTS.md is written, CLAUDE.md is not
 
 
 class Interrupted(Faults):
@@ -767,7 +811,7 @@ class Interrupted(Faults):
             self.assertEqual((self.repo / "CLAUDE.md").read_bytes(), b"@AGENTS.md\n")
 
     def test_killed_applying_then_finished(self):
-        for _, rc, _ in self.each_point(self.kill, *APPLY, self.h, least=40):
+        for _, rc, _ in self.each_point(self.kill, *APPLY, self.h, least=26):
             self.assertEqual(rc, -signal.SIGKILL)
             self.intact()
             self.finish(*APPLY, self.h)
@@ -775,16 +819,16 @@ class Interrupted(Faults):
 
     def test_killed_applying_then_rolled_back(self):
         started = 0
-        for _, rc, _ in self.each_point(self.kill, *APPLY, self.h, least=40):
+        for _, rc, _ in self.each_point(self.kill, *APPLY, self.h, least=26):
             self.assertEqual(rc, -signal.SIGKILL)
             _, (stack, pending) = self.pending()
             self.finish(*ROLLBACK, self.h, rc=0 if stack or pending else 1)
             started += bool(stack or pending)
             self.undone()
-        self.assertGreater(started, 35)
+        self.assertGreater(started, 20)
 
     def test_failed_applying_then_finished_or_rolled_back(self):
-        for n, rc, err in self.each_point(self.broken, *APPLY, self.h, least=40):
+        for n, rc, err in self.each_point(self.broken, *APPLY, self.h, least=45):
             self.assertIn(rc, (1, 2), err)
             self.intact()
             _, (_, pending) = self.pending()
@@ -800,7 +844,7 @@ class Interrupted(Faults):
     def test_killed_rolling_back_then_finished(self):
         self.finish(*APPLY, self.h)
         self.save()
-        for _, rc, _ in self.each_point(self.kill, *ROLLBACK, self.h, least=30):
+        for _, rc, _ in self.each_point(self.kill, *ROLLBACK, self.h, least=20):
             self.assertEqual(rc, -signal.SIGKILL)
             _, (_, pending) = self.pending()
             if pending:
@@ -810,12 +854,12 @@ class Interrupted(Faults):
             self.undone()
 
     def test_killed_twice(self):
-        for first in range(12, 45, 8):
-            for second in range(1, 45, 4):
+        for first in (8, 14, 17, 22):
+            for second in range(3, 27, 4):
                 with self.subTest(first=first, second=second):
                     self.restore()
                     self.child(self.kill, first, *APPLY, self.h)
-                    self.child(self.kill, second, *(APPLY if second % 8 == 1 else ROLLBACK), self.h)
+                    self.child(self.kill, second, *(APPLY if second % 8 == 3 else ROLLBACK), self.h)
                     _, (stack, pending) = self.pending()
                     if pending and pending["kind"] == "rollback":
                         self.finish(*ROLLBACK, self.h)
@@ -826,7 +870,9 @@ class Interrupted(Faults):
                     self.undone()
 
     def test_an_unfinished_operation_allows_only_its_own_two_ways_out(self):
-        self.child(self.kill, 25, *APPLY, self.h)
+        self.child(self.kill, HALFWAY, *APPLY, self.h)
+        self.assertIn(BEGIN, (self.repo / "AGENTS.md").read_text())
+        self.assertNotIn("CLAUDE.md", self.tree())
         out = self.status()
         self.assertEqual((out["pending"], out["onboarding"]), (out["operations"][0]["operation_id"], "planned"))
         self.assertFalse(out["operations"][0]["finished"])
@@ -845,8 +891,8 @@ class Interrupted(Faults):
         def block(_):
             for repo in ("other", "fixture-a"):
                 self.w.git("remote", "set-url", "origin", f"https://github.com/synthetic/{repo}.git", cwd=self.repo)
-                self.w.run("doctor", "--project", "alpha")
-        rc, err, _ = self.child(block, 25, *APPLY, self.h)
+                self.w.run("doctor", "--project", "alpha", cwd=None)  # its own process: nothing is replaced there
+        rc, err, _ = self.child(block, HALFWAY, *APPLY, self.h)
         self.assertEqual(rc, 1)
         self.assertIn("is BLOCKED now", err)
         self.assertIn("BLOCKED", self.finish(*APPLY, self.h, rc=1))
@@ -905,7 +951,7 @@ class Raced(Faults):
     def test_edits_while_applying(self):
         for how in ("in place", "by rename"):
             stopped = 0
-            for _, rc, err in self.each_point(self.edit(how), *APPLY, self.h, least=40):
+            for _, rc, err in self.each_point(self.edit(how), *APPLY, self.h, least=26):
                 self.assertIn(rc, (0, 1), err)
                 self.kept(err)
                 if rc:
@@ -915,13 +961,13 @@ class Raced(Faults):
                     if pending:  # not a dead end
                         self.finish(*ROLLBACK, self.h, "--keep-changed")
                         self.kept("")
-            self.assertGreater(stopped, 10)
+            self.assertGreater(stopped, 5)
 
     def test_edits_while_rolling_back(self):
         self.finish(*APPLY, self.h)
         self.save()
         for how in ("in place", "by rename"):
-            for _, rc, err in self.each_point(self.edit(how), *ROLLBACK, self.h, least=30):
+            for _, rc, err in self.each_point(self.edit(how), *ROLLBACK, self.h, least=20):
                 self.assertIn(rc, (0, 1), err)
                 self.kept(err)
                 _, (_, pending) = self.pending()
@@ -930,7 +976,7 @@ class Raced(Faults):
                     self.kept("")
 
     def test_a_file_deleted_meanwhile_never_crashes(self):
-        for _, rc, err in self.each_point(self.edit("delete"), *APPLY, self.h, least=40):
+        for _, rc, err in self.each_point(self.edit("delete"), *APPLY, self.h, least=26):
             self.assertIn(rc, (0, 1), err)
             _, (_, pending) = self.pending()
             if pending:
@@ -943,7 +989,7 @@ class Raced(Faults):
 
     def test_a_file_created_meanwhile_is_not_replaced(self):
         stopped = 0
-        for _, rc, err in self.each_point(self.create, *APPLY, self.h, least=40):
+        for _, rc, err in self.each_point(self.create, *APPLY, self.h, least=26):
             data = (self.repo / "CLAUDE.md").read_bytes()
             if rc:
                 stopped += 1
@@ -951,12 +997,12 @@ class Raced(Faults):
                 self.assertTrue("CLAUDE.md" in err or "init --plan" in err, err)
             else:
                 self.assertEqual(data, b"@AGENTS.md\n")
-        self.assertGreater(stopped, 25)
+        self.assertGreater(stopped, 15)
 
     def test_an_edit_in_the_displaced_file_after_a_kill(self):
         """Killed right after the swap: what was displaced is judged by the next run, not deleted."""
         swapped = 0
-        for _ in self.each_point(self.kill, *APPLY, self.h, least=40):
+        for _ in self.each_point(self.kill, *APPLY, self.h, least=26):
             left = [n for n in self.tree() if n.startswith(".greenlight-")]
             if left and self.tree()[left[0]][1] == self.before["AGENTS.md"][1]:
                 swapped += 1
