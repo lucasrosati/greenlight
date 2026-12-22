@@ -470,21 +470,35 @@ def cmd_init_rollback(a, env, home, validator):
 
 def _evidence(seen, incomplete):
     """(artifacts that are not in place, with the reason; artifacts that could not be looked at). None of either: both are in place."""
-    found = {f["path"]: (f, read) for f, read in seen}
+    found = {s.entry["path"]: s for s in seen}
     wrong, unread = [], []
     for path in onboarding.ARTIFACTS:
-        f, read = found.get(path, (None, True))
-        if f is None:
+        s = found.get(path)
+        if s is None:
             wrong.append(f"{path}: there is no evidence of it")
-        elif not read:
+        elif not s.read:
             unread.append(path)
-        elif f["action"] == "unchanged" or incomplete and (f["change"] == "replace-block" or f["reason"] == bootstrap.TOO_LARGE):
-            continue  # in the second case, what the block should say depends on what discovery could not look at: no proof
-        elif f["action"] == "skip":
-            wrong.append(f"{path}: {f['reason']}; Greenlight does not manage it, so nothing shows that it works")
+        elif s.entry["action"] == "unchanged" or s.block and incomplete:  # what the block should say is not known: no proof
+            continue
+        elif s.entry["action"] == "skip":
+            wrong.append(f"{path}: {s.entry['reason']}; Greenlight does not manage it, so nothing shows that it works")
         else:
             wrong.append(f"{path}: does not have what a plan would write now")
     return wrong, unread
+
+
+def _configuration(store, home, validator, rec, inputs):
+    """(why the applied configuration is not the current one, why that cannot be told or None)."""
+    try:
+        overrides = _read_overrides(home, validator, rec["project_id"])
+        now = _option(store.db, validator, rec, inputs["profile"]["name"], inputs["profile"]["version"], overrides)
+    except (policy.Unavailable, statefiles.StateError) as e:
+        return [], str(e)
+    except policy.PolicyError as e:
+        return [f"the overrides: {e}"], None
+    if now["action"] == "refused":
+        return [f"the configuration: {now['reason']}"], None
+    return ["the configuration is not the one the policy and the overrides give now"] if now["action"] == "apply" else [], None
 
 
 def cmd_init_verify(a, env, home, validator):
@@ -500,34 +514,26 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
-        reasons, unverified, seen = [], [], []
         try:
             with bootstrap.checkout(rec, roots, home, env) as fd:
-                found, unread, seen = bootstrap.inspect(rec, fd, env)
+                unverified, seen = bootstrap.inspect(rec, fd, env)
         except bootstrap.Mismatch as e:
-            reasons.append(str(e))
-        except (bootstrap.BootstrapError, gitio.GitError) as e:
+            reasons, unverified, seen = [str(e)], [], []
+        except bootstrap.BootstrapError as e:
             raise identity.unverified(rec, str(e)) from None
         else:
-            reasons, more = _evidence(seen, bool(unread))
-            unverified += [f"cannot be read: {', '.join(dict.fromkeys(unread + more))}"] if unread + more else []
-            try:
-                p = _propose(store.db, home, validator, rec, inputs, (found, bootstrap.planned(seen)), None)
-            except (policy.Unavailable, statefiles.StateError) as e:
-                unverified.append(str(e))
-            except policy.PolicyError as e:
-                reasons.append(f"the overrides: {e}")
-            else:
-                reasons += p["blockers"]
-                if p["choice"]["action"] == "apply":
-                    reasons.append("the configuration is not the one the policy and the overrides give now")
+            reasons, unread = _evidence(seen, bool(unverified))
+            unverified += [f"{path} cannot be read" for path in unread]
+            wrong, unknown = _configuration(store, home, validator, rec, inputs)
+            reasons += wrong + [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]]
+            unverified += [unknown] if unknown else []
         if unverified and not reasons:
             raise identity.unverified(rec, "; ".join(unverified))
         with _recording("the verification"):
             rec = store.record_verification(rec, not reasons)
     if reasons:
         raise bootstrap.BootstrapError(f"the onboarding is not verified: {'; '.join([*reasons, *(f'not checked: {u}' for u in unverified)])}")
-    return _report(a, rec, "verified", None, {f["path"]: f["action"] for f, _ in seen}, "this is not an approval, and the project is not READY")
+    return _report(a, rec, "verified", None, {s.entry["path"]: s.entry["action"] for s in seen}, "this is not an approval, and the project is not READY")
 
 
 def cmd_init(a, env, home, validator):

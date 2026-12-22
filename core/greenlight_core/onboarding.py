@@ -131,7 +131,7 @@ def _flags(f) -> int:
     """The flags that someone sets on an open file (chflags, chattr). There are others, which say how it is stored."""
     if not _MAC:
         try:
-            return struct.unpack("l", fcntl.ioctl(f, _GETFLAGS, struct.pack("l", 0)))[0] & 0x70  # immutable, append only, no dump
+            return struct.unpack("l", fcntl.ioctl(f, _GETFLAGS, struct.pack("l", 0)))[0] & 0xfb  # all of the first eight but "compressed"
         except OSError as e:
             if e.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
                 return 0  # this filesystem has none

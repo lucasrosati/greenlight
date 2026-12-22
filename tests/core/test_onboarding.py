@@ -513,13 +513,13 @@ class Separation(Base):
 
     def test_a_record_that_changed_during_the_check(self):
         """doctor does not take the lock: what it writes in the meantime stops the operation, not the other way round."""
-        h, real = self.hash(), bootstrap.inspect
+        h, real = self.hash(), bootstrap._discovery
 
         def look(*a):
             self.doctor()
             return real(*a)
         for args in ((*APPLY, h), ("--verify",)):
-            with unittest.mock.patch.object(bootstrap, "inspect", look):
+            with unittest.mock.patch.object(bootstrap, "_discovery", look):
                 self.refused(self.go(*args, rc=1), "changed")
             self.assertNotIn(self.onboarding()[0], ("planned", "verified"))
             self.do(h=h)
@@ -649,13 +649,13 @@ class Verification(Base):
         self.assertEqual(self.go("--verify")["onboarding"], "verified")
 
     def test_only_an_answer_about_both_artifacts_is_evidence(self):
-        ok = [({"path": p, "action": "unchanged", "change": None, "reason": ""}, True) for p in onboarding.ARTIFACTS]
+        ok = [bootstrap.Seen({"path": p, "action": "unchanged", "change": None, "reason": ""}) for p in onboarding.ARTIFACTS]
         self.assertEqual(cli._evidence(ok, False), ([], []))
         for partial in ([], ok[:1], ok[1:]):
             wrong, unread = cli._evidence(partial, False)
             self.assertEqual((len(wrong), unread), (2 - len(partial), []))
             self.assertIn("no evidence", wrong[0])
-        self.assertEqual(cli._evidence([ok[0], (ok[1][0], False)], False), ([], ["CLAUDE.md"]))
+        self.assertEqual(cli._evidence([ok[0], ok[1]._replace(read=False)], False), ([], ["CLAUDE.md"]))
 
     def test_what_cannot_be_read_is_neither_verified_nor_a_failure(self):
         self.write({"api/README": "x"})
@@ -725,7 +725,7 @@ class Verification(Base):
                 self.go("--verify")
                 change()
                 path, mode = self.unreadable(unread)
-                self.differs(h, f"{other}: does not have", f"cannot be read: {unread}")
+                self.differs(h, f"{other}: does not have", f"{unread} cannot be read")
                 path.chmod(mode)
                 self.write({"AGENTS.md": text, "CLAUDE.md": "@AGENTS.md\n"})
 
@@ -740,7 +740,7 @@ class Verification(Base):
         self.go("--verify", rc=2)
         self.assertEqual(self.onboarding(), ("verified", h))
         (self.repo / "CLAUDE.md").unlink()
-        self.differs(h, "CLAUDE.md", "not checked: the profiles cannot be listed")
+        self.differs(h, "CLAUDE.md", "not checked: profile: cli.v1.json cannot be read")
 
     def test_overrides_that_are_not_valid_are_a_difference_and_unreadable_ones_are_not(self):
         h = self.hash()
@@ -772,6 +772,72 @@ class Verification(Base):
         with unittest.mock.patch.object(os, "stat", inspecting):
             self.go("--verify", rc=2)
         self.assertEqual(self.onboarding(), ("verified", h))
+
+    def test_a_file_at_the_limit_without_what_the_plan_writes_is_a_difference(self):
+        """Also when discovery is incomplete: there is no block, or no import, whatever the block would say."""
+        h = self.hash()
+        self.do(h=h)
+        good = {n: (self.repo / n).read_bytes() for n in onboarding.ARTIFACTS}
+        path, _ = self.unreadable("go.mod")
+        for name in onboarding.ARTIFACTS:
+            with self.subTest(name):
+                path.chmod(0o644)
+                self.files(good)
+                self.go("--verify")
+                self.files({name: b"x" * bootstrap.MAX_BYTES})
+                path.chmod(0)
+                self.differs(h, name, "go.mod cannot be read")
+
+    def test_a_read_error_of_one_artifact_does_not_hide_the_other(self):
+        h, real = self.hash(), bootstrap._read
+        self.do(h=h)
+
+        def read(fd, name):
+            if name == broken:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(fd, name)
+        good = {n: (self.repo / n).read_bytes() for n in onboarding.ARTIFACTS}
+        for broken, other in (("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md")):
+            with self.subTest(broken), unittest.mock.patch.object(bootstrap, "_read", read):
+                self.files(good)
+                self.go("--verify", rc=2)
+                self.files({other: b"\xff"})
+                self.differs(h, other, f"{broken} cannot be read")
+        # and a plan is what it was: without a manageable AGENTS.md, the other file does not matter
+        self.files({"AGENTS.md": b"\xff"})
+        plan = self.init("--profile", "cli@1")["plan_hash"]
+        broken = "CLAUDE.md"
+        with unittest.mock.patch.object(bootstrap, "_read", read):
+            self.assertEqual(self.init("--profile", "cli@1")["plan_hash"], plan)
+            self.files(good)
+            self.refused(self.w.run("init", "--project", "alpha", "--plan", "--json"), "changed while it was being read")
+
+    def test_a_failed_discovery_does_not_hide_an_artifact(self):
+        h = self.hash()
+        self.do(h=h)
+        self.go("--verify")
+        with unittest.mock.patch.object(bootstrap, "MAX_ENTRIES", 1):
+            self.go("--verify", rc=2)
+            self.assertEqual(self.onboarding(), ("verified", h))
+            (self.repo / "CLAUDE.md").unlink()
+            self.differs(h, "CLAUDE.md: does not have", "refuses to guess", absent=["AGENTS.md:"])
+
+    def test_only_the_applied_profile_is_needed(self):
+        copy = self.w.own_checkout()
+        h = self.hash()
+        self.do(h=h)
+        (copy / "policy/profiles/web-react.v1.json").chmod(0)
+        self.assertEqual(self.go("--verify")["onboarding"], "verified")
+        self.overrides(self.a, limits={"max_attempts": 1})
+        self.differs(h, "configuration")
+
+    def test_a_blocked_project_is_not_verified(self):
+        h = self.hash()
+        self.do(h=h)
+        for repo in ("other", "fixture-a"):
+            self.w.git("remote", "set-url", "origin", f"https://github.com/synthetic/{repo}.git", cwd=self.repo)
+            self.doctor()
+        self.differs(h, "BLOCKED")
 
     def test_the_registry_itself_refuses_to_verify_what_is_not_finished(self):
         h, plan = self.hash(), self.init()["plan"]
@@ -1427,9 +1493,9 @@ class Settling(unittest.TestCase):
             if sys.platform == "darwin":
                 return unittest.mock.patch.object(os, "fstat", lambda f: unittest.mock.Mock(st_flags=value))
             return unittest.mock.patch.object(fcntl, "ioctl", lambda f, request, buffer: struct.pack("l", value))
-        names = {"UF_NODUMP": 0x40, "UF_IMMUTABLE": 0x10, "UF_APPEND": 0x20}
+        names = {"immutable": 0x10, "append only": 0x20, "no dump": 0x40, "no atime": 0x80, "sync": 0x8}
         if sys.platform == "darwin":
-            names = {n: getattr(stat, n) for n in (*names, "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND")}
+            names = {n: getattr(stat, n) for n in ("UF_NODUMP", "UF_IMMUTABLE", "UF_APPEND", "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND")}
         for name, value in names.items():
             with flags(value):
                 self.assertTrue(onboarding._flags(self.fd), name)

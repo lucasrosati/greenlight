@@ -20,6 +20,7 @@ import shlex
 import shutil
 import stat
 import tomllib
+import typing
 
 from . import gitio, identity, policy, strictjson
 
@@ -591,14 +592,11 @@ def undone(entry, replaced, new: bytes) -> bytes | None:
     return None if entry["change"] == "create" else new.removesuffix(entry["text"].encode("utf-8"))
 
 
-TOO_LARGE = "would become too large"
-
-
 def _edit(path, old, block, managed):
     """The entry for a file that must contain `block`; `managed` blocks are found again by their markers."""
     if old is None:
         if len(block.encode("utf-8")) > MAX_BYTES:
-            return _entry(path, "skip", TOO_LARGE)
+            return _entry(path, "skip", "would become too large")
         return _entry(path, "create", "does not exist", None, block.encode("utf-8"), "create", block)
     try:
         text = old.decode("utf-8")
@@ -618,32 +616,48 @@ def _edit(path, old, block, managed):
     if new == text:
         return _entry(path, "unchanged", "already up to date", old, old)
     if len(new.encode("utf-8")) > MAX_BYTES:
-        return _entry(path, "skip", TOO_LARGE, old)
+        return _entry(path, "skip", "would become too large", old)
     return _entry(path, "modify", "the rest of the file is kept", old, new.encode("utf-8"), change, added)
 
 
-def artifacts(fd, commands, base_branch) -> list[tuple[dict, bool]]:
-    """What the plan would do with each file on its own, and whether the file could be looked at."""
+class Seen(typing.NamedTuple):
+    """One of the two files on its own: what a plan would do with it, and what that answer rests on."""
+    entry: dict
+    read: bool = True  # False: it is there, or may be, and could not be looked at
+    block: bool = False  # it has Greenlight's block, so what is right for it depends on what discovery found
+    error: OSError | None = None
+
+
+def _has_block(data) -> bool:
+    try:
+        return data is not None and _span(data.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
+
+
+def artifacts(fd, commands, base_branch) -> list[Seen]:
     out = []
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
-            out.append((_edit(path, _read(fd, path), block, managed), True))
+            data = _read(fd, path)
+            out.append(Seen(_edit(path, data, block, managed), block=managed and _has_block(data)))
         except _Unusable as e:
-            out.append((_entry(path, "skip", str(e)), not isinstance(e, _Unreadable)))
+            out.append(Seen(_entry(path, "skip", str(e)), read=not isinstance(e, _Unreadable)))
+        except OSError as e:
+            out.append(Seen(_entry(path, "skip", "cannot be read"), read=False, error=e))
     return out
 
 
 def preview(fd, commands, base_branch) -> list[dict]:
     """What the plan writes in the repository. Existing text is only described by its digest."""
-    return planned(artifacts(fd, commands, base_branch))
-
-
-def planned(seen) -> list[dict]:
-    """The two files of artifacts() together, as a plan has them."""
-    agents, claude = (f for f, _ in seen)
-    if agents["action"] == "skip":  # it may even be a link to CLAUDE.md
-        claude = _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")
-    return [agents, claude]
+    agents, claude = artifacts(fd, commands, base_branch)
+    if agents.error:
+        raise agents.error
+    if agents.entry["action"] == "skip":  # it may even be a link to CLAUDE.md
+        return [agents.entry, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
+    if claude.error:
+        raise claude.error
+    return [agents.entry, claude.entry]
 
 
 # -------------------------------------------------------------------- one registered project
@@ -683,8 +697,7 @@ def _reading(rec):
         raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
 
 
-def inspect(rec, fd, env) -> tuple[dict, list[str], list[tuple[dict, bool]]]:
-    """(discovery, what it could not look at, artifacts) of the checkout open at `fd`."""
+def _discovery(rec, fd, env, unread=None) -> dict:
     root = rec["checkout_root"]
     with _reading(rec):
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
@@ -693,15 +706,28 @@ def inspect(rec, fd, env) -> tuple[dict, list[str], list[tuple[dict, bool]]]:
         if not set(refs) & set(base):
             gaps.append(f"no commit on the base branch {rec['base_branch']}")
         _replaced(fd, root)  # git was given the path
-        unread = []
-        discovery = discover(fd, gaps, unread)
-        return discovery, unread, artifacts(fd, discovery["commands"], rec["base_branch"])
+        return discover(fd, gaps, unread)
 
 
 def look(rec, fd, env) -> tuple[dict, list[dict]]:
-    """(discovery, file preview): what a plan is made of."""
-    discovery, _, seen = inspect(rec, fd, env)
-    return discovery, planned(seen)
+    """(discovery, file preview) of the checkout open at `fd`: what a plan is made of."""
+    discovery = _discovery(rec, fd, env)
+    with _reading(rec):
+        return discovery, preview(fd, discovery["commands"], rec["base_branch"])
+
+
+def inspect(rec, fd, env) -> tuple[list[str], list[Seen]]:
+    """(why discovery is incomplete, the two files): what a verification is made of. One failure does not hide the rest."""
+    unread, commands = [], []
+    try:
+        commands = _discovery(rec, fd, env, unread)["commands"]
+        unread = [f"{path} cannot be read" for path in dict.fromkeys(unread)]
+    except (BootstrapError, gitio.GitError) as e:
+        unread = [str(e)]
+    with _reading(rec):
+        seen = artifacts(fd, commands, rec["base_branch"])
+        _replaced(fd, rec["checkout_root"])
+    return unread, seen
 
 
 def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:

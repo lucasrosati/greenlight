@@ -153,12 +153,15 @@ Before it undoes anything, it looks at every file. If one of them changed since,
 | created by the plan | other content, or **other permissions**: mode, owner, group, file flags or ACL. Greenlight made the file, but its permissions are now your decision. Extended attributes that are not an ACL are not looked at, and go with the file. A file you made again with the same content and the same permissions cannot be told from Greenlight's |
 | modified by the plan | other content, or a protection (flag, ACL) that keeps it from being replaced. Other permissions are kept, so they do not stop it |
 
+The **configuration stays**. It can only get tighter ([policy.md](policy.md)), and going back would loosen it.
+
 `--keep-changed` leaves the changed files as they are, undoes the rest and closes the operation. This also holds when a rollback was interrupted and is
 repeated: a file changed in between is looked at again. A tool that writes the file anew, such as `git switch`, can also change its permissions.
 
 #### What is guaranteed while someone else is writing
 
-Greenlight's lock keeps other Greenlight operations out, not an editor or `chmod`. A change made while a rollback runs is found, or not, by when it is made:
+Greenlight's lock keeps other Greenlight operations out, not an editor or `chmod`. A change made while a rollback runs is found, or not, by when it is made.
+With `--keep-changed`, "stops" below means that the file is kept and the rollback goes on:
 
 | When the change is made | What happens |
 |---|---|
@@ -171,7 +174,6 @@ Greenlight's lock keeps other Greenlight operations out, not an editor or `chmod
 
 So a rollback is all or nothing only against changes made before it starts. A change made while it runs can leave some files undone and
 others not, always recorded, and never with your content replaced silently outside of the two cases marked **lost**. The same holds for `--apply`.
-- The **configuration stays**. It can only get tighter ([policy.md](policy.md)), and going back would loosen it.
 
 ### Three separate facts
 
@@ -193,8 +195,8 @@ Approving a plan is not evidence. If the plan skips a file, applying it is fine 
 
 Overrides that were read and are not valid are a difference: they are not the ones that were applied.
 
-A proven difference is recorded also when something else could not be read, and the message names both. A block of `AGENTS.md` that differs while a manifest
-could not be read is no proof, because the commands in it come from the manifests. `verified` says that the artifacts are there; whether the commands they name work is not tested.
+A proven difference is recorded also when something else could not be read, and the message names both. A block of `AGENTS.md` that differs while discovery is incomplete, because a manifest
+could not be read, is no proof, because the commands in it come from the manifests. `verified` says that the artifacts are there; whether the commands they name work is not tested.
 A manifest that discovery does not use, because it is not valid or too large, is a question of the plan, which you answered when you reviewed it; it does not stop the verification.
 A new configuration takes `verified` back to `applied`. None of this blocks the project.
 
