@@ -118,14 +118,14 @@ def parse(contracts, kind, data: bytes) -> dict:
     return checked(contracts, kind, doc)
 
 
-def _absent(path) -> bool:
+def absent(path) -> bool:
     """Whether a name that could not be opened is known not to exist: its directory was listed without it."""
     try:
         return path.name not in os.listdir(path.parent)
     except NotADirectoryError:
         return True
     except FileNotFoundError:
-        return _absent(path.parent)
+        return absent(path.parent)
     except OSError:
         return False
 
@@ -133,16 +133,18 @@ def _absent(path) -> bool:
 def _bytes(kind, path) -> bytes:
     """A policy file. PolicyError when it is not there or not a file, Unavailable when that cannot be told."""
     try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
+        if not stat.S_ISREG(os.stat(path).st_mode):  # some, like a socket, cannot even be opened
             raise PolicyError(f"{kind}: {path.name} is not a regular file")
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError) as e:
-        if _absent(path):
+        if absent(path):
             raise PolicyError(f"{kind}: {path.name} does not exist") from None
         raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
     except OSError as e:
         raise Unavailable(f"{kind}: {path.name} cannot be read ({e.strerror})") from None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # replaced meanwhile
+            raise PolicyError(f"{kind}: {path.name} is not a regular file")
         data = b""
         while part := os.read(fd, 1 << 20):
             data += part

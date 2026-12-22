@@ -255,6 +255,23 @@ class Disk(Case):
                     self.assertIn(pathlib.Path(rel).name, why)
         self.assertEqual(policy.drift(V, self.policy, inputs), ([], None))
 
+    def test_what_was_opened_is_what_counts(self):
+        """Replaced between the look and the opening, even by something that says the same."""
+        inputs, real = self.inputs(), os.open
+        text = (self.policy / GLOBAL).read_bytes()
+
+        def a_directory():
+            return real(self.policy, os.O_RDONLY)
+
+        def a_pipe():
+            r, w = os.pipe()
+            os.write(w, text)
+            os.close(w)
+            return r
+        for other in (a_directory, a_pipe):
+            with unittest.mock.patch.object(os, "open", lambda p, *a, other=other, **kw: other() if str(p) == str(self.policy / GLOBAL) else real(p, *a, **kw)):
+                self.assertEqual(policy.drift(V, self.policy, inputs), (["policy: global: global.json is not a regular file"], None))
+
     def test_an_error_on_closing_hides_nothing(self):
         inputs = self.inputs()
         self.edit(CLI, restrict={})
@@ -339,7 +356,12 @@ class Overrides(Case):
         with unittest.mock.patch.object(os, "open", lambda p, *a, **kw: self.vanish() if str(p) == str(self.file) else real(p, *a, **kw)):
             with self.assertRaisesRegex(statefiles.StateError, "disappeared"):  # it was there a moment ago
                 cli._read_overrides(self.w.ghome, V, self.pid)
+        with unittest.mock.patch.object(os, "lstat", side_effect=FileNotFoundError(2, "No such file or directory")):
+            with self.assertRaisesRegex(statefiles.StateError, "cannot be told"):  # its directory still lists it
+                cli._read_overrides(self.w.ghome, V, self.pid)
         self.file.unlink()
+        with unittest.mock.patch.object(os, "listdir", side_effect=OSError(5, "Input/output error")), self.assertRaisesRegex(statefiles.StateError, "cannot be told"):
+            cli._read_overrides(self.w.ghome, V, self.pid)
         self.assertIsNone(cli._read_overrides(self.w.ghome, V, self.pid))
 
 

@@ -183,7 +183,9 @@ def _read_overrides(home, validator, project_id):
     """The operator's file for exactly this project: never the target repository, the environment or the cwd."""
     path = home / f"overrides-{project_id}.json"
     if statefiles.check(path) is None:
-        return None
+        if policy.absent(path):
+            return None
+        raise statefiles.StateError(f"whether state file {path} exists cannot be told")
     try:
         data = statefiles.read(path)
     except FileNotFoundError:  # not the same as never having had one
