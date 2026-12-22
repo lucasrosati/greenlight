@@ -11,7 +11,7 @@ import sys
 import unittest
 import unittest.mock
 
-from greenlight_core import executables
+from greenlight_core import cli, executables
 from support import PYTHON, ROOT, World
 
 LAUNCHER = ROOT / "bin" / "greenlight"
@@ -392,42 +392,88 @@ class Launcher(Rule):
         self.launch("projects", "list", python=self.fake(self.dir / "python3"))
         self.assertTrue(self.canary.exists())
 
-    def test_roots_with_json_escapes_stop_an_explicit_python(self):
-        """They are for a JSON parser, and there is none before Python runs."""
-        config = self.w.ghome / "config.json"
-        config.write_text(config.read_text().replace("/", "\\/"))
-        p = self.launch("projects", "list", python=self.fake(self.dir / "python3"))
-        self.assertEqual(p.returncode, 2)
-        self.assertIn("without backslashes", p.stderr)
-        self.assertNothingFakeRan()
-        self.assertEqual(self.launch("projects", "list").returncode, 0)  # from the usual places; the core checks it
+    def unknown_roots(self):
+        """(what, config text or an action, other variables): every way not to know the authorized roots."""
+        w, config = self.w, self.w.ghome / "config.json"
+        plain = config.read_text()
+        for name, target in (("loop", "loop"), ("linked.json", config)):
+            (w.tmp / name).symlink_to(target)
+        yield "JSON escapes", plain.replace("/", "\\/"), {}
+        for text in ("", "{", "[]", "{}", plain[:-1], plain + "x", plain.replace("1", "2"), plain.replace("1", "1.0"), plain.replace("authorized_roots", "roots"),
+                     plain.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'), plain.replace("]", ', "relative"]'), plain.replace("]", ", 1]"),
+                     plain.replace("]", ",]"), plain.replace("}", ', "more": ["/x"]}'), plain.replace('/dev"', '/de\nv"'), plain.replace('/dev"', '/de\0v"')):
+            yield "not the closed format", text, {}
+        yield "a loop of links in a root", plain.replace('/dev"', '/loop/x"'), {}
+        yield "a loop of links on the way to it", plain, {"GREENLIGHT_HOME": str(w.tmp / "loop")}
+        yield "a relative state directory", plain, {"GREENLIGHT_HOME": "state"}
+        yield "no HOME", plain, {"GREENLIGHT_HOME": None, "XDG_STATE_HOME": None, "HOME": None}
 
-    def test_the_core_checks_the_python_the_launcher_chose(self):
-        """Not what it resolves to: here a link inside a root leads to a Python outside."""
+        def replace(make):
+            def act():
+                config.unlink()
+                make()
+            return act
+        yield "a FIFO", replace(lambda: os.mkfifo(config)), {}
+        yield "a directory", replace(config.mkdir), {}
+        yield "a link", replace(lambda: config.symlink_to(shutil.copy(self.saved, w.tmp / "elsewhere.json"))), {}
+        yield "a dangling link", replace(lambda: config.symlink_to("gone")), {}
+        if os.geteuid():
+            yield "a closed file", lambda: config.chmod(0), {}
+            yield "a closed directory", lambda: w.ghome.chmod(0o600), {}
+            yield "a closed parent", lambda: w.ghome.parent.chmod(0o600), {}
+
+    def test_no_candidate_runs_until_the_authorized_roots_are_known(self):
+        """The same for one named by GREENLIGHT_PYTHON and for one found in the usual places."""
+        config = self.w.ghome / "config.json"
+        self.saved = shutil.copy(config, self.w.tmp / "saved.json")
+        fake = self.fake(self.dir / "python3")
+        found = self.places(self.dir)
+        for what, change, env in self.unknown_roots():
+            with self.subTest(what, change=change if isinstance(change, str) else ""):
+                config.write_text(change) if isinstance(change, str) else change()
+                results = [self.launch(*args, python=python, launcher=launcher, **env)
+                           for python, launcher in ((fake, LAUNCHER), (None, found)) for args in (("--version",), ("projects", "list"), ("doctor", "--project", "x"))]
+                for d in (self.w.ghome.parent, self.w.ghome):
+                    d.chmod(0o700)
+                if config.is_dir():
+                    config.rmdir()
+                elif os.path.lexists(config):
+                    config.unlink()
+                shutil.copy(self.saved, config)
+                self.assertNothingFakeRan()
+                self.assertEqual({(p.returncode, p.stdout) for p in results}, {(2, "")})
+                self.assertEqual(len({p.stderr for p in results}), 1, "one rule, one message")
+                self.assertIn("no Python was started: the authorized roots are not known", results[0].stderr)
+        for python, launcher in ((fake, LAUNCHER), (None, found)):  # and with the config back, both do run
+            self.launch(python=python, launcher=launcher)
+            self.assertTrue(self.canary.exists())
+            self.canary.unlink()
+
+    def test_a_candidate_of_the_usual_places_inside_a_root_does_not_run(self):
         tools = self.w.root / "tools"
-        tools.mkdir()
-        (tools / "python3").symlink_to(PYTHON)
-        config = self.w.ghome / "config.json"
-        config.write_text(config.read_text().replace("/", "\\/"))
-        p = self.launch("register", "--repo", str(self.w.repo("a")), "--name", "alpha", launcher=self.places(tools))
+        self.fake(tools / "python3")
+        p = self.launch(launcher=self.places(tools))
         self.assertEqual((p.returncode, p.stdout), (2, ""))
-        self.assertIn(f"Python ({tools}/python3) is inside an authorized root", p.stderr)
+        self.assertIn(f"{tools}/python3 is inside an authorized root", p.stderr)
+        self.assertNothingFakeRan()
 
-    def test_a_loop_of_links_does_not_hang_and_is_not_ignored(self):
-        (self.w.tmp / "loop").symlink_to("loop")
+    def test_known_roots_in_every_spelling_the_core_accepts(self):
         config = self.w.ghome / "config.json"
-        config.write_text(config.read_text().replace('/dev"', '/loop/x"'))
-        for env in ({}, {"GREENLIGHT_HOME": str(self.w.tmp / "loop")}):
-            p = subprocess.run([str(LAUNCHER), "--version"], env=self.w.env(**env), capture_output=True, text=True, timeout=20)
-            self.assertEqual(p.returncode, 2)
-            self.assertIn("without backslashes or loops of links", p.stderr)
-            self.assertEqual(self.launch(**env).returncode, 0)
-
-    def test_a_config_that_is_not_a_file_does_not_hang(self):
-        config = self.w.ghome / "config.json"
-        config.unlink()
-        os.mkfifo(config)
-        self.launch(python=PYTHON)  # does not hang
+        root = json.dumps(str(self.w.root))
+        other = self.w.tmp / "caf\u00e9 {},:[]"
+        other.mkdir()
+        for text in ('{"schema_version":1,"authorized_roots":[%s]}', '{"authorized_roots": [%s], "schema_version": 1}', ' {\n\t"schema_version" : 1 ,\r\n "authorized_roots" : [ %s ] }\n\n',
+                     '{"schema_version": 1, "authorized_roots": [' + json.dumps(str(other), ensure_ascii=False) + ", %s]}"):
+            config.write_text(text % root, encoding="utf-8")
+            for locale in ("C", "en_US.UTF-8"):
+                p = self.launch("projects", "list", python=PYTHON, LC_ALL=locale)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                p = self.launch("projects", "list", python=self.fake(self.w.root / "tools" / "python3"), LC_ALL=locale)
+                self.assertIn("is inside an authorized root", p.stderr)
+        for absent in (config, self.w.ghome):  # nothing is authorized yet
+            absent.unlink() if absent.is_file() else shutil.rmtree(absent)
+            self.assertEqual(self.launch("projects", "list", python=PYTHON).returncode, 0)
+        self.assertNothingFakeRan()
 
     def test_an_explicit_python_is_never_replaced(self):
         repo = self.w.repo("a")
@@ -631,15 +677,30 @@ class Commands(Case):
         with unittest.mock.patch.object(executables, "PYTHON", PYTHON), self.assertRaisesRegex(executables.ProgramError, "Python .*authorized root"):
             executables.refuse_inside([root], self.w.env())  # the core's own check, for roots the launcher cannot read
 
-    def test_a_config_with_unusable_roots_is_an_environment_error(self):
-        for text in ("[]", '{"schema_version": 1, "authorized_roots": [], "more": 1}', '{"schema_version": 1, "authorized_roots": ["/gone"]}'):
-            (self.w.ghome / "config.json").write_text(text)
-            p = self.launch("doctor", "--project", "alpha")
-            self.assertEqual((p.returncode, p.stdout), (2, ""), text)
-            self.assertNotIn("Traceback", p.stderr)
-        self.assertIn("does not exist", p.stderr)
-        (self.w.ghome / "config.json").write_text(json.dumps({"schema_version": 1, "authorized_roots": [str(self.w.root)], "more": 1}))
-        self.assertIn("no other keys", self.launch("doctor", "--project", "alpha").stderr)
+    def test_the_core_checks_the_roots_again(self):
+        """It parses the file properly, and the file can have changed since the launcher read it."""
+        config = self.w.ghome / "config.json"
+        for text, why in (("[]", "no other keys"), ("{", "not valid JSON"), ('{"schema_version": 1, "authorized_roots": ["%s"], "more": 1}' % self.w.root, "no other keys"),
+                          ('{"schema_version": 1, "authorized_roots": ["/gone"]}', "does not exist"), ('{"schema_version": 1, "authorized_roots": []}', "non-empty")):
+            config.write_text(text)
+            with self.assertRaisesRegex(cli.EnvError, why):
+                cli.load_roots(self.w.ghome, self.w.env())
+        p = self.launch("doctor", "--project", "alpha")  # an empty list is known: nothing is authorized
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("non-empty", p.stderr)
+        # a launcher that missed a root: the core compares the path the launcher chose, not what it resolves to
+        self.w.configure()
+        tools = self.w.root / "tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(PYTHON)
+        shutil.rmtree(self.w.tmp / "greenlight-copy", ignore_errors=True)
+        launcher = self.w.own_checkout() / "bin" / "greenlight"
+        text = launcher.read_text()
+        self.assertEqual(text.count('roots+=("$real")'), 1)
+        launcher.write_text(text.replace('roots+=("$real")', ":"))
+        p = self.launch("doctor", "--project", "alpha", python=tools / "python3", launcher=launcher)
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn(f"Python ({tools}/python3) is inside an authorized root", p.stderr)
 
     def test_gh_is_needed_only_for_a_remote(self):
         bare = self.w.repo("local", remote=None)

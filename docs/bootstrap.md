@@ -27,7 +27,7 @@ or environment. `bootstrap discover` exits `0` even when the stack is ambiguous:
   bodies, dependency URLs, unknown dependencies and the text of an existing `AGENTS.md` are never printed.
 
 Before reading, the checkout and its identity are checked again as in `doctor`. A project that no longer
-matches its record is refused.
+matches its record is refused, and so is one that [could not be verified](registry.md#what-doctor-records) (exit code 2).
 
 ## Discovery
 

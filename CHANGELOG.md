@@ -6,8 +6,11 @@
   the caller's `PATH`. They use a fixed list of places or an explicit absolute path (`GREENLIGHT_PYTHON`,
   `GREENLIGHT_GIT`, `GH_BIN`), and every file, directory and link on the way must belong to root or the user, not be
   writable by others, and not be inside a git repository or an authorized root. **Change:** an interpreter that was found
-  only through `PATH` (pyenv, a virtual environment, Nix) needs `GREENLIGHT_PYTHON`, and `GH_BIN=gh` is refused. See
+  only through `PATH` (pyenv, a virtual environment, Nix) needs `GREENLIGHT_PYTHON`, and `GH_BIN=gh` is refused.
+  `config.json` is checked before any Python starts, in its closed format. See
   [docs/registry.md](docs/registry.md#programs-greenlight-runs). The legacy runner is unchanged.
+- **Fixed (#20):** `doctor` blocks a project only on a proven difference. A failure or timeout of `git`, `gh`, the
+  network or the disk used to be recorded as drift, with no way back; now nothing is recorded and it exits 2.
 - **Added (#18, P3):** read-only onboarding of a registered project. `bin/greenlight bootstrap discover` reports the
   stack, the build/lint/test/verify commands and what is missing; `init --plan` prints a deterministic, hashed
   Bootstrap Plan with the profile, the configuration `config apply` would record, and the exact text of each

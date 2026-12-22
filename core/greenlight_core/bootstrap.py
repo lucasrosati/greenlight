@@ -574,9 +574,11 @@ def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
     except OSError as e:
         raise BootstrapError(f"the checkout of '{rec['alias']}' cannot be opened ({e.strerror})") from None
     try:
-        reasons = identity.recheck(rec, roots, home, env)
+        reasons, unverified = identity.recheck(rec, roots, home, env)
         if reasons:
             raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
+        if unverified:
+            raise identity.unverified(rec, unverified)
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
         base = [f"refs/heads/{rec['base_branch']}", f"refs/remotes/origin/{rec['base_branch']}"]
         refs = gitio.git([f"--git-dir={root}/.git", "for-each-ref", "--format=%(refname)", *base], root, env).splitlines()

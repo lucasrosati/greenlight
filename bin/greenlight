@@ -89,24 +89,44 @@ done
 if [[ -z "${ls:-}" || -z "${readlink:-}" ]]; then fail "needs ls and readlink in /bin or /usr/bin"; fi
 if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
 
-# The authorized roots hold the projects' files, so no Python may come from there. This reads the strings of
-# config.json; the core parses it properly and checks again. Without escapes, a quote always ends a string.
-roots=("") unclear=""
-config="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/greenlight}/config.json"
-if [[ "$config" == /* ]]; then walk "$config"; config="$real" unclear="$unread"; fi  # as realpath: also past what is missing
-if [[ "$config" == /* && -f "$config" && -r "$config" ]]; then
-  text="$(<"$config")"
-  if [[ "$text" == *\\* ]]; then unclear=1; text=""; fi
+# The authorized roots hold the projects' files, so no Python may come from there: named or found, none runs before
+# the roots are known. That takes config.json in exactly its closed format, or no config.json, which authorizes
+# nothing. The core parses the file properly and checks again.
+unknown() { fail "no Python was started: the authorized roots are not known ($*)"; }
+
+state="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:+$HOME/}.local/state}/greenlight}"
+if [[ "$state" != /* ]]; then unknown "GREENLIGHT_HOME must be an absolute path"; fi
+walk "$state"  # as Python's realpath: also past what does not exist
+if [[ -n "$unread" ]]; then unknown "GREENLIGHT_HOME goes through a loop of links"; fi
+for s in "${steps[@]}"; do
+  if [[ -d "$s" && ! -x "$s" ]]; then unknown "$s cannot be searched"; fi
+done
+roots=("")
+config="$real/config.json"
+if [[ -e "$config" || -L "$config" ]]; then
+  if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then unknown "$config is not a regular file that can be read"; fi
+  sp='[[:space:]]*'
+  root='"/[^"\\[:cntrl:]]*"'
+  version="\"schema_version\"$sp:${sp}1"
+  list="\"authorized_roots\"$sp:$sp\\[$sp($root($sp,$sp$root)*)?$sp\\]"
+  shape="^$sp\\{$sp($version$sp,$sp$list|$list$sp,$sp$version)$sp\\}$sp\$"
+  # read succeeds only when it finds the NUL it looks for
+  if IFS= read -r -d '' text <"$config" || ! [[ "$text" =~ $shape ]]; then
+    unknown "$config must be {\"schema_version\": 1, \"authorized_roots\": [\"/absolute/dir\"]}, without other keys or JSON escapes"
+  fi
   while [[ "$text" == *\"* ]]; do
     text="${text#*\"}"
-    if [[ "$text" == /* ]]; then walk "${text%%\"*}"; roots+=("$real") unclear="$unclear$unread"; fi
+    if [[ "$text" == /* ]]; then
+      walk "${text%%\"*}"
+      if [[ -n "$unread" ]]; then unknown "a root in $config goes through a loop of links"; fi
+      roots+=("$real")
+    fi
     text="${text#*\"}"
   done
 fi
 
 py="${GREENLIGHT_PYTHON:-}"
 if [[ -n "$py" ]]; then
-  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes or loops of links"; fi
   why="$(why_not "$py")"
   if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
   if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi

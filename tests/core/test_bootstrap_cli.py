@@ -393,7 +393,7 @@ class ReadOnly(Base):
         relative = {a for e, a in seen if e == "open" and not os.path.isabs(a) and not a.isdigit()}
         self.assertEqual(relative, {".github", "api", "package.json", "go.mod", "build.gradle", "Makefile", "AGENTS.md", "CLAUDE.md"})
         inside = {os.path.relpath(a, self.repo) for e, a in seen if e == "open" and a.startswith(str(self.repo))}
-        self.assertEqual(inside, {"."})
+        self.assertEqual(inside, {".", ".git/config"})  # the second only to know that git will be able to read it
 
     def test_a_database_from_p1_is_read_as_it_is(self):
         self.sql("DROP TABLE config_revisions")
@@ -451,13 +451,13 @@ class Trust(Base):
 
     def test_a_checkout_replaced_during_the_check_is_refused(self):
         def recheck(*_):
-            return []
+            return [], None
         self.assertEqual(self.observe(recheck)[0]["recommendation"]["profile"], "cli")
 
         def swap(*_):
             self.repo.rename(self.w.root / "old")
             shutil.copytree(self.w.root / "old", self.repo)
-            return []
+            return [], None
         with self.assertRaisesRegex(bootstrap.BootstrapError, "replaced"):
             self.observe(swap)
         with self.assertRaisesRegex(bootstrap.BootstrapError, "changed while it was being read"):

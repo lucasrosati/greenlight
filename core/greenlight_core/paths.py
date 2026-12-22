@@ -12,11 +12,26 @@ import os
 import pathlib
 import stat
 
-from .gitio import GitError, config_file, git
+from .gitio import GitError, GitUnavailable, config_file, git
 
 
 class PathError(ValueError):
     pass
+
+
+class Unreadable(PathError):
+    """The checkout could not be examined. Refused like any other, but it proves nothing about the checkout."""
+
+
+def _exists(path) -> bool:
+    """Whether something has that name. Not being able to tell is not a no."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        raise Unreadable(f"{path} cannot be read ({e.strerror})") from None
+    return True
 
 
 def _real(p) -> pathlib.Path:
@@ -46,13 +61,27 @@ def authorized_roots(values, home, greenlight_home) -> list[pathlib.Path]:
     return roots
 
 
+def _settings(file, pattern, env):
+    """The names of the settings of one git config file that match, or None."""
+    try:
+        return config_file(file, ["--name-only", "--get-regexp", pattern], env)
+    except GitUnavailable as e:
+        raise Unreadable(f".git/{file.name}: {e}") from None
+    except GitError:
+        pass
+    try:  # the file is at fault only if git can read another one
+        config_file(os.devnull, ["--list"], env)
+    except GitError as e:
+        raise Unreadable(f"git does not work ({e})") from None
+    raise PathError(f"not a git repository with a readable .git/{file.name}: {file.parent.parent}")
+
+
 def _require_internal_metadata(checkout: pathlib.Path, env):
     """Refuse git metadata that lives, or points, outside `checkout`, before git runs in the repository."""
     gitdir = checkout / ".git"
-    try:
-        st = os.lstat(gitdir)
-    except OSError:
-        raise PathError(f"not a git repository top level (no .git directory in {checkout})") from None
+    if not _exists(gitdir):
+        raise PathError(f"not a git repository top level (no .git directory in {checkout})")
+    st = os.lstat(gitdir)
     if stat.S_ISLNK(st.st_mode):
         raise PathError(".git is a symlink; the repository's metadata must be inside the checkout")
     if not stat.S_ISDIR(st.st_mode):
@@ -69,10 +98,7 @@ def _require_internal_metadata(checkout: pathlib.Path, env):
     for name, keys in (("config", "include(if)?|url"), ("config.worktree", "include(if)?|url|remote")):
         if not os.path.lexists(gitdir / name):
             continue
-        try:
-            found = config_file(gitdir / name, ["--name-only", "--get-regexp", rf"^({keys})\."], env)
-        except GitError:
-            raise PathError(f"not a git repository with a readable .git/{name}: {checkout}") from None
+        found = _settings(gitdir / name, rf"^({keys})\.", env)
         if found:
             raise PathError(f".git/{name} sets {found.split()[0].split('.')[0]}.*; includes, URL rewrites and "
                             "per-worktree remotes are not supported")
@@ -84,7 +110,7 @@ def resolve_checkout(path: str, roots, greenlight_home, env) -> pathlib.Path:
     real = _real(path)
     if _within(real, _real(greenlight_home)):
         raise PathError("the path is inside GREENLIGHT_HOME (Greenlight's own state and worktrees)")
-    if not real.is_dir():
+    if not _exists(real) or not stat.S_ISDIR(os.stat(real).st_mode):
         raise PathError(f"not a directory: {path}")
     root = next((r for r in roots if _within(real, r)), None)
     if root is None:
@@ -97,12 +123,14 @@ def resolve_checkout(path: str, roots, greenlight_home, env) -> pathlib.Path:
         bare = git([*here, "--is-bare-repository"], real, env).strip()
         out = git([*here, "--path-format=absolute", "--show-toplevel", "--git-common-dir"], real, env).splitlines() \
             if bare == "false" else []
-    except GitError:
+    except GitError as e:
+        if all(_exists(real / ".git" / part) for part in ("HEAD", "objects", "refs")):
+            raise Unreadable(f"git could not read the repository {real} ({e})") from None
         raise PathError(f"not a git repository: {real}") from None
     if bare != "false":
         raise PathError("bare repositories cannot be registered")
     if len(out) != 2:
-        raise PathError("could not read the repository layout")
+        raise Unreadable("could not read the repository layout")
     top, common = (_real(x) for x in out)
     if top != real:
         raise PathError(f"not the top level of the repository (top level is {top})")

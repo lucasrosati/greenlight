@@ -37,7 +37,8 @@ bin/greenlight doctor --project my-app [--json]     # re-validate; BLOCKED on dr
 ```
 
 Exit codes: `0` done; `1` refused (path, remote, identity, conflict, not found, doctor failing);
-`2` usage or environment (no config, Python < 3.11, state inside a repository, a missing or untrusted program).
+`2` usage or environment (no config, Python < 3.11, state inside a repository, a missing or untrusted program, an
+identity that [could not be verified](#what-doctor-records)).
 
 ## Programs Greenlight runs
 
@@ -76,8 +77,10 @@ Limits:
   Python, git or gh from Nix, MacPorts, Snap or a version manager need an explicit choice that passes the rule.
 - An absolute path you choose yourself is your decision, wherever you are: it is not refused for being below the
   current directory, only for breaking the rule.
-- With `GREENLIGHT_PYTHON` set, `authorized_roots` must be written without JSON backslash escapes, and without loops of
-  links, because the launcher reads them before any Python runs. Without it, the core makes that check.
+- The launcher reads `config.json` before any Python runs, named or found, so it takes only the closed format: the two
+  keys, absolute roots, no JSON backslash escapes. If the file, or the way to it, cannot be read or understood, every
+  command is refused with exit code 2 and no Python starts. Without a `config.json` nothing is authorized yet, and
+  there is nothing to compare.
 - `/bin/bash` must exist (it does not on NixOS or the BSDs).
 - `/bin`, `/usr/bin` and the operating system are trusted. Access control lists are not read: one that lets another
   user write is not noticed.
@@ -150,12 +153,29 @@ Limits:
 |---|---|
 | `DISCOVERED` | the record shown by `register --plan` (never stored) |
 | `REGISTERED` | after `register` |
-| `BLOCKED` | `doctor` found drift: the checkout moved or disappeared, or the remote, node id or provisional status changed; or the policy of a configured project changed ([policy.md](policy.md)) |
+| `BLOCKED` | `doctor` [proved](#what-doctor-records) drift: the checkout moved or disappeared, or the remote, node id or provisional status changed; or the policy of a configured project changed ([policy.md](policy.md)) |
 
 - There is no command to `READY`. The store refuses it, and a `CHECK` constraint forbids it in the database.
-- `doctor` never unblocks a project. Unblocking needs an explicit operator decision, which is not available in P1.
+- `doctor` never unblocks a project, so it blocks only on a proof. Unblocking needs an explicit operator decision, which is not available in P1.
 - History is append-only (`project_revisions`, protected by triggers), and projects are never deleted.
 - Journal events start with the Event Journal (B5).
+
+### What `doctor` records
+
+| Observed | Recorded | Exit code |
+|---|---|---|
+| everything was read and matches | a pass | 0 |
+| something was read and differs: the checkout, `.git`, the remote, the node id, the policy | `BLOCKED`, with what differs | 1 |
+| nothing differs, but something could not be checked | **nothing** | 2 |
+
+The third row is neither drift nor a pass. It covers `git` or `gh` failing, killed, missing or timing out, GitHub not
+reachable or refusing, and files that exist and cannot be read. The last recorded result stays as it was, with its own
+date. When one thing differs and another cannot be checked, the project is blocked for the first, and the output names
+the second in `unverified`. The remote is compared before GitHub is asked, so a changed remote blocks offline too.
+
+- GitHub answers 404 both for a deleted repository and for one this login cannot see, so a 404 is not a proof.
+- A checkout that is gone is a proof. A disk that is not mounted looks the same, unless the authorized root is on it:
+  then every command is refused before anything is recorded.
 
 ## Storage
 

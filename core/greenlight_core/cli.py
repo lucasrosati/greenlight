@@ -4,7 +4,7 @@ bootstrap discover, init --plan (P3).
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file, a missing
-or untrusted git or gh).
+or untrusted git or gh, an identity that could not be checked).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
@@ -157,9 +157,11 @@ def cmd_doctor(a, env, home, validator):
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
     try:
         rec, inputs = store.get_config(a.project)
-        reasons = identity.recheck(rec, roots, home, env)
+        reasons, unverified = identity.recheck(rec, roots, home, env)
         if inputs is not None:
             reasons += policy.drift(validator, POLICY, inputs)
+        if unverified and not reasons:
+            raise identity.unverified(rec, unverified)
         rec = store.record_doctor(rec, reasons)
         if reasons:
             status, note = "failing", "BLOCKED until an explicit operator decision"
@@ -169,8 +171,9 @@ def cmd_doctor(a, env, home, validator):
             status, note = "ok", "REGISTERED (not READY: onboarding and approval come later)"
     finally:
         store.close()
-    out = {**_summary(rec), "status": status, "reasons": reasons, "note": note}
-    _print(out, a.json) if a.json else print(f"doctor '{rec['alias']}': {status} — {note}" + "".join(f"\n  - {r}" for r in reasons))
+    out = {**_summary(rec), "status": status, "reasons": reasons, "unverified": unverified, "note": note}
+    _print(out, a.json) if a.json else print(f"doctor '{rec['alias']}': {status} — {note}" + "".join(f"\n  - {r}" for r in reasons)
+                                             + (f"\n  not verified: {unverified}" if unverified else ""))
     return 0 if status == "ok" and rec["lifecycle"] == "REGISTERED" else 1
 
 
@@ -405,7 +408,7 @@ def main(argv=None) -> int:
         home = greenlight_home(env)
         validator = schema.Validator.from_dir(SCHEMAS)
         return a.fn(a, env, home, validator)
-    except (EnvError, executables.ProgramError, statefiles.StateError, schema.SchemaError) as e:
+    except (EnvError, executables.ProgramError, identity.Unverified, statefiles.StateError, schema.SchemaError) as e:
         print(f"greenlight: {e}", file=sys.stderr)
         return 2
     except (bootstrap.BootstrapError, paths.PathError, canon.RemoteError, identity.IdentityError, gitio.GitError,

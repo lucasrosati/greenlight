@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import subprocess
 
-from . import executables
+from . import canon, executables
 
 _SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 _NO_TRACE = {"GIT_TRACE": "0", "GIT_TRACE2": "0", "GIT_TRACE2_EVENT": "0", "GIT_TRACE2_PERF": "0",
@@ -35,13 +35,19 @@ class GitError(RuntimeError):
     pass
 
 
+class GitUnavailable(GitError):
+    """git gave no answer (killed, timed out, file it cannot open): this says nothing about the repository."""
+
+
 def run(args, cwd, env, timeout=20):
     """(returncode, stdout) of a sanitized git command; stderr is discarded."""
     try:
         p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout,
                             encoding="utf-8", errors="surrogateescape")  # as Python decodes paths
     except subprocess.TimeoutExpired as e:
-        raise GitError(f"git {args[0]} could not run ({type(e).__name__})") from None
+        raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
+    if p.returncode < 0:
+        raise GitUnavailable(f"git {args[0]} was killed (signal {-p.returncode})")
     return p.returncode, p.stdout
 
 
@@ -54,6 +60,12 @@ def git(args, cwd, env, timeout=20) -> str:
 
 def config_file(config, args, env):
     """`git config` on one file only: no repository, user or system config, and no includes followed."""
+    try:  # git answers "not found" (1) for a file it cannot open
+        os.close(os.open(config, os.O_RDONLY | os.O_NONBLOCK))
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise GitUnavailable(f"{os.path.basename(config)} cannot be read ({e.strerror})") from None
     rc, out = run(["config", "--file", str(config), "--no-includes", *args], "/", env)
     if rc not in (0, 1):
         raise GitError(f"git config failed (exit {rc}) while reading {os.path.basename(config)}")
@@ -72,5 +84,5 @@ def origin_url(checkout, env) -> str | None:
         return None
     urls = (config_file(config, ["--null", "--get-all", "remote.origin.url"], env) or "").split("\0")[:-1]
     if len(urls) != 1 or not urls[0]:
-        raise GitError("remote.origin must have exactly one URL")
+        raise canon.RemoteError("remote.origin must have exactly one URL")
     return urls[0]
