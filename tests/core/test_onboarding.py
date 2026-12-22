@@ -658,18 +658,54 @@ class Verification(Base):
         self.assertEqual(cli._evidence([ok[0], ok[1]._replace(read=False)], False), ([], ["CLAUDE.md"]))
 
     def test_what_cannot_be_read_is_neither_verified_nor_a_failure(self):
-        self.write({"api/README": "x"})
-        h = self.hash()
-        self.do(h=h)
+        self.write({"api/README": "x", "App.xcodeproj/project.pbxproj": "", ".github/workflows/ci.yml": ""})
+        h = self.hash("--profile", "cli@1")
+        self.do("--profile", "cli@1", h=h)
         for state in ("applied", "verified"):  # what was recorded stays
-            for name in ("AGENTS.md", "CLAUDE.md", "go.mod", "api"):
-                with self.subTest(name, state=state):
+            # 0400 on a directory: its names can be listed, and nothing about them can be asked
+            for name, bits in (("AGENTS.md", 0), ("CLAUDE.md", 0), ("go.mod", 0), ("api", 0), ("api", 0o400), ("App.xcodeproj", 0o400),
+                               (".github", 0), (".", 0), (".", 0o400)):
+                with self.subTest(name, state=state, bits=bits):
                     path, mode = self.unreadable(name)
+                    path.chmod(bits)
                     dump = self.dump(self.a)
-                    self.assertIn(name, self.go("--verify", rc=2).stderr)
+                    self.assertIn(name.strip("."), self.go("--verify", rc=2).stderr)
                     self.assertEqual((self.dump(self.a), self.onboarding()), (dump, (state, h)))
                     path.chmod(mode)
             self.go("--verify")
+
+    def test_what_discovery_does_not_use_is_no_failure_to_read(self):
+        h = self.hash()
+        self.do(h=h)
+        outside = self.w.tmp / "elsewhere"
+        outside.mkdir()
+        (self.repo / "docs").symlink_to(outside)  # questions for a plan, and nothing that the artifacts rest on
+        self.write({"web/package.json": "{"})
+        self.assertEqual(self.go("--verify")["onboarding"], "verified")
+        os.link(self.repo / "go.mod", self.w.tmp / "link")  # now a plan would not list its commands
+        self.differs(h, "AGENTS.md: does not have", absent=["not checked"])
+
+    def test_a_block_in_the_other_file_is_not_greenlights(self):
+        h = self.hash()
+        self.do(h=h)
+        self.files({"CLAUDE.md": OLD_BLOCK.encode()})
+        self.unreadable("go.mod")
+        self.differs(h, "CLAUDE.md: does not have")
+
+    def test_a_checkout_replaced_meanwhile_proves_nothing(self):
+        h, real = self.hash(), bootstrap.gitio.git
+        self.do(h=h)
+        self.go("--verify")
+
+        def git(args, *a, **kw):
+            if "for-each-ref" in args:
+                self.repo.rename(self.w.root / "old")
+                shutil.copytree(self.w.root / "old", self.repo)
+                (self.w.root / "old/CLAUDE.md").unlink()
+            return real(args, *a, **kw)
+        with unittest.mock.patch.object(bootstrap.gitio, "git", git):
+            self.assertIn("replaced", self.go("--verify", rc=2).stderr)
+        self.assertEqual(self.onboarding(), ("verified", h))
 
     def test_a_disk_that_fails_is_not_a_failed_verification(self):
         h = self.hash()
@@ -810,7 +846,8 @@ class Verification(Base):
         with unittest.mock.patch.object(bootstrap, "_read", read):
             self.assertEqual(self.init("--profile", "cli@1")["plan_hash"], plan)
             self.files(good)
-            self.refused(self.w.run("init", "--project", "alpha", "--plan", "--json"), "changed while it was being read")
+            for broken in onboarding.ARTIFACTS:
+                self.refused(self.w.run("init", "--project", "alpha", "--plan", "--json"), "changed while it was being read")
 
     def test_a_failed_discovery_does_not_hide_an_artifact(self):
         h = self.hash()
@@ -927,6 +964,16 @@ class Verification(Base):
         for verified in (True, False):
             with self.assertRaises(registry.RegistryError):
                 store.record_verification(store.get("alpha"), verified)
+        self.assertEqual(self.onboarding(), ("planned", h))
+
+    def test_nor_a_second_operation_over_a_finished_one(self):
+        self.do()
+        h, plan = self.hash(), self.init()["plan"]
+        store = registry.Store(self.db, cli.schema.Validator.from_dir(cli.SCHEMAS), create=False)
+        self.addCleanup(store.close)
+        store.begin_bootstrap(store.get("alpha"), "apply", h, {"plan": plan, "replaced": {}})
+        with self.assertRaises(registry.RegistryError):
+            store.record_verification(store.get("alpha"), True)
         self.assertEqual(self.onboarding(), ("planned", h))
 
 
@@ -1604,6 +1651,21 @@ class Settling(unittest.TestCase):
                 self.assertTrue(onboarding._flags(self.fd), name)
         with flags(stat.UF_COMPRESSED if sys.platform == "darwin" else 0x80000):  # how it is stored: compressed; extents
             self.assertFalse(onboarding._flags(self.fd))
+
+    @unittest.skipIf(sys.platform == "darwin", "Linux file flags")
+    def test_a_filesystem_without_flags_has_none_and_a_failure_is_a_failure(self):
+        for e in (errno.ENOTTY, errno.EOPNOTSUPP):
+            with unittest.mock.patch.object(fcntl, "ioctl", side_effect=OSError(e, "")):
+                self.assertEqual(onboarding._flags(self.fd), 0)
+        with unittest.mock.patch.object(fcntl, "ioctl", side_effect=OSError(errno.EIO, "")), self.assertRaises(OSError):
+            onboarding._flags(self.fd)
+
+    def test_looking_leaves_no_descriptor(self):
+        self.put(b"old", None)
+        before = len(os.listdir("/dev/fd"))
+        step = self.step(b"old", None)
+        onboarding.check(self.fd, [step._replace(access=onboarding._access(self.fd, "AGENTS.md"))])
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
 
     def test_a_manifest_is_not_authority_over_other_files(self):
         entry = {"path": "../evil.md", "action": "create", "before_sha256": None, "after_sha256": "x", "change": "create", "text": "x"}
