@@ -631,6 +631,16 @@ class Commands(Case):
         with unittest.mock.patch.object(executables, "PYTHON", PYTHON), self.assertRaisesRegex(executables.ProgramError, "Python .*authorized root"):
             executables.refuse_inside([root], self.w.env())  # the core's own check, for roots the launcher cannot read
 
+    def test_a_config_with_unusable_roots_is_an_environment_error(self):
+        for text in ("[]", '{"schema_version": 1, "authorized_roots": [], "more": 1}', '{"schema_version": 1, "authorized_roots": ["/gone"]}'):
+            (self.w.ghome / "config.json").write_text(text)
+            p = self.launch("doctor", "--project", "alpha")
+            self.assertEqual((p.returncode, p.stdout), (2, ""), text)
+            self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("does not exist", p.stderr)
+        (self.w.ghome / "config.json").write_text(json.dumps({"schema_version": 1, "authorized_roots": [str(self.w.root)], "more": 1}))
+        self.assertIn("no other keys", self.launch("doctor", "--project", "alpha").stderr)
+
     def test_gh_is_needed_only_for_a_remote(self):
         bare = self.w.repo("local", remote=None)
         launcher = self.w.own_checkout() / "bin" / "greenlight"
