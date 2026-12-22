@@ -76,8 +76,8 @@ Limits:
   Python, git or gh from Nix, MacPorts, Snap or a version manager need an explicit choice that passes the rule.
 - An absolute path you choose yourself is your decision, wherever you are: it is not refused for being below the
   current directory, only for breaking the rule.
-- With `GREENLIGHT_PYTHON` set, `authorized_roots` must be written without JSON backslash escapes, because the launcher
-  reads them before any Python runs. Without it, the core makes that check.
+- With `GREENLIGHT_PYTHON` set, `authorized_roots` must be written without JSON backslash escapes, and without loops of
+  links, because the launcher reads them before any Python runs. Without it, the core makes that check.
 - `/bin/bash` must exist (it does not on NixOS or the BSDs).
 - `/bin`, `/usr/bin` and the operating system are trusted. Access control lists are not read: one that lets another
   user write is not noticed.

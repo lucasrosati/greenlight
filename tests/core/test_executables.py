@@ -413,13 +413,15 @@ class Launcher(Rule):
         self.assertEqual((p.returncode, p.stdout), (2, ""))
         self.assertIn(f"Python ({tools}/python3) is inside an authorized root", p.stderr)
 
-    def test_a_loop_of_links_does_not_hang(self):
+    def test_a_loop_of_links_does_not_hang_and_is_not_ignored(self):
         (self.w.tmp / "loop").symlink_to("loop")
         config = self.w.ghome / "config.json"
         config.write_text(config.read_text().replace('/dev"', '/loop/x"'))
         for env in ({}, {"GREENLIGHT_HOME": str(self.w.tmp / "loop")}):
             p = subprocess.run([str(LAUNCHER), "--version"], env=self.w.env(**env), capture_output=True, text=True, timeout=20)
-            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("without backslashes or loops of links", p.stderr)
+            self.assertEqual(self.launch(**env).returncode, 0)
 
     def test_a_config_that_is_not_a_file_does_not_hang(self):
         config = self.w.ghome / "config.json"

@@ -93,20 +93,20 @@ if [[ -d /System/Library ]]; then admin=80; else admin=0; fi
 # config.json; the core parses it properly and checks again. Without escapes, a quote always ends a string.
 roots=("") unclear=""
 config="${GREENLIGHT_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/greenlight}/config.json"
-if [[ "$config" == /* ]]; then walk "$config"; config="$real"; fi  # as Python's realpath: also past what does not exist
+if [[ "$config" == /* ]]; then walk "$config"; config="$real" unclear="$unread"; fi  # as realpath: also past what is missing
 if [[ "$config" == /* && -f "$config" && -r "$config" ]]; then
   text="$(<"$config")"
   if [[ "$text" == *\\* ]]; then unclear=1; text=""; fi
   while [[ "$text" == *\"* ]]; do
     text="${text#*\"}"
-    if [[ "$text" == /* ]]; then walk "${text%%\"*}"; roots+=("$real"); fi
+    if [[ "$text" == /* ]]; then walk "${text%%\"*}"; roots+=("$real") unclear="$unclear$unread"; fi
     text="${text#*\"}"
   done
 fi
 
 py="${GREENLIGHT_PYTHON:-}"
 if [[ -n "$py" ]]; then
-  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes"; fi
+  if [[ -n "$unclear" ]]; then fail "GREENLIGHT_PYTHON needs the authorized_roots of $config written without backslashes or loops of links"; fi
   why="$(why_not "$py")"
   if [[ -n "$why" ]]; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) $why; it is not run"; fi
   if ! recent "$py"; then fail "GREENLIGHT_PYTHON ($(printf %q "$py")) is not Python >= 3.11"; fi
