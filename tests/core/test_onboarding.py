@@ -1814,7 +1814,7 @@ class Raced(Faults):
             path = self.repo / name
 
             def rename(fd, a, b, flag, path=path, name=name):
-                if name in (a, b) and not self.acl(path):
+                if name in (a, b) and path.exists() and not self.acl(path):
                     subprocess.run(["/bin/chmod", "+a", "everyone deny execute", path], check=True)
                 real(fd, a, b, flag)
             with unittest.mock.patch.object(onboarding, "_rename", rename):
