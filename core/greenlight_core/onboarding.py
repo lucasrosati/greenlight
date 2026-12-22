@@ -101,7 +101,7 @@ def _digest(fd, name) -> str | None:
 def _flags(st) -> int:
     """The file flags of macOS that someone sets. The system has others, which say how a file is stored."""
     return getattr(st, "st_flags", 0) & (stat.UF_NODUMP | stat.UF_IMMUTABLE | stat.UF_APPEND | stat.UF_OPAQUE | stat.UF_HIDDEN
-                                         | stat.SF_IMMUTABLE | stat.SF_APPEND)
+                                         | stat.SF_ARCHIVED | stat.SF_IMMUTABLE | stat.SF_APPEND)
 
 
 def _refusal(fd, step) -> str | None:

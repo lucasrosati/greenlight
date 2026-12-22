@@ -144,7 +144,8 @@ finished by the same command.
 created are removed, whatever their permissions are now, and the others get back their exact content; permissions you changed since are kept.
 
 - If any of the files is not as Greenlight left it, **nothing** is undone. `--keep-changed` leaves those files as they are, undoes
-  the rest and closes the operation.
+  the rest and closes the operation. A file whose content is still Greenlight's but that is protected now, by a flag or an ACL, stops
+  the rollback either way, until the protection is removed.
 - The **configuration stays**. It can only get tighter ([policy.md](policy.md)), and going back would loosen it.
 
 ### Three separate facts
@@ -155,8 +156,8 @@ created are removed, whatever their permissions are now, and the others get back
 | the onboarding is in place | `onboarding.state`: `none`, `planned`, `applied`, `verified` | `verified` only by `init --verify` |
 | a human approved it | `config.approved_hash` | nothing yet; always `null` |
 
-`--verify` makes the plan again and passes when nothing is left to do. A failed check says why and takes `verified`
-back to `applied`; it never blocks the project. A new configuration does the same. None of these commands changes the lifecycle: the
+`--verify` makes the plan again and passes when nothing is left to do. A check that finds something else says why and takes `verified`
+back to `applied`; one that could not be made, such as with an overrides file that is not valid, changes nothing. Neither blocks the project. A new configuration does the same. None of these commands changes the lifecycle: the
 project stays `REGISTERED`, is never `READY`, and nothing runs by itself.
 
 ### The manifest

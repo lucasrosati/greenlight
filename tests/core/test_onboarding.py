@@ -1099,6 +1099,11 @@ class Settling(unittest.TestCase):
         onboarding._settle(self.fd, self.step(b"old", b"new"), self.TMP, "staged", self.note, access)
         self.assertEqual((self.got(), (self.dir / "AGENTS.md").stat().st_flags & stat.UF_HIDDEN), ((b"old", None), stat.UF_HIDDEN))
 
+    def test_every_flag_someone_can_set_counts(self):
+        for name in ("UF_NODUMP", "UF_IMMUTABLE", "UF_APPEND", "UF_OPAQUE", "UF_HIDDEN", "SF_ARCHIVED", "SF_IMMUTABLE", "SF_APPEND"):
+            self.assertTrue(onboarding._flags(unittest.mock.Mock(st_flags=getattr(stat, name))), name)  # some only root can set
+        self.assertFalse(onboarding._flags(unittest.mock.Mock(st_flags=stat.UF_COMPRESSED)))
+
     def test_a_manifest_is_not_authority_over_other_files(self):
         entry = {"path": "../evil.md", "action": "create", "before_sha256": None, "after_sha256": "x", "change": "create", "text": "x"}
         with self.assertRaises(registry.InconsistentRecord):
