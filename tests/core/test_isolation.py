@@ -16,6 +16,7 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -145,6 +146,7 @@ class Fleet(unittest.TestCase):
         if not self.db.exists():
             return out
         with contextlib.closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")  # every table at one moment
             tables = [t for t, in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
             owner = dict(c.execute("SELECT operation_id, project_id FROM bootstrap_operations")) if "bootstrap_operations" in tables else {}
             for t in tables:
@@ -169,21 +171,29 @@ class Fleet(unittest.TestCase):
                 out[str(p)] = (st.st_mode, st.st_ino, st.st_mtime_ns, st.st_nlink, content)
         return out
 
-    def fingerprint(self, alias):
-        o = self.overrides(alias)
-        return self.rows().get(self.ids[alias]), self.files(alias), o.read_bytes() if o.exists() else None
+    def state(self, alias, locks=True):
+        """The files of GREENLIGHT_HOME that carry the name of a project."""
+        out = {}
+        for p in self.w.ghome.iterdir():
+            if self.ids[alias] in p.name and (locks or p.suffix != ".lock"):
+                st = p.stat()
+                out[p.name] = (st.st_mode, st.st_ino, st.st_mtime_ns, st.st_nlink, p.read_bytes() if st.st_mode & 0o400 else None)
+        return out
+
+    def fingerprint(self, alias, locks=True):
+        return self.rows().get(self.ids[alias]), self.files(alias), self.state(alias, locks)
 
     @contextlib.contextmanager
-    def only(self, *mine):
+    def only(self, *mine, locks=True):
         """Nothing that belongs to another project changes, and nothing appears that belongs to nobody."""
         others = [a for a in self.ids if a not in mine]
-        before, host = {a: self.fingerprint(a) for a in others}, self.rows().get(None)
+        before, host = {a: self.fingerprint(a, locks) for a in others}, self.rows().get(None)
         yield
         for a in others:
-            rows, files, overrides = self.fingerprint(a)
+            rows, files, state = self.fingerprint(a, locks)
             self.assertEqual(rows, before[a][0], a)
             self.assertEqual({p for p in files.keys() | before[a][1].keys() if files.get(p) != before[a][1].get(p)}, set(), a)
-            self.assertEqual(overrides, before[a][2], a)
+            self.assertEqual(state, before[a][2], a)
         if host is not None:  # the first command makes the database
             self.assertEqual(self.rows().get(None), host)
         self.assertLessEqual(set(self.rows()), {None, *self.ids.values()})
@@ -193,8 +203,8 @@ class Fleet(unittest.TestCase):
 
     @contextlib.contextmanager
     def nothing(self):
-        """No project changes at all."""
-        with self.only():
+        """No project changes at all. An operation that is refused may leave its own empty lock file."""
+        with self.only(locks=False):
             yield
 
     def not_eligible(self):
@@ -294,7 +304,10 @@ class Flow(Fleet):
             self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_the_existing_contracts_carry_the_identity(self):
-        """AC9: the documents that B1 and B5 will write cannot leave out, or make up, whose they are."""
+        """AC9: the documents that B1 and B5 will write cannot leave out whose they are, nor say it in another form.
+
+        That the project and the repository belong together no contract can say; whoever writes them has to check it.
+        """
         self.ready()
         for alias in STACKS:
             rec = self.record(alias)
@@ -305,6 +318,8 @@ class Flow(Fleet):
                 self.assertEqual(VALIDATOR.errors(contract, doc), [])
                 for wrong in (alias, rec["project_id"].upper(), rec["project_id"] + "\n", "", None):
                     self.assertNotEqual(VALIDATOR.errors(contract, {**doc, "project_id": wrong}), [], (contract, wrong))
+                for wrong in ("", None, rec["repo"], "https://github.com/synthetic/web.git", "github.com/synthetic"):
+                    self.assertNotEqual(VALIDATOR.errors(contract, {**doc, "repo": wrong}), [], (contract, wrong))
                 for missing in ("project_id", "repo"):
                     self.assertNotEqual(VALIDATOR.errors(contract, {k: v for k, v in doc.items() if k != missing}), [], (contract, missing))
 
@@ -337,6 +352,22 @@ class Foreign(Fleet):
             for alias in ("api", "tool"):
                 self.refused("init", "--project", alias, *APPLY, plans["web"], words=["not the plan of this project"])
                 self.refused("init", "--project", alias, *ROLLBACK, plans["web"], words=["not the last plan applied to this project"])
+
+    def test_a_rollback_with_the_plan_of_another_project_that_is_applied_too(self):
+        hashes = self.ready()
+        with self.nothing():
+            for alias in STACKS:
+                for other in STACKS.keys() - {alias}:
+                    self.refused("init", "--project", alias, *ROLLBACK, hashes[other], words=["not the last plan applied to this project"])
+                    self.refused("init", "--project", alias, *ROLLBACK, hashes[other], "--keep-changed", words=["not the last plan applied to this project"])
+
+    def test_a_rollback_repeated_asks_too_whose_repository_it_is(self):
+        hashes = self.ready()
+        self.init("api", *ROLLBACK, hashes["api"])
+        self.assertEqual(self.init("api", *ROLLBACK, hashes["api"])["action"], "unchanged")
+        self.w.git("remote", "set-url", "origin", "https://github.com/synthetic/web.git", cwd=self.repo("api"))
+        with self.nothing():
+            self.refused("init", "--project", "api", *ROLLBACK, hashes["api"], words=["does not match its record"])
 
     def test_equal_projects_have_different_plans(self):
         """The same files, profile and configuration: only the identity differs."""
@@ -618,12 +649,15 @@ class Interrupted(Fleet):
                 self.put_back(saved)
                 with self.only("web"):
                     self.assertEqual(self.child("web", Faults.kill, n, *args, hashes["web"])[0], -signal.SIGKILL)
-                    # and both ways out, in turn
-                    way = (APPLY if n % 2 else ROLLBACK) if args is APPLY else ROLLBACK
+                way = (APPLY if n % 2 else ROLLBACK) if args is APPLY else ROLLBACK  # both ways out, in turn
+                with self.only("web"):
                     if way is APPLY or self.record("web")["onboarding"]["state"] != "none":
                         self.init("web", *way, hashes["web"])
-                    if way is ROLLBACK:
-                        self.assertEqual({n: (self.repo("web") / n).read_bytes() for n in original}, original)
+                out = self.json("bootstrap", "status", "--project", "web")
+                self.assertEqual((out["pending"], out["onboarding"], out["plan_hash"]), (None, *(("applied", hashes["web"]) if way is APPLY else ("none", None))))
+                now = {n: (self.repo("web") / n).read_bytes() for n in original}
+                self.assertEqual([now[n] == original[n] for n in original], [way is ROLLBACK] * 2)
+                self.assertEqual([p.name for p in self.repo("web").iterdir() if p.name.startswith(".greenlight-")], [])
             self.put_back(saved)
             if args is APPLY:
                 self.init("web", *APPLY, hashes["web"])
@@ -640,6 +674,43 @@ class Interrupted(Fleet):
         with self.only("web"):
             self.assertEqual(self.init("web", *APPLY, plan)["action"], "applied")
             self.assertEqual(self.init("web", "--verify")["onboarding"], "verified")
+
+    def test_the_others_work_while_one_is_in_the_middle(self):
+        """Not stopped but running: it holds its lock, half of its files are written, and it goes on afterwards."""
+        self.register()
+        plan = self.plan("web")["plan_hash"]
+        there, go_on = self.w.tmp / "there", self.w.tmp / "go-on"
+
+        def wait(_):
+            there.touch()
+            until = time.monotonic() + 60
+            while not go_on.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+        pid = os.fork()
+        if pid == 0:
+            rc = 99
+            try:
+                rc = self.child("web", wait, HALFWAY, *APPLY, plan)[0]
+            finally:
+                os._exit(rc)
+        try:
+            until = time.monotonic() + 60
+            while not there.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertTrue(there.exists())
+            self.refused("init", "--project", "web", "--verify", words=["another operation"])
+            with self.only("api", "tool"):
+                for alias, h in self.onboard("api", "tool").items():
+                    self.init(alias, *ROLLBACK, h)
+            with self.only("web"):
+                go_on.touch()
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+                pid = None
+        finally:
+            if pid:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        self.assertEqual(self.init("web", "--verify")["onboarding"], "verified")
 
     def test_two_unfinished_at_once_each_with_its_own_way_out(self):
         self.register()

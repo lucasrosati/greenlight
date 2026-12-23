@@ -455,6 +455,7 @@ def cmd_init_rollback(a, env, home, validator):
         target = next(o for o in ops if o["operation_id"] == resumed["undoes"]) if resumed else pending or (stack[-1] if stack else None)
         if target is None or target["plan_hash"] != a.plan_hash:
             if ops and ops[-1]["kind"] == "rollback" and ops[-1]["plan_hash"] == a.plan_hash:
+                _same_project(rec, roots, home, env)
                 return _report(a, rec, "unchanged", ops[-1], {}, note)
             raise bootstrap.BootstrapError("that is not the last plan applied to this project; nothing was written")
         with bootstrap.checkout(rec, roots, home, env) as fd:

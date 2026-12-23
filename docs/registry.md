@@ -212,7 +212,7 @@ of their repository, not by separate files. What is done to one project does not
 | mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time |
 
 - A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.
-- A plan hash, an unfinished operation or an overrides file of another project is refused, and nothing is written.
+- A plan hash, an unfinished operation or an overrides file of another project is refused, and nothing is written, except that the refused operation may leave the empty lock file of its own project.
 - An operation that was interrupted concerns only its project. The others can be configured, onboarded and rolled back meanwhile.
 - A link in one checkout that leads to a file of another is skipped, like any link.
 
@@ -220,10 +220,13 @@ of their repository, not by separate files. What is done to one project does not
 
 - **The policy in force.** `policy/` belongs to Greenlight, not to a project. After a new global version each project keeps the configuration it has
   until its own `config apply`, and its own `doctor` says that it differs. Once one project uses a version, no project can be given an older one, and `--verify` says so.
-- **The documents ever used.** A configuration is judged against every policy document used on the host. If the configuration history of one project is
-  corrupt, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
+- **The authorized roots.** `config.json` is read by every command. While it, or one of the directories it names, cannot be read, every command is
+  refused for every project ([above](#programs-greenlight-runs)).
+- **The documents ever used.** A configuration is judged against every policy document used on the host. If the global policy or the profile stored in the
+  history of one project cannot be read back, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
 - **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
-- **The database file.** Writes wait for each other for some milliseconds. A command waits for up to 15 seconds and then fails; it never writes half.
+- **The database file.** Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
+  the project and for each write, is of up to about 15 seconds; then the command fails, and never leaves half a write.
 
 **Projects without a remote** are weaker here. Their identity is `provisional` (spec §4): the path and the alias, and nothing in the repository itself. If you move one away
 and put another repository without a remote in its place, Greenlight takes it for the same project. A project with a remote is told apart by its GitHub node id.
