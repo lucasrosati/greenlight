@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Decided (#33, ADR-0007):** how a human will approve a project: a signed record in a protected ledger on GitHub, bound to the project, repository, bootstrap operation, configuration, policy,
-  artifacts and spec revision. `config.approved_hash` will be the hash of that record. Revision 3 of the [spec](docs/spec/v1.md#approval-of-a-project) defines how it ends, how it is revoked, and what
-  happens at the same time. Documentation and tests only: nothing writes, reads or uses an approval, and nothing becomes `READY`.
+  artifacts and spec revision. `config.approved_hash` will be the hash of that record. Revision 3 of the [spec](docs/spec/v1.md#approval-of-a-project) defines how it ends, how it is revoked, what
+  a run does about it, and what happens at the same time. Documentation and tests only: nothing writes, reads or uses an approval, and nothing becomes `READY`.
 - **Decided (#26, ADR-0006):** lifecycle and onboarding are independent dimensions of a project. `ONBOARDING` stays in the v1 contract and is never
   written. Revision 2 of the [spec](docs/spec/v1.md#eligibility-for-tickets) defines the seven requirements for a project to be eligible for tickets, decided each time work
   is taken and never stored. A project without a remote is not eligible (#31). Documentation and tests only: no code, contract or database changes, and nothing becomes `READY`.
