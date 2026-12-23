@@ -7,6 +7,7 @@
 | [0003](0003-storage-sqlite-per-host.md) | Storage: one SQLite database per host | Accepted 2026-12-20 (D2) |
 | [0004](0004-control-center-local-read-only.md) | Control Center: local, read-only, no build step | Accepted 2026-12-20 (D3) |
 | [0005](0005-separation-of-powers-and-autonomy-gate.md) | Separation of powers, threat model, autonomy gate | Accepted 2026-12-20 (D5) |
+| [0006](0006-lifecycle-and-onboarding-are-independent.md) | Lifecycle and onboarding are independent; eligibility is decided, not stored | Accepted 2026-12-22 (#26) |
 
 "Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
 when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.

@@ -200,13 +200,14 @@ could not be read, is no proof, because the commands in it come from the manifes
 A manifest that discovery does not use, because it is not valid, too large, or has another hard link, is a question of the plan, which you answered when you reviewed it; it does not stop the verification. If it became so later, the plan would write another block now, and that is a difference.
 A new configuration takes `verified` back to `applied`. None of this blocks the project.
 
-### The lifecycle stays `REGISTERED`
+### The lifecycle is another dimension
 
-None of these commands changes the lifecycle. The project stays `REGISTERED`, is never `READY`, and nothing runs by itself.
+None of these commands changes the lifecycle ([spec §5](spec/v1.md#5-project-lifecycle), [ADR-0006](adr/0006-lifecycle-and-onboarding-are-independent.md)). A project stays `REGISTERED`,
+or `BLOCKED`, through its whole bootstrap; it is never `READY`, and nothing runs by itself. They do look at it: a `BLOCKED` project cannot be applied, and does not pass `--verify`;
+it can be rolled back.
 
-This is a **provisional** difference from spec §5, which has `ONBOARDING` for a project whose plan exists or is being applied, before `REGISTERED`. Here a project is
-registered before its bootstrap, and storing `ONBOARDING` needs a database migration. An unfinished operation shows in `onboarding.state = planned`. It has to be
-settled before B1, the first phase that chooses projects to work on (#26).
+`verified` is not a permission. It says that the check passed at that moment. A project will be [eligible for tickets](spec/v1.md#eligibility-for-tickets) (B1) only if the same check passes again when
+the work is taken, together with the other requirements.
 
 ### The manifest
 
