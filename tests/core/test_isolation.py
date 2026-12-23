@@ -244,6 +244,9 @@ class Flow(Fleet):
         def status(alias):
             out = answered(alias, self.json("bootstrap", "status", "--project", alias))
             self.assertEqual((out["onboarding"], out["plan_hash"], len(out["operations"])), ("verified", hashes[alias], 1))
+            shown = answered(alias, json.loads(self.run_("config", "show", "--project", alias).stdout))
+            history = json.loads(self.run_("config", "history", "--project", alias).stdout)
+            self.assertEqual([h["effective_config_hash"] for h in history], [shown["effective_config_hash"]])
 
         def rollback(alias):
             answered(alias, self.init(alias, *ROLLBACK, hashes[alias]))
@@ -345,6 +348,9 @@ class Foreign(Fleet):
         one, two = self.plan("tool"), self.plan("twin")
         self.assertEqual((one["plan"]["discovery_hash"], one["plan"]["files"]), (two["plan"]["discovery_hash"], two["plan"]["files"]))
         self.assertNotEqual(one["plan_hash"], two["plan_hash"])
+        proposed = [p["plan"]["config"]["proposed"] for p in (one, two)]
+        self.assertEqual(proposed[0]["policy_hash"], proposed[1]["policy_hash"])
+        self.assertNotEqual(proposed[0]["effective_config_hash"], proposed[1]["effective_config_hash"])
         with self.nothing():
             self.refused("init", "--project", "twin", *APPLY, one["plan_hash"])
         with self.only("tool"):
@@ -445,6 +451,13 @@ class Foreign(Fleet):
             with self.assertRaises(registry.RegistryError):  # and a plan starts only for the project it is of
                 store.begin_bootstrap(store.get("api"), "apply", plans["web"]["plan_hash"], {"plan": plans["web"]["plan"], "replaced": {}})
         self.assertEqual(store.finish_bootstrap(ops["tool"], self.ids["tool"], shipped, None)["onboarding"]["state"], "applied")
+        # a rollback has no configuration that would tell
+        undo = store.begin_bootstrap(store.get("tool"), "rollback", plans["tool"]["plan_hash"], undoes=ops["tool"]["operation_id"])
+        with self.nothing():
+            for project in ("web", "api"):  # with an unfinished operation of its own, and without one
+                with self.assertRaises(registry.RegistryError):
+                    store.finish_bootstrap(undo, self.ids[project])
+        self.assertEqual(store.finish_bootstrap(undo, self.ids["tool"])["onboarding"]["state"], "none")
 
 
 class Concurrent(Fleet):
