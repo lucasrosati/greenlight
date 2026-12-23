@@ -1,0 +1,66 @@
+# ADR-0007: Approval of a project: a signed record in a protected ledger on GitHub
+
+- Status: Accepted (2026-12-23, owner's decision on #33)
+- Spec: [§5](../spec/v1.md#approval-of-a-project), revision 3. Answers §17, question 2, for projects.
+- Builds on [ADR-0005](0005-separation-of-powers-and-autonomy-gate.md) and [ADR-0006](0006-lifecycle-and-onboarding-are-independent.md)
+
+## Context
+
+Requirement 5 of [eligibility](../spec/v1.md#eligibility-for-tickets) is a human approval of exact content. The worker runs today with the
+operator's GitHub login (finding F1), so what a GitHub account did does not prove who did it. The Registry can be edited by anything that
+runs as the same user. The v1 contract has one field for an approval, `config.approved_hash`, and says nothing about its meaning.
+
+## Decision
+
+1. **Who.** An approval is an explicit act of a human operator whom the host accepts as approver. The list of approvers, each a GitHub user id with
+   their public keys, is configuration of the host, outside of every repository. It is never read from the place where the approvals are.
+2. **Source of truth: a ledger on GitHub.** Approvals are records, each with a detached signature, in a protected branch of a repository used only for them.
+   No worker has access to write there. The Registry keeps a reference and the local history. It can never make an approval valid.
+3. **The signature is on the record**, not on the commit. A squash merge or a merge button replaces the author's commit, and GitHub signs that one itself.
+4. **One line of entries for each project**, numbered, each naming the hash of the one before it. The **last entry** is the only one that counts: an approval is in force until any
+   entry follows it. A revocation is an entry too. Nothing is changed or deleted.
+5. **`config.approved_hash` is the SHA-256 of the canonical record** of the approval in use on this host, and `null` when there is none. It is not the hash of the configuration.
+6. **What it names:** the project, the repository, the bootstrap operation, the configuration, the policy, the artifacts at one commit, and the revision of this spec.
+7. **Ended is for good.** What ends an approval is read from things that keep their history (the ledger, the base branch, the operations and configurations of the Registry), not from a comparison of
+   the present alone. So the same values coming back do not bring it back.
+8. **Ended is not the same as unusable.** An error, a missing proof, a block or a verification that does not pass now stop the use and say nothing about the approval.
+9. **Without proof there is no use.** If the protection of the branch, or the signature of an accepted approver, cannot be proved **now**, by asking, the approval cannot be used.
+10. **Three separate permissions.** Approval of a project, approval of a ticket and authorization to merge have different records and purposes. None implies another, and a signature for one is
+    not valid for another.
+11. **Greenlight verifies and never signs.** No part of it holds, asks for or passes on a credential that can approve. No worker does either.
+
+The rules in detail, with the format of the record, are in the [spec](../spec/v1.md#approval-of-a-project).
+
+## Threats
+
+| Threat | Answer |
+|---|---|
+| A worker approves its own project with the operator's GitHub login (F1) | a merge or a review proves nothing here; the signature does, with a key the worker does not have |
+| A worker signs with the key of the operator, on the same machine | the key needs a touch or a passphrase each time, and is not in an agent the worker can reach. While workers run as the same user, use stays blocked (spec §12) |
+| Someone adds themselves as approver where the approvals are | the list is on the host |
+| A record is copied to another project, or a signature made for something else is used | the record names project and repository; the signature has its own namespace |
+| The approved state is left and restored (rollback and apply, an edit and its revert, a policy that goes back) | operation id, configuration revision, and the history of the base branch since the approved commit |
+| An entry is deleted, rewritten or hidden, or an old state of the ledger is shown | chain of hashes, protected branch, and the last entry each host has seen |
+| Two approvers act at the same time | the same number in the ledger: only one can be merged |
+| The Registry is edited to look approved | the reference has to be the last entry of the ledger, checked now |
+
+## Consequences
+
+- **Nothing can be approved today.** No command writes, reads or uses an approval; there is no list of approvers and no ledger. The `main` branch of this repository is not protected, and
+  neither would its approvals be. B1 cannot start work before the owner has set up a protected ledger and a key.
+- Restrictions of the GitHub plan apply: if the branch of a private repository cannot be protected on it, approvals there cannot be used.
+- `schemas/v1` does not change. The record of an approval is a format of its own, like the policy documents. The project contract accepts the new meaning of `approved_hash` as it is.
+- A new revision of the spec ends every approval (it says so since revision 1). So does an edit of `AGENTS.md` or `CLAUDE.md` on the base branch, also one that was undone later.
+- A Registry restored from a backup forgets what ended since, except for what the ledger and the base branch show. After a restore, the approval is given again.
+- The restrict-only rule of the configuration ([policy.md](../policy.md)) stays as it is. Loosening a configuration would need its own decision; this approval is of a configuration that is already recorded.
+- `tests/core/approval_model.py` is the set of rules as a small program, and `test_approval_model.py` its cases, with throwaway keys and local repositories. It is not part of
+  Greenlight. B1 has to give the same answers.
+
+## Alternatives
+
+- **A GitHub review by an allowlisted account.** Simple, and tied to a commit. But while F1 stands, whoever has the login has the review; it is of a pull request, not of a state; and
+  revoking or listing them needs more structure anyway.
+- **A signed commit.** The signature would be lost or replaced when the pull request is merged, and it covers a tree, not a decision.
+- **Approvals in the repository of the project.** One place less, but a worker has write access to that repository, and a mistake in its protection would be enough.
+- **An expiry date.** A guess about how fast things change; the checks are made again each time work is taken (ADR-0006).
+- **The approval in the Registry.** It is on the machine of the worker, and is protected from bugs, not from someone (spec §12).

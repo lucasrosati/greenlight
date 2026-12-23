@@ -50,7 +50,7 @@ class Spec(unittest.TestCase):
         found = {int(n): " ".join(body.split()) for n, body in re.findall(r"^(\d)\. (.*?)(?=^\d\. |^- |\Z)", text, re.M | re.S)}
         required = {1: ("identity is not `provisional`", "checked now", "starts from a commit that GitHub, asked now, gives", "not from whatever the checkout holds"), 2: ("No apply and no rollback is unfinished",),
                     3: ("is `verified`, and the same verification passes when it is made again now, on the commit the work starts from",), 4: ("give now",),
-                    5: ("`READY`", "`node_id`", "`effective_config_hash`", "`policy_hash`", "`onboarding.plan_hash`", "in that commit, exactly the content that the approved plan gives them",
+                    5: ("`READY`", "`node_id`", "`effective_config_hash`", "`policy_hash`", "`onboarding.plan_hash`", "in force in the ledger now", "in that commit, exactly the content that the approved plan gives them",
                         "does not come back"),
                     6: ("not `BLOCKED`, `PAUSED` or `ARCHIVED`", "nothing that was checked differs"), 7: ("an error", "could not be checked", "not eligible")}
         self.assertEqual(set(found), set(required))
