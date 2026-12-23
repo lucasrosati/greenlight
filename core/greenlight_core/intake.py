@@ -15,14 +15,15 @@ from . import approvals, executables, gitio, identity, policy, strictjson
 MAX_DEPENDENCIES = 50
 
 _TICKET = """query($repo:ID!,$ref:String!,$n:Int!){node(id:$repo){... on Repository{id ref(qualifiedName:$ref){target{__typename oid}}
-ticket:issueOrPullRequest(number:$n){__typename ... on Issue{id number title body state repository{id} userContentEdits(first:1){totalCount}
-timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:1){totalCount} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
+ticket:issueOrPullRequest(number:$n){__typename ... on Issue{id number title body state stateReason repository{id} userContentEdits(first:1){totalCount}
+timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:1){totalCount} reopenings:timelineItems(itemTypes:[REOPENED_EVENT],last:1){totalCount nodes{... on Node{id}}}
+lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{__typename ... on Node{id}}} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
 _DEPENDENCY = """i%d:issueOrPullRequest(number:%d){__typename ... on Issue{number state stateReason closedByPullRequestsReferences(first:50,includeClosedPrs:true)
 {totalCount nodes{id merged baseRefName baseRepository{id} mergeCommit{oid}}}}}"""
 
 _ID, _COUNT, _NONE = {"id": str}, {"totalCount": int}, type(None)
-_ISSUE = {"__typename": str, "id": str, "number": int, "title": str, "body": str, "state": str, "repository": _ID, "userContentEdits": _COUNT, "timelineItems": _COUNT,
-          "blockedBy": {"totalCount": int, "nodes": [{"number": int, "repository": _ID}]}}
+_ISSUE = {"__typename": str, "id": str, "number": int, "title": str, "body": str, "state": str, "stateReason": (str, _NONE), "repository": _ID, "userContentEdits": _COUNT, "timelineItems": _COUNT,
+          "reopenings": {"totalCount": int, "nodes": [_ID]}, "lastChange": {"nodes": [{"__typename": str, "id": str}]}, "blockedBy": {"totalCount": int, "nodes": [{"number": int, "repository": _ID}]}}
 _CLOSED = {"__typename": str, "number": int, "state": str, "stateReason": (str, _NONE), "closedByPullRequestsReferences": {"totalCount": int, "nodes": list}}
 
 
@@ -58,7 +59,21 @@ def read(rec, number, env) -> tuple[str | None, dict | None]:
             and (ref is None or approvals.fits(ref, {"target": {"__typename": str, "oid": str}}) and ref["target"]["__typename"] == "Commit" and approvals.COMMIT.fullmatch(ref["target"]["oid"]))
             and (issue is None or issue == {"__typename": "PullRequest"} or approvals.fits(issue, _ISSUE) and (issue["__typename"], issue["number"]) == ("Issue", number))):
         raise Unanswered("GitHub gave no answer, or an incomplete one")
+    if issue and "state" in issue and not _whole_history(issue):
+        raise Unanswered("the history GitHub gives of the Issue contradicts itself or its state: whether it was reopened cannot be told")
     return ref and ref["target"]["oid"], issue
+
+
+def _whole_history(issue) -> bool:
+    """Whether the reopenings name their last one, and nothing says that there is another. GitHub can lack events, or be late with them."""
+    last, change = issue["reopenings"]["nodes"], issue["lastChange"]["nodes"]
+    if len(last) != min(issue["reopenings"]["totalCount"], 1) or not all(e["id"].strip() for e in last):
+        return False
+    reopened_last = change == [{"__typename": "ReopenedEvent", **e} for e in last]
+    if issue["state"] == "OPEN":
+        return reopened_last and issue["stateReason"] in ((None, "REOPENED") if last else (None,))
+    closed_last = [e["__typename"] for e in change] == ["ClosedEvent"] and bool(change[0]["id"].strip()) and change[0]["id"] not in [e["id"] for e in last]
+    return (closed_last or reopened_last) and issue["stateReason"] != "REOPENED"  # reopened last: only the closing is missing
 
 
 # ------------------------------------------------------------------------------------------ the text
@@ -194,6 +209,7 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
     return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "repository": issue["repository"]["id"], "depends_on": depends,
             "specification": {"hash": policy.digest({"title": issue["title"], "body": issue["body"]}), "edits": issue["userContentEdits"]["totalCount"],
                               "renames": issue["timelineItems"]["totalCount"]},
+            "reopenings": {"count": issue["reopenings"]["totalCount"], "last": next((e["id"] for e in issue["reopenings"]["nodes"]), None)},
             "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, problems
 
 

@@ -46,10 +46,14 @@ If the commit is not in the checkout, run `git fetch` there. Greenlight asks Git
   So are underlined headings (use `#`), links in headings and code blocks inside a list or a quotation: where they end is easy to get wrong.
   `` `<name>` `` in backticks is fine. The approval is of the raw text, so targets of links and descriptions of images are part of it.
 - Every edit ends an approval, also one that is undone, and also checking a box.
+- Closing and reopening the Issue ends it too, whoever did it and why. Sign a new one after that. Closing alone does not, but nothing is taken for a closed Issue.
+- When the history GitHub gives does not agree with the Issue, for example open and never reopened after it was closed, nothing is said about the approval: the answer is `unproved`.
 
 ## Limits
 
 - One Issue at a time, by number. Choosing among Issues, taking the work and recording it are later phases.
 - Dependencies between repositories are refused. Two Issues that depend on each other just wait for each other: each says that the other is open.
+- A dependency that was merged, reopened and then closed by hand still counts as met: the old merge is there, and it is not asked whether it is older than the last reopening (#41). This has to be solved before the first real run.
+- It believes the history that GitHub gives when it is consistent. If GitHub gives a whole older state of an Issue, nothing in the answer shows it. That is one reason why a run will ask again before each effect.
 - It trusts the objects in the `.git` of the checkout, as git does. Their history is read without replaced objects, grafts, commit-graph files or fetches.
 - Nobody can yet give Greenlight a ledger, approvers, a proof of isolation, or what GitHub says about the protection of a branch.

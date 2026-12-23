@@ -16,7 +16,7 @@ import tempfile
 
 from . import bootstrap, executables, gitio, policy, strictjson
 
-SPEC = {"version": 1, "revision": 4}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
+SPEC = {"version": 1, "revision": 5}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
 ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 NAMESPACES = {"project": "greenlight-approval", "ticket": "greenlight-ticket-approval"}
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -62,7 +62,7 @@ SHAPES = {
                          "artifacts": {"commit": str, **dict.fromkeys(ARTIFACTS, str)}},
     "project-revocation": {**_ENTRY, "reason": str},
     "ticket-approval": {**_ENTRY, "repository": _REPOSITORY, "spec": _SPEC, "issue": _ISSUE, "specification": {"hash": str, "edits": int, "renames": int},
-                        "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
+                        "reopenings": {"count": int, "last": (str, type(None))}, "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
     "ticket-revocation": {**_ENTRY, "issue": _ISSUE, "reason": str},
 }
 
@@ -331,17 +331,24 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
         _not_over(h, host)
         _spec_in_use(host)
         then, now = last["specification"], facts["specification"]
+        seen, approved = facts["reopenings"], last["reopenings"]
+        possible = approved["last"] is None if approved["count"] == 0 else approved["count"] > 0 and (approved["last"] or "").strip()
+        if not possible or min(then["edits"], then["renames"]) < 0:
+            raise Unusable("the approval names a history of the Issue that contradicts itself")
 
         def compare(*what):
             for name, same in what:
                 if not same:
                     raise Ended(f"the {name} is not the approved one")
-        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY} and last["repository"]["node_id"] == facts["repository"]), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
-        if now["edits"] > then["edits"] or now["renames"] > then["renames"]:
+        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
+        reopened = seen["count"] > approved["count"]
+        if now["edits"] < then["edits"] or now["renames"] < then["renames"] or seen["count"] < approved["count"] or reopened != (seen["last"] != approved["last"]):
+            raise Unusable("GitHub shows fewer edits or reopenings than were approved, or other ones")  # an older state, or a part of it: it proves no change either
+        if reopened:
+            raise Ended("the Issue was closed and reopened since: it needs a new approval")
+        if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):
             raise Ended("the Issue was edited since, even if it was changed back")
-        if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):  # an older state of it: its text says nothing about now
-            raise Unusable("GitHub shows fewer edits of the Issue than were approved")
-        compare(("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
+        compare(("repository", last["repository"]["node_id"] == facts["repository"]), ("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
                 ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
     return _verdict(judge)

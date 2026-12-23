@@ -57,7 +57,7 @@ GH_SHIM = textwrap.dedent('''\
             node = None
         elif "n" in v:
             node = {"id": repo["id"], "ref": repo["ref"], "ticket": issue("ticket", v["n"], ["id", "number", "title", "body", "state", "repository",
-                                                                                          "userContentEdits", "timelineItems", "blockedBy"])}
+                                                                                          "userContentEdits", "timelineItems", "blockedBy", "stateReason", "reopenings", "lastChange"])}
         else:
             node = {alias: issue(alias, number, ["number", "state", "stateReason", "closedByPullRequestsReferences"])
                     for alias, number in re.findall(r"(\\w+):issueOrPullRequest\\(number:(\\d+)\\)", query)}
