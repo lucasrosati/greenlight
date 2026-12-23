@@ -85,8 +85,8 @@ sets (capabilities, checks) are sorted first, so neither formatting nor order ch
   repository, `tests/core/policy-golden.json` pins the digest of every released document.
 - **No rollback.** A global version older than one already used on the host is refused.
 - **No loosening.** A revision less restrictive than the current one is refused, whether it comes from
-  the overrides, from another profile or from a newer global policy. It needs a human approval, and
-  approvals do not exist yet (spec §17). Deleting the overrides file does not drop its restrictions.
+  the overrides, from another profile or from a newer global policy. It needs a human approval of its own, and
+  that does not exist yet: the [approval of a project](spec/v1.md#approval-of-a-project) is of a configuration that is already recorded. Deleting the overrides file does not drop its restrictions.
 - **One way in.** The Registry refuses any other change to `config`, `policy`, `agents`, `limits`,
   `merge`, `credentials` or `base_branch`, and refuses to register a project with them already set.
 - **Recomputed on every read.** The inputs of each configuration are kept in `config_revisions`
