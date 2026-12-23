@@ -27,6 +27,7 @@ import time
 from . import ids, policy, statefiles, strictjson
 
 DB_SCHEMA_VERSION = "1"
+PATIENCE = 15  # seconds to wait for another process, whatever it works on
 
 # lifecycles P1 may store; READY is deliberately absent (spec §5: needs onboarding + human approval)
 P1_STORABLE = ("DISCOVERED", "REGISTERED", "BLOCKED")
@@ -157,7 +158,7 @@ class Store:
         # a file lock: SQLite's busy handler does not cover the journal-mode switch on a new database.
         lock_fd = statefiles.open_checked(self.path.with_name(self.path.name + ".init.lock"), os.O_CREAT | os.O_RDWR)
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            _flock(lock_fd, PATIENCE, "the registry is in use by a process that does not let go of it; nothing was written")
             self._open(create)
         finally:
             os.close(lock_fd)  # releases the lock
@@ -173,9 +174,9 @@ class Store:
         with _ONE_READER:
             _OPEN_STORES.add(self)
         # never create by path here: the file exists and was checked
-        self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=15, isolation_level=None)
+        self.db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=PATIENCE, isolation_level=None)
         try:
-            self.db.execute("PRAGMA busy_timeout = 15000")
+            self.db.execute(f"PRAGMA busy_timeout = {int(PATIENCE * 1000)}")
             self.db.execute("PRAGMA foreign_keys = ON")
             self._init_schema()
         except BaseException:
@@ -372,6 +373,7 @@ class Store:
             pending = load_operations(self.db, rec)[2]
             if pending is None or pending["operation_id"] != op["operation_id"]:
                 raise RegistryError(f"{op['operation_id']} is not the unfinished operation of '{rec['alias']}'")
+            op = pending  # what was stored, not what the caller says it is
             if op["kind"] == "apply":
                 if rec["lifecycle"] != "REGISTERED":
                     raise LifecycleError(f"'{rec['alias']}' is {rec['lifecycle']} now")
@@ -587,20 +589,23 @@ def load_operations(conn, rec):
     return ops, stack, pending
 
 
+def _flock(fd, wait, why):
+    until = time.monotonic() + wait
+    while True:
+        try:
+            return fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= until:
+                raise RegistryError(why) from None
+            time.sleep(0.05)
+
+
 @contextlib.contextmanager
 def project_lock(home, project_id, wait=0.0):
     """One operation on a project at a time, across processes. The kernel releases it when the process ends, however it ends."""
     fd = statefiles.open_checked(pathlib.Path(home) / f"project-{project_id}.lock", os.O_CREAT | os.O_RDWR)
     try:
-        until = time.monotonic() + wait
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= until:
-                    raise RegistryError("another operation on this project is running; nothing was written") from None
-                time.sleep(0.05)
+        _flock(fd, wait, "another operation on this project is running; nothing was written")
         yield
     finally:
         os.close(fd)

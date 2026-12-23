@@ -111,6 +111,9 @@ What is not verified is neither drift nor a pass: with no difference proved, not
 be read. Nothing is applied, and it is never taken for "no overrides". `bootstrap discover` reads no policy document,
 only the list of profiles, and exits 2 when that cannot be read.
 
+`config apply`, with `--plan` too, first checks that the checkout is still there and is still the registered repository, as `init` does.
+When it is not, nothing is recorded (exit 1); when that cannot be checked, for example without a connection to GitHub, exit 2.
+
 `config apply` on a `BLOCKED` project is allowed and keeps it `BLOCKED`: unblocking is not available yet.
 
 **After upgrading Greenlight to a new global policy version, run `config apply` for each project before

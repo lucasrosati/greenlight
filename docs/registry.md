@@ -225,6 +225,12 @@ of their repository, not by separate files. What is done to one project does not
 - **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
 - **The database file.** Writes wait for each other for some milliseconds. A command waits for up to 15 seconds and then fails; it never writes half.
 
+**Projects without a remote** are weaker here. Their identity is `provisional` (spec §4): the path and the alias, and nothing in the repository itself. If you move one away
+and put another repository without a remote in its place, Greenlight takes it for the same project. A project with a remote is told apart by its GitHub node id.
+
+`register`, `doctor`, `config apply`, `bootstrap discover` and every form of `init` check the identity of the repository. `projects list`, `projects show`, `config show`, `config history`
+and `bootstrap status` only read what is stored about a project, chosen by its `project_id`.
+
 A program that runs as the same user can still write to the database or to any checkout (spec §12). This is separation between projects, not a defense against that.
 
 ## Contract validator

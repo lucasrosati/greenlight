@@ -379,6 +379,21 @@ class Foreign(Fleet):
         self.assertEqual((self.record("api")["lifecycle"], self.record("web")["lifecycle"]), ("BLOCKED", "REGISTERED"))
         self.assertEqual(self.init("web", "--verify")["onboarding"], "verified")
 
+    def test_a_configuration_needs_the_repository_it_is_for(self):
+        """AC9: also the operation that writes nothing in it asks whether the project is still the same one."""
+        self.register()
+        config = ("config", "apply", "--project", "api", "--profile", "backend-api@1")
+        with self.nothing():
+            for more in ((), ("--plan",)):
+                self.refused(*config, *more, rc=2, words=["could not be verified"], SHIM_NODE_IDS="{}")
+        self.w.git("remote", "set-url", "origin", "https://github.com/synthetic/web.git", cwd=self.repo("api"))
+        with self.nothing():
+            for more in ((), ("--plan",)):
+                self.refused(*config, *more, words=["does not match its record"])
+        shutil.rmtree(self.repo("api"))
+        with self.nothing():
+            self.refused(*config, words=["is not there any more"])
+
     def test_overrides_of_another_project(self):
         self.register()
         shutil.copy(self.overrides("web"), self.overrides("tool"))
@@ -415,6 +430,30 @@ class Foreign(Fleet):
         inside = {p: v[-1] for p, v in self.files("web").items() if str(inner) in p}
         self.init("web", *APPLY, plan["plan_hash"])  # what is done to the inner one is not an input of the outer plan
         self.assertEqual({p: v[-1] for p, v in self.files("web").items() if str(inner) in p}, inside)
+
+    def test_what_is_inside_another_repository_is_not_even_counted(self):
+        self.register("web")
+        before = self.plan("web")
+        inner = self.w.repo("web/packages", remote="https://github.com/synthetic/inner.git", node_id="R_synth_inner")
+        outer = self.plan("web")
+        for i in range(40):
+            (inner / f"f{i}").touch()
+        with unittest.mock.patch.object(cli.bootstrap, "MAX_ENTRIES", 30):
+            self.assertEqual(self.plan("web")["plan_hash"], outer["plan_hash"])
+        # nor its workflows, when the repository is .github itself or a directory of it
+        shutil.rmtree(inner)
+        self.assertEqual(self.plan("web")["plan_hash"], before["plan_hash"])
+        for where in ("web/.github", "web/.github/workflows"):
+            with self.subTest(where):
+                other = self.w.repo(where, remote="https://github.com/synthetic/ci.git", node_id="R_synth_ci")
+                child = self.repo("web") / ".github/workflows/child.yml"
+                without = self.plan("web")["plan"]["discovery"]
+                child.parent.mkdir(exist_ok=True)
+                child.touch()
+                self.assertEqual(self.plan("web")["plan"]["discovery"], without)
+                self.assertIn("is another repository", " ".join(without["gaps"]))
+                shutil.rmtree(self.repo("web") / ".github")
+                del other
 
     def test_a_stored_operation_of_another_project(self):
         """Its hash is right and its record was made to agree: only the identity in the plan tells."""
@@ -457,6 +496,8 @@ class Foreign(Fleet):
             for project in ("web", "api"):  # with an unfinished operation of its own, and without one
                 with self.assertRaises(registry.RegistryError):
                     store.finish_bootstrap(undo, self.ids[project])
+        with self.nothing(), self.assertRaises(TypeError):  # what kind it is, is what was stored: an apply needs a configuration
+            store.finish_bootstrap({**ops["web"], "kind": "rollback"}, self.ids["web"])
         self.assertEqual(store.finish_bootstrap(undo, self.ids["tool"])["onboarding"]["state"], "none")
 
 
@@ -521,6 +562,17 @@ class Concurrent(Fleet):
                 self.init(alias, "--verify")
                 self.init(alias, *ROLLBACK, h)
             self.refused("init", "--project", "web", "--verify", words=["another operation"])
+
+    def test_a_process_that_hangs_while_opening_the_registry_is_not_waited_for_for_ever(self):
+        self.register()
+        fd = os.open(self.w.ghome / "greenlight.db.init.lock", os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with self.nothing(), unittest.mock.patch.object(registry, "PATIENCE", 0.3):
+            self.refused("doctor", "--project", "tool", words=["in use"])
+            self.refused("bootstrap", "status", "--project", "tool", words=["in use"])
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        self.assertEqual(self.json("doctor", "--project", "tool")["status"], "ok")
 
     def test_reading_one_project_while_the_others_write(self):
         self.register()
