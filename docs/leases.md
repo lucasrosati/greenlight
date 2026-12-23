@@ -85,6 +85,7 @@ A process killed at any write leaves the state before that write or the one afte
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
 - **One host has one Registry** ([ADR-0003](adr/0003-storage-sqlite-per-host.md)), and that is what "the host" means here. Two `GREENLIGHT_HOME` on one computer do not see each other's leases: nothing notices it, and it must not be done.
 - An answer of GitHub that contradicts itself says nothing, so it does not say how far the base branch is either.
-- A base branch whose history was rewritten is refused from then on. No command makes the host forget what it has seen.
+- A ledger or a base branch whose history was rewritten is refused from then on, because it lacks a commit that was seen. No command makes the host forget what it has seen. For the ledger, the way out is another repository (spec §5).
+- The interrupted run of a project whose own record is damaged can be reconciled, so it does not keep the host, and neither go on nor be abandoned until the record is repaired.
 - `GREENLIGHT_HOME` has to be on a local disk, as for the Registry. Whoever deletes a lock file while it is in use takes its proof away; the row still allows only one holder.
 - A clock that is set back makes a lease last longer. That lets nobody else in, and keeps nobody out who has the lock.

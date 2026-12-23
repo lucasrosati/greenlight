@@ -57,7 +57,7 @@ class Host(unittest.TestCase):
         self.addCleanup(p.stop)
         self.wrong = {}  # {alias: what is not as it was when the project was approved}
         self.over = {}  # {hash: why} of the approvals that are found to have ended
-        self.heads = LEDGER_COMMIT, COMMIT  # of the ledger and of the base branch
+        self.ledger, self.heads = LEDGER, (LEDGER_COMMIT, COMMIT)  # its repository, and the commits of the ledger and of the base branch
         self.proved = ("ledger", "base branch")  # which of them are protected and whole
         self.during = lambda: None  # what happens while a question is being answered
         self.reread = ([], [])  # what the policy and the overrides say when they are read again
@@ -90,7 +90,7 @@ class Host(unittest.TestCase):
                 else:
                     states[what] = now
             self.during()
-            return rec, {"eligible": set(states.values()) == {"met"}, "commit": self.heads[1], "ledger": {"node_id": LEDGER, "commit": self.heads[0]}, "approvals": approvals, "ended": dict(self.over), "seen": {b: [LEDGER if b == "ledger" else f"R_{alias}", self.heads[b != "ledger"]] for b in self.proved},
+            return rec, {"eligible": set(states.values()) == {"met"}, "commit": self.heads[1], "ledger": {"node_id": self.ledger, "commit": self.heads[0]}, "approvals": approvals, "ended": dict(self.over), "seen": {b: [self.ledger if b == "ledger" else f"R_{alias}", self.heads[b != "ledger"]] for b in self.proved},
                          "ticket": {"specification": {"hash": policy.digest(["text", alias, issue])}},
                          "requirements": [{"requirement": r, "state": s, "reasons": [] if s == "met" else [f"synthetic {s}"]} for r, s in states.items()]}, lambda: self.reread
         return ask
@@ -109,7 +109,8 @@ class Host(unittest.TestCase):
 
     def reconcile(self):
         with self.store() as s:
-            return {a: leases.reconcile(s).get(self.ids[a]) for a in ALIASES if self.ids[a] in leases.reconcile(s)}
+            out = leases.reconcile(s)
+        return {a: out[self.ids[a]] for a in ALIASES if self.ids[a] in out}
 
     def claimed(self, alias="web", issue=12):
         """A run whose process is gone."""
@@ -714,6 +715,22 @@ class Approvals(Host):
         inside = {approvals.Unusable, approvals.Ended}  # like those with an underscore, they do not leave their module
         self.assertGreater(len(errors), 15)
         self.assertEqual({c for c in errors if not issubclass(c, (ValueError, RuntimeError, OSError, sqlite3.Error))} - inside, set())
+
+    def test_another_ledger_says_nothing_about_an_approval_of_the_first(self):
+        """The run stops, but nothing follows its approvals: they are in another chain, and could be used again with their own ledger."""
+        for issue, theirs in ((1, {"project": OTHER, "ticket": OTHER}), (2, {"project": ("failed", None), "ticket": ("failed", None)})):
+            run_id = ids.new_run_id()
+            with self.subTest(theirs), self.at("web") as h:
+                h.claim(run_id, issue)
+                self.ledger, self.wrong = "R_another_ledger", {"web": theirs}
+                with self.assertRaises(leases.Blocked):
+                    h.go_on(run_id)
+                h.release(run_id, "abandoned")
+                self.assertEqual(leases.ended(h.store.db, self.ids["web"]), frozenset())
+                self.ledger, self.wrong = LEDGER, {}
+                again = ids.new_run_id()
+                self.assertEqual(h.claim(again, issue)[0], "claimed")
+                h.release(again, "abandoned")
 
     def test_an_end_that_a_run_saw_is_remembered(self):
         """Spec §5: from then on that approval is over on this host, whatever is found later."""

@@ -323,7 +323,7 @@ class Holder:
             if answer["approvals"][kind] != its:
                 said = "; ".join(now["reasons"]) or "another one is in force"
                 why.append(f"the approval of the {kind}: {said}")
-                if now["state"] != "unproved":  # it ended, or another one follows it
+                if now["state"] != "unproved" and answer["ledger"]["node_id"] == run["ledger"]:  # it ended, or another one follows it in its chain
                     answer["ended"].setdefault(its, said)
         return why
 
