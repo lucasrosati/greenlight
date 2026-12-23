@@ -101,7 +101,7 @@ def seen(conn, project_id, ledger) -> tuple[list, list]:
     return sorted({c for _, branch, its, c, _ in last if (branch, its) == ("ledger", ledger)}), [c for its, branch, _, c, _ in last if (branch, its) == ("base branch", project_id)]
 
 
-_UNRECORDED = {}  # run_id -> an answer that blocks it and could not be recorded yet: this process does not go on, whoever asks
+_UNRECORDED = {}  # run_id -> (why it is blocked, the answer, what was seen until then), when that could not be recorded yet: this process does not go on, whoever asks
 
 
 # ------------------------------------------------------------------------------------------ the lease
@@ -142,7 +142,7 @@ def reconcile(store) -> dict:
                 out[project_id] = run and run["state"]
         except Held:
             out[project_id] = "held"
-        except (registry.RegistryError, statefiles.StateError, sqlite3.Error) as e:
+        except (registry.RegistryError, statefiles.StateError, sqlite3.Error, OSError) as e:
             out[project_id] = str(e)
     return out
 
@@ -213,8 +213,13 @@ class Holder:
             raise Held(f"{run_id} has the lease of this repository, whoever holds it: reconcile it, and let it go on or abandon it" if its_repository == repository else
                        "another run is at work on this host, and only one can be: wait for it, or reconcile the leases of the host if its process is gone")
 
-    def _last_seen(self):
-        return self.store.db.execute("SELECT max(seq) FROM seen_commits WHERE branch = 'ledger'").fetchone()
+    def _block(self, run_id):
+        why, answer, mine = _UNRECORDED[run_id]
+        self._remember(answer if self._last_seen("project_id", self.project_id) == mine else {**answer, "seen": {}})  # another process may have seen more since
+        self._event(run_id, "blocked", why)
+
+    def _last_seen(self, column="branch", of="ledger"):
+        return self.store.db.execute(f"SELECT max(seq) FROM seen_commits WHERE {column} = ?", (of,)).fetchone()
 
     def _nothing_new(self, last_seen):
         """Refuse an answer that was not compared with what another project has seen of the ledger meanwhile."""
@@ -223,11 +228,11 @@ class Holder:
 
     @contextlib.contextmanager
     def _still(self, rec, reread):
-        """A transaction in which the project is as it was when it was evaluated (spec §5). The files are not in it: they are read once more right before."""
-        wrong, unknown = reread()
-        if wrong or unknown:
-            raise registry.RegistryError(f"the configuration changed while it was evaluated ({'; '.join([*wrong, *unknown])}); nothing was written")
+        """A transaction in which the project is as it was when it was evaluated (spec §5). The files cannot be part of it: they are read once more when nobody else can write."""
         with self.store.tx():
+            wrong, unknown = reread()
+            if wrong or unknown:
+                raise registry.RegistryError(f"the configuration changed while it was evaluated ({'; '.join([*wrong, *unknown])}); nothing was written")
             if not registry._same_json(registry.load_one(self.store.db, self.store.validator, self.project_id)[0], rec):
                 raise registry.RegistryError("the project changed while it was evaluated; nothing was written")
             yield
@@ -280,23 +285,21 @@ class Holder:
         Returns the commit of the ledger they were found in. If they, and no others, cannot be used now, the run is Blocked for good.
         """
         with self._alone():
-            run = self._able(run_id, ids.now())
-            (why, answer), last_seen = _UNRECORDED.get(run_id, ([], None)), self._last_seen()
-            if not why:
+            run, last_seen, mine = self._able(run_id, ids.now()), self._last_seen(), self._last_seen("project_id", self.project_id)
+            if run_id not in _UNRECORDED:
                 try:
                     rec, answer, reread = self.ask(self.project_id, run["issue"])
                 except (ValueError, RuntimeError, OSError, sqlite3.Error) as e:  # every refusal and failure of the core is one of these
                     why, answer = [f"it could not be asked ({e})"], {"ended": {}, "seen": {}}
                 else:
                     why = self._refusal(run, answer)
-            if why:  # also if the project or the clock went on meanwhile: what was found out does not depend on that
-                _UNRECORDED[run_id] = why, answer
+                if why:  # also if the project or the clock went on meanwhile: what was found out does not depend on that
+                    _UNRECORDED[run_id] = "; ".join(why), answer, mine
+            if run_id in _UNRECORDED:
                 with self.store.tx():
                     self._open(run_id)
-                    self._remember(answer)
-                    self._event(run_id, "blocked", "; ".join(why))
-                del _UNRECORDED[run_id]
-                raise Blocked(f"{run_id} is blocked: {'; '.join(why)}")
+                    self._block(run_id)
+                raise Blocked(f"{run_id} is blocked: {_UNRECORDED.pop(run_id)[0]}")
             with self._still(rec, reread):
                 now, until = ids.lasting(SECONDS)
                 resumed = self._able(run_id, now)["state"] == "interrupted"
@@ -341,9 +344,13 @@ class Holder:
                 if run["state"] == "blocked" or run_id in _UNRECORDED:
                     raise Blocked(f"{run_id} is blocked: it cannot be finished")
                 self._in_time(run, ids.now())
+            elif run_id in _UNRECORDED and run["state"] != "blocked":
+                self._block(run_id)
             self._event(run_id, status)
             self.store.db.execute("DELETE FROM leases WHERE run_id = ?", (run_id,))
-            return "released", self._run(run_id)
+            run = self._run(run_id)
+        _UNRECORDED.pop(run_id, None)
+        return "released", run
 
     def reconcile(self) -> dict | None:
         """The open run of this project, or None. If its holder is gone, or was late, that is recorded, and its place on the host is free. The repository stays its own."""

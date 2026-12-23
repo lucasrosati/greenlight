@@ -157,7 +157,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   pid          INTEGER,
   heartbeat_at TEXT NOT NULL,
   expires_at   TEXT NOT NULL,
-  CHECK ((slot IS NULL) = (holder IS NULL)),
+  CHECK ((slot IS NULL) = (holder IS NULL) AND (slot IS NULL) = (pid IS NULL)),
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
 """CREATE TRIGGER IF NOT EXISTS leases_no_replace BEFORE INSERT ON leases

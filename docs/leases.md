@@ -22,7 +22,7 @@ named in the lease is gone. The pid is only information, because pids are used a
 
 - **Nothing takes a lease over**, expired or not. A claim is refused while the row is there, and says whose it is.
 - **Only its holder renews it, and only in time.** One that was late, for example because the computer slept, has to reconcile and to ask for its approvals again.
-- A holder that is late and does not end keeps its repository and the host. A person has to end that process.
+- A holder that is late keeps its repository and the host until it reconciles, releases or ends. If it does none of them, a person has to end that process.
 
 ## A claim and its history
 
@@ -45,7 +45,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 
 | Operation | What it does | Repeated |
 |---|---|---|
-| `claim(run_id, issue)` | under the lock of the project, evaluates everything that [`tickets check`](tickets.md) evaluates. Then reads the policy and the overrides once more and, in one transaction, finds the project's record as it was evaluated, and takes the lease | the caller chooses the `run_id`; the same one gives the same claim, and nobody is asked |
+| `claim(run_id, issue)` | under the lock of the project, evaluates everything that [`tickets check`](tickets.md) evaluates. Then, in one transaction, reads the policy and the overrides once more, finds the project's record as it was evaluated, and takes the lease | the caller chooses the `run_id`; the same one gives the same claim, and nobody is asked |
 | `go_on(run_id)` | asks for the approvals of the claim again. Before each effect, and to go on after an interruption | asks again; `resumed` is recorded once |
 | `beat(run_id)` | the heartbeat | renews it again |
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |

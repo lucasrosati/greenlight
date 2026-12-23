@@ -23,7 +23,7 @@ import pathlib
 from greenlight_core import approvals, cli, eligibility, identity, ids, leases, policy, registry
 from support import ROOT
 from test_integrity import VALIDATOR
-from test_approval_model import LEDGER as LEDGER_NODE
+from test_approval_model import BASE, LEDGER as LEDGER_NODE
 from test_tickets import CLOSED, NODE, Case as TicketCase, reopened
 
 ALIASES = ("api", "tool", "web")
@@ -274,8 +274,8 @@ class Claim(Host):
         run_id = self.claimed()
         lease = dict(zip(("run_id", "project_id", "repository", "slot", "holder", "pid", "heartbeat_at", "expires_at"), self.sql("SELECT run_id, project_id, repository, slot, holder, pid, heartbeat_at, expires_at FROM leases")[0]))
         free = {"run_id": "run_other", "project_id": self.ids["api"], "repository": "R_api", "slot": None, "holder": None, "pid": None}
-        for what, row in (("the repository", {"repository": "R_web"}), ("the project", {"project_id": self.ids["web"]}), ("the run", {"run_id": run_id}), ("the host", {"slot": 1, "holder": "x"}),
-                          ("a second place on the host", {"slot": 2, "holder": "x"}), ("a holder without a place", {"holder": "x"}), ("a place without a holder", {"slot": 1})):
+        for what, row in (("the repository", {"repository": "R_web"}), ("the project", {"project_id": self.ids["web"]}), ("the run", {"run_id": run_id}), ("the host", {"slot": 1, "holder": "x", "pid": 1}),
+                          ("a second place on the host", {"slot": 2, "holder": "x", "pid": 1}), ("a holder without a place", {"holder": "x", "pid": 1}), ("a place without a holder", {"slot": 1, "pid": 1}), ("a pid without a holder", {"pid": 1})):
             for insert in ("INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE"):
                 new = {**lease, **free, **row}
                 with self.subTest(what, insert=insert), self.nothing():
@@ -283,7 +283,12 @@ class Claim(Host):
                         self.sql(f"{insert} INTO leases ({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", *new.values())
         self.sql(f"INSERT INTO leases ({', '.join({**lease, **free})}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", *{**lease, **free}.values())  # nothing is wrong with the rest of that row
         self.assertEqual(len(self.sql("SELECT * FROM leases")), 2)
-        for change in ("slot = 1, holder = 'x'", "repository = 'R_web'", f"project_id = '{self.ids['web']}'"):
+        self.sql("UPDATE leases SET slot = NULL, holder = NULL, pid = NULL")
+        for change in ("slot = 1, holder = 'x'", "holder = 'x', pid = 1", "slot = 1, pid = 1"):  # all of it, or nothing
+            with self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK"):
+                self.sql(f"UPDATE leases SET {change} WHERE run_id = 'run_other'")
+        self.sql("UPDATE leases SET slot = 1, holder = 'x', pid = 1 WHERE run_id = ?", run_id)
+        for change in ("slot = 1, holder = 'x', pid = 1", "repository = 'R_web'", f"project_id = '{self.ids['web']}'"):
             with self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "UNIQUE"):
                 self.sql(f"UPDATE leases SET {change} WHERE run_id = 'run_other'")
 
@@ -340,14 +345,17 @@ class Claim(Host):
                     h.claim(ids.new_run_id(), 12)
                 self.assertEqual([self.sql(f"SELECT * FROM {t}") for t in ("claims", "claim_events", "leases", "seen_commits")], [[], [], [], []])
 
-    def test_the_lease_begins_when_it_is_taken(self):
-        def slow():
+    def test_what_is_read_when_nobody_else_can_write(self):
+        """The files, and what every project has used until then; and the clock after that, so a lease is never born late."""
+        def reread():
+            self.assertTrue(h.store.db.in_transaction)
             self.clock += 2 * leases.SECONDS
             return [], []
         run_id = ids.new_run_id()
         with self.at("web") as h:
-            h.ask = lambda *a, ask=h.ask: (*ask(*a)[:2], slow)
+            h.ask = lambda *a, ask=h.ask: (*ask(*a)[:2], reread)
             h.claim(run_id, 12)
+            self.assertEqual((self.run_(run_id)["lease"]["heartbeat_at"], self.run_(run_id)["lease"]["expires_at"]), (stamp(self.clock), stamp(self.clock + leases.SECONDS)))
             h.beat(run_id)
 
     def test_the_project_is_locked_while_it_is_evaluated(self):
@@ -571,13 +579,14 @@ class Reconciliation(Host):
         web = self.claimed("web")
         real = leases.Holder.reconcile
 
-        def reconcile(h):
-            if h.project_id == min(self.ids["api"], self.ids["web"]):
-                raise sqlite3.OperationalError("disk I/O error")
-            return real(h)
-        with unittest.mock.patch.object(leases.Holder, "reconcile", reconcile), self.store() as s:
-            out = leases.reconcile(s)
-        self.assertEqual(sorted(out.values()), ["disk I/O error", "interrupted"])
+        for error in (sqlite3.OperationalError("I/O error"), OSError("I/O error")):
+            def reconcile(h, error=error):
+                if h.project_id == min(self.ids["api"], self.ids["web"]):
+                    raise error
+                return real(h)
+            with unittest.mock.patch.object(leases.Holder, "reconcile", reconcile), self.store() as s:
+                out = leases.reconcile(s)
+            self.assertEqual(sorted(out.values()), ["I/O error", "interrupted"])
         self.assertEqual(self.reconcile()["web"], "interrupted")
         self.assertEqual(self.story(web), ["claimed", "interrupted"])
 
@@ -734,6 +743,51 @@ class Approvals(Host):
                 h.go_on(run_id)
             self.assertEqual((self.asked, self.story(run_id), leases.ended(h.store.db, self.ids["web"])), ([], ["claimed", "interrupted", "blocked"], {self.approval("ticket", "web", 12)}))
         self.assertEqual(leases._UNRECORDED, {})
+
+    def test_an_answer_that_could_not_be_recorded_and_a_run_that_is_given_up(self):
+        """What it proved is not lost with the run. Nor does it take back what another process has seen since."""
+        def fail(h, run_id):
+            self.wrong, self.heads = {"web": {"ticket": ("failed", None)}}, ("2" * 40, "d" * 40)
+            with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.assertRaises(sqlite3.OperationalError):
+                h.go_on(run_id)
+            self.wrong = {}
+
+        def seen():
+            return self.sql("SELECT commit_id FROM seen_commits WHERE project_id = ? ORDER BY seq DESC LIMIT 1", self.ids["web"])[0][0]
+        for issue, meanwhile in ((1, False), (2, True)):
+            run_id = ids.new_run_id()
+            with self.subTest(meanwhile=meanwhile), self.at("web") as h:
+                h.claim(run_id, issue)
+                fail(h, run_id)
+                if meanwhile:
+                    with h.store.tx():
+                        h._remember({"ended": {}, "seen": {"base branch": ["R_web", "e" * 40]}})
+                with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.nothing(), self.assertRaises(sqlite3.OperationalError):
+                    h.release(run_id, "abandoned")
+                self.assertIn(run_id, leases._UNRECORDED)
+                self.assertEqual(h.release(run_id, "abandoned")[0], "released")
+                self.assertEqual((self.story(run_id), seen()), (["claimed", "blocked", "abandoned"], ("e" if meanwhile else "d") * 40))
+                self.assertIn(self.approval("ticket", "web", issue), leases.ended(h.store.db, self.ids["web"]))
+                self.assertEqual(leases._UNRECORDED, {})
+
+    def test_a_record_of_the_answer_that_only_looked_like_a_failure(self):
+        real, run_id = registry.Store.tx, ids.new_run_id()
+
+        @contextlib.contextmanager
+        def tx(store):
+            with real(store):
+                yield
+            raise sqlite3.OperationalError("disk I/O error")
+        with self.at("web") as h:
+            h.claim(run_id, 12)
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            with unittest.mock.patch.object(registry.Store, "tx", tx), self.assertRaises(sqlite3.OperationalError):
+                h.go_on(run_id)
+            self.assertIn(run_id, leases._UNRECORDED)
+            with self.refused("synthetic failed", leases.Blocked):
+                h.go_on(run_id)
+            h.release(run_id, "abandoned")
+        self.assertEqual((self.story(run_id), leases._UNRECORDED), (["claimed", "blocked", "abandoned"], {}))
 
     def test_how_far_the_branches_were_seen(self):
         """Spec §5: neither goes back behind the last commit of it that this host has seen, also when the answer was not good."""
@@ -1218,26 +1272,40 @@ class Whole(TicketCase):
             self.assertEqual(leases.ended(c, self.a), {self.given["ticket"], self.given["ready"]})
         self.assertEqual(self.runs(), [])
 
+    def test_how_far_a_branch_is_does_not_depend_on_the_approvals(self):
+        """Nor does one branch on the other. Nothing is said of one that GitHub does not give, protect or have whole."""
+        given, both = self.sources(), {"ledger": [LEDGER_NODE, self.head(self.approvals)], "base branch": [NODE, self.head()]}
+        base = dataclasses.replace(given.base, repo=self.repo, head=self.head())
+
+        def seen(ledger={}, own={}, node_id=NODE):
+            return approvals.seen(dataclasses.replace(given.ledger, **ledger), dataclasses.replace(base, **own), node_id, self.w.env())
+        self.assertEqual(seen(), both)
+        for wrong in ({"protection": None}, {"protection": {"rules": ["deletion"], "bypass": []}}, {"seen": ("9" * 40,)}, {"head": None}, {"head": "9" * 40}, {"repo": self.w.tmp}):
+            self.assertEqual((seen(ledger=wrong), seen(own=wrong)), ({"base branch": both["base branch"]}, {"ledger": both["ledger"]}), wrong)
+        self.assertEqual(seen(ledger={"protection": BASE}), {"base branch": both["base branch"]})  # that is enough for the base branch only
+        self.assertEqual(seen(node_id="R_other"), {"ledger": both["ledger"]})
+        self.publish(self.revocation(2, self.given["ready"]))
+        newer = self.commit("the work of others")
+        self.say()
+        with self.at() as h:
+            with self.assertRaisesRegex(registry.RegistryError, "revoked"):
+                h.claim(ids.new_run_id(), 12)
+            self.assertEqual(leases.seen(h.store.db, self.a, LEDGER_NODE), ([self.head(self.approvals)], [newer]))
+
     def test_which_approval_has_ended(self):
         """Never the newer one that took its place, and none when it only cannot be used."""
         project, ticket = self.given["ready"], self.given["ticket"]
         tools = {"env": self.w.env(), "tmp": str(self.w.tmp)}
 
         def over(kind, facts=None, **changes):
-            given, out = self.evidence(project, **changes), approvals.nothing()
-            answer = approvals.project(*given, taking_work=True, found=out, **tools) if kind == "project" else approvals.ticket(given[0], facts or self.ticket_facts(), given[3], given[5], found=out, **tools)
-            self.assertEqual(set(out["ended"].values()), {answer[1]} if answer[0] == "ended" else set())
-            if answer[0] == "usable":  # both branches were proved, and it says how far they are
-                self.assertEqual(out["seen"], {"ledger": [LEDGER_NODE, self.head(self.approvals)], **({"base branch": [NODE, self.head()]} if kind == "project" else {})})
-            return answer[0], set(out["ended"])
+            given, out = self.evidence(project, **changes), {}
+            answer = approvals.project(*given, taking_work=True, ended=out, **tools) if kind == "project" else approvals.ticket(given[0], facts or self.ticket_facts(), given[3], given[5], ended=out, **tools)
+            self.assertEqual(set(out.values()), {answer[1]} if answer[0] == "ended" else set())
+            return answer[0], set(out)
         gone = {"accepted": {}, "removed": self.allowed}
         for kind, h in (("project", project), ("ticket", ticket)):
             self.assertEqual(over(kind), ("usable", set()))
             self.assertEqual(over(kind, host={"isolated": None}), ("unusable", set()))
-            for branch in ({"protection": None}, {"seen": ("9" * 40,)}):  # nothing was seen of a branch that is not proved
-                out = approvals.nothing()
-                approvals.ticket(self.record(), self.ticket_facts(), dataclasses.replace(self.sources().ledger, **branch), self.host, found=out, **tools)
-                self.assertEqual(out, approvals.nothing())
             self.assertEqual(over(kind, host=gone), ("ended", {h}))
             self.assertEqual(over(kind, host={"ended": frozenset({h})}), ("ended", {h}))
         self.assertEqual(over("ticket", facts={**self.ticket_facts(), "depends_on": [3]}), ("ended", {ticket}))

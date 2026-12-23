@@ -8,6 +8,7 @@ tests/core/approval_model.py is a second program with the rules for projects; it
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import pathlib
 import re
@@ -21,6 +22,7 @@ ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 NAMESPACES = {"project": "greenlight-approval", "ticket": "greenlight-ticket-approval"}
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _KEEPS_HISTORY = {"non_fast_forward", "deletion"}
+_LEDGER = _KEEPS_HISTORY | {"pull_request"}
 
 
 class Unusable(Exception):
@@ -99,7 +101,7 @@ def _parsed(data, what) -> dict | None:
 
 
 # ------------------------------------------------------------------------------------------ the two branches
-def _proved(branch, what, rules, env, found):
+def _proved(branch, what, rules, env):
     """Refuse a branch whose history could be another one than GitHub has, or that GitHub does not protect."""
     p = branch.protection
     if not (isinstance(p, dict) and p.get("bypass") == [] and isinstance(p.get("rules"), list) and fits(p["rules"], [str]) and rules <= set(p["rules"])):
@@ -111,7 +113,17 @@ def _proved(branch, what, rules, env, found):
         raise Unusable(f"the clone of the {what} does not have the whole history")
     if not all(descends(branch.repo, branch.head, c, env) for c in branch.seen):
         raise Unusable(f"the {what} no longer has a commit this host has seen")
-    found["seen"][what] = [branch.node_id, branch.head]
+
+
+def seen(ledger, base, node_id, env) -> dict:
+    """{branch: [node_id, commit]} for each of the two that GitHub gives, protects and has whole now, whatever the approvals say. `node_id` is of the project."""
+    out = {}
+    for what, branch, rules in (("ledger", ledger, _LEDGER), ("base branch", base, _KEEPS_HISTORY)):
+        with contextlib.suppress(Unusable, OSError, gitio.GitError, executables.ProgramError):
+            _proved(branch, what, rules, env)
+            if what == "ledger" or branch.node_id == node_id:
+                out[what] = [branch.node_id, branch.head]
+    return out
 
 
 def shallow(repo, env) -> bool:
@@ -170,12 +182,12 @@ def _signed_by(data, signature, principal, keys, namespace, env, tmp) -> bool:
         return p.returncode == 0
 
 
-def _entries(ledger, what, where, about, host, env, tmp, found) -> list[dict]:
+def _entries(ledger, what, where, about, host, env, tmp) -> list[dict]:
     """The chain of one project or ticket, oldest first. What cannot be trusted makes all of it unusable, never shorter.
 
     `about` is what every entry of it has to say about itself, given the first one.
     """
-    _proved(ledger, "ledger", _KEEPS_HISTORY | {"pull_request"}, env, found)
+    _proved(ledger, "ledger", _LEDGER, env)
     if not _only_added(ledger, where, env):
         raise Unusable("an entry of the ledger was changed or deleted once")
     listing = gitio.read(["ls-tree", "-r", "-z", "--full-tree", ledger.head, "--", f"{where}/"], ledger.repo, env)[1].decode("utf-8", "surrogateescape")
@@ -228,17 +240,12 @@ def _kept_apart(host):
         raise Unusable("workers are not proved to be kept from what approves")
 
 
-def nothing() -> dict:
-    """What a judgement fills in besides its answer. `ended`: {hash of an approval that has ended: why}. `seen`: {branch: [node_id, commit]} of those that were proved."""
-    return {"ended": {}, "seen": {}}
-
-
-def _verdict(judge, found) -> tuple[str, str]:
+def _verdict(judge, ended) -> tuple[str, str]:
     judged = []  # the hash of the approval in force, once it is known
     try:
         return "usable", judge(judged)
     except Ended as e:
-        found["ended"].update((h, str(e)) for h in ([e.approval] if e.approval else judged))
+        ended.update((h, str(e)) for h in ([e.approval] if e.approval else judged))
         return "ended", str(e)
     except (Unusable, OSError, gitio.GitError, executables.ProgramError) as e:
         return "unusable", str(e)
@@ -252,7 +259,7 @@ def _applied(operations) -> dict | None:
     return applied[-1] if applied else None
 
 
-def _same_project(approval, project, history, status, base, host, env, found):
+def _same_project(approval, project, history, status, base, host, env):
     """Raise Ended for anything the approval names that is another thing now, or was in between."""
     if not history:
         raise Unusable("the configuration of the project is not known")
@@ -277,7 +284,7 @@ def _same_project(approval, project, history, status, base, host, env, found):
             raise Ended(f"the {what} is not the approved one")
     if base.node_id != project["repo"]["node_id"]:
         raise Unusable("what is known of the base branch is of another repository")
-    _proved(base, "base branch", _KEEPS_HISTORY, env, found)
+    _proved(base, "base branch", _KEEPS_HISTORY, env)
     since = approval["artifacts"]["commit"]
     if not COMMIT.fullmatch(since):  # a name could be of another commit tomorrow
         raise Unusable("the approved commit is not named by its whole hash")
@@ -295,20 +302,18 @@ def _same_project(approval, project, history, status, base, host, env, found):
             raise Ended(f"{path} is not what the approved plan gives")
 
 
-def project(record, history, status, ledger, base, host, verified_now, taking_work=False, *, env, tmp, found=None) -> tuple[str, str]:
+def project(record, history, status, ledger, base, host, verified_now, taking_work=False, *, env, tmp, ended=None) -> tuple[str, str]:
     """("usable", its hash), ("ended", why) or ("unusable", why) for the approval of a project.
 
     `history` and `status` are what `config history` and `bootstrap status` print. `taking_work` asks about the approval in use
     on this host (`config.approved_hash`) and no other; without it, whether the one in force could be taken into use.
-    `found` is a nothing() to be filled in.
+    `ended` is a dict that gets the hash of the approval that has ended, and why.
     """
-    found = found or nothing()
-
     def judge(judged):
         if record["repo"]["provisional"]:
             raise Unusable("a provisional identity cannot be approved")
         _kept_apart(host)
-        chain = _entries(ledger, "project", f"projects/{record['project_id']}", lambda e, _: e["project_id"] == record["project_id"], host, env, tmp, found)
+        chain = _entries(ledger, "project", f"projects/{record['project_id']}", lambda e, _: e["project_id"] == record["project_id"], host, env, tmp)
         if not chain:
             raise Unusable("there is no approval")
         in_use = record["config"]["approved_hash"]
@@ -319,21 +324,19 @@ def project(record, history, status, ledger, base, host, verified_now, taking_wo
             raise Ended("a newer approval replaced the one in use", in_use)
         judged.append(h)
         _not_over(h, host)
-        _same_project(last, record, history, status, base, host, env, found)
+        _same_project(last, record, history, status, base, host, env)
         if status["pending"] or record["onboarding"]["state"] != "verified" or verified_now is not True:
             raise Unusable("the onboarding is not verified now")
         if record["blocked_reasons"] or record["lifecycle"] not in (("READY",) if taking_work else ("REGISTERED", "READY")):
             raise Unusable(f"the project is {record['lifecycle']}")
         return h
-    return _verdict(judge, found)
+    return _verdict(judge, {} if ended is None else ended)
 
 
 # ------------------------------------------------------------------------------------------ a ticket
-def ticket(record, facts, ledger, host, *, env, tmp, found=None) -> tuple[str, str]:
+def ticket(record, facts, ledger, host, *, env, tmp, ended=None) -> tuple[str, str]:
     """The same for the approval of a ticket. `facts` is what intake.facts() read of the Issue now, also when it is no ticket any more;
     None: there is no Issue, or it could not be read."""
-    found = found or nothing()
-
     def judge(judged):
         _kept_apart(host)
         if facts is None:
@@ -342,7 +345,7 @@ def ticket(record, facts, ledger, host, *, env, tmp, found=None) -> tuple[str, s
 
         def about(e, first):  # nor does an entry about another Issue with this number, such as a revocation, say anything about this one
             return (e["project_id"], e["issue"]["number"]) == (record["project_id"], facts["issue"]["number"]) and e["issue"] == first["issue"]
-        chain = _entries(ledger, "ticket", where, about, host, env, tmp, found)
+        chain = _entries(ledger, "ticket", where, about, host, env, tmp)
         if not chain:
             raise Unusable("there is no approval")
         last, h = _in_force(chain)
@@ -370,4 +373,4 @@ def ticket(record, facts, ledger, host, *, env, tmp, found=None) -> tuple[str, s
         compare(("repository", last["repository"]["node_id"] == facts["repository"]), ("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
                 ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
-    return _verdict(judge, found)
+    return _verdict(judge, {} if ended is None else ended)
