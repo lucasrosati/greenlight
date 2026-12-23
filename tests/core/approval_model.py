@@ -18,7 +18,7 @@ from greenlight_core import bootstrap, policy, strictjson
 NAMESPACE = "greenlight-approval"
 ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 KEEPS_HISTORY = {"non_fast_forward", "deletion"}
-_COMMON = {"kind": str, "format": int, "project_id": str, "sequence": int, "previous": (str, type(None)), "approver": int, "signed_at": str}
+_COMMON = {"kind": str, "format": int, "ledger": str, "project_id": str, "sequence": int, "previous": (str, type(None)), "approver": int, "signed_at": str}
 FIELDS = {
     "project-approval": {**_COMMON, "base_branch": str, "repository": dict, "bootstrap": dict, "config": dict, "artifacts": dict, "spec": dict},
     "project-revocation": {**_COMMON, "reason": str},
@@ -40,19 +40,21 @@ class Ended(Exception):
 
 @dataclasses.dataclass(frozen=True)
 class Branch:
-    """A branch on GitHub: a clone of it, the commit GitHub gives for it now, what GitHub shows of its protection, and
-    the last commit of it that this host has seen."""
+    """A branch on GitHub: a clone of it, the commit GitHub gives for it now, what GitHub shows of its protection, the
+    node id of its repository, and commits of it that were seen before."""
     repo: pathlib.Path
     head: str | None
     protection: dict | None
-    seen: str | None = None
+    node_id: str
+    seen: tuple = ()
 
 
 @dataclasses.dataclass(frozen=True)
 class Host:
     accepted: dict  # approver -> public keys
     removed: dict  # the same, of keys that were accepted once; a key never goes back
-    spec: dict  # the highest version and revision of the spec this host ever ran with
+    spec: dict  # version and revision of the spec of the Greenlight that runs
+    highest_spec: dict  # the highest ones this host ever ran with
     isolated: bool | None  # whether workers are proved to be kept from the keys, the ledger and this very list
     ended: frozenset = frozenset()  # hashes of approvals this host has recorded as over
 
@@ -76,11 +78,11 @@ def well_formed(e) -> bool:
     return fields is not None and _typed(e, fields) and all(_typed(e[k], v) for k, v in NESTED.items() if k in fields) and e["format"] == 1
 
 
-def draft(project, history, status, commit, spec, sequence, previous, approver, signed_at) -> dict:
+def draft(project, history, status, commit, spec, ledger, sequence, previous, approver, signed_at) -> dict:
     """The record an operator would sign: only facts that Greenlight already stores or prints, and the commit they saw."""
     operation = _in_force(status)
     return {
-        "kind": "project-approval", "format": 1, "project_id": project["project_id"], "sequence": sequence, "previous": previous,
+        "kind": "project-approval", "format": 1, "ledger": ledger, "project_id": project["project_id"], "sequence": sequence, "previous": previous,
         "approver": approver, "signed_at": signed_at, "base_branch": project["base_branch"], "spec": spec,
         "repository": {k: project["repo"][k] for k in ("node_id", "canonical_remote")},
         "bootstrap": {"operation_id": operation["operation_id"], "plan_hash": operation["plan_hash"], "last_operation_id": status["operations"][-1]["operation_id"]},
@@ -98,18 +100,30 @@ def _config(project, history) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ the two branches
-def git(repo, *args, ok=(0,)):
+def _run(argv, **kw):
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False, env=env)
+    try:
+        return subprocess.run(argv, capture_output=True, check=False, env=env, timeout=30, **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unusable(f"{argv[0]} did not run ({type(e).__name__})") from None
+
+
+def git(repo, *args, ok=(0,)):
+    p = _run(["git", "-C", str(repo), *args])
     if p.returncode not in ok:
         raise Unusable(f"git {args[0]} failed")
     return p
 
 
-def _changes(branch, since, *what) -> bool:
-    """Whether a commit of the branch itself did that; what a merged branch did and undid on its own does not count."""
-    revisions = f"{since}..{branch.head}" if since else branch.head
-    return bool(git(branch.repo, "log", "--format=%H", "--first-parent", "-m", "--no-renames", revisions, *what).stdout.strip())
+def _touched(branch, since) -> bool:
+    """Whether any commit since then changed an artifact, on the branch or on one that was merged into it. Which of the two it
+    was cannot be told later: a merge can take the approved commit as its first parent and leave the edit on the other side."""
+    return bool(git(branch.repo, "log", "--format=", "--name-only", "--full-history", "-c", "--no-renames", f"{since}..{branch.head}", "--", *ARTIFACTS).stdout.strip())
+
+
+def _not_only_added(branch, where) -> bool:
+    """Whether any commit, compared with each of its parents, did something else than adding files there."""
+    return bool(git(branch.repo, "log", "--format=%H", "--full-history", "-m", "--no-renames", "--diff-filter=a", branch.head, "--", where).stdout.strip())
 
 
 def _descends(branch, commit) -> bool:
@@ -124,7 +138,7 @@ def _keeps_history(branch, what, needed):
     if branch.head is None:
         raise Unusable(f"GitHub was not asked now about the {what}")
     git(branch.repo, "cat-file", "-e", f"{branch.head}^{{commit}}")
-    if branch.seen and not _descends(branch, branch.seen):
+    if not all(_descends(branch, commit) for commit in branch.seen):
         raise Unusable(f"the {what} no longer has a commit this host has seen")
 
 
@@ -134,15 +148,14 @@ def _signed_by(data, signature, principal, keys) -> bool:
         signers, sig = pathlib.Path(d, "allowed"), pathlib.Path(d, "sig")
         signers.write_text("".join(f'{principal} namespaces="{NAMESPACE}" {key}\n' for key in keys.get(principal, ())))
         sig.write_bytes(signature)
-        return subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", str(principal), "-n", NAMESPACE, "-s", str(sig)],
-                              input=data, capture_output=True, check=False).returncode == 0
+        return _run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", str(principal), "-n", NAMESPACE, "-s", str(sig)], input=data).returncode == 0
 
 
 def entries(ledger, project_id, host) -> list[dict]:
     """The entries of a project, oldest first. Anything that cannot be trusted makes the whole ledger unusable, never shorter."""
     _keeps_history(ledger, "ledger", KEEPS_HISTORY | {"pull_request"})
     where = f"projects/{project_id}"
-    if _changes(ledger, None, "--diff-filter=a", "--", where):  # anything but an addition, ever
+    if _not_only_added(ledger, where):
         raise Unusable("an entry of the ledger was changed or deleted once")
     listed = git(ledger.repo, "ls-tree", "--name-only", f"{ledger.head}:{where}", ok=(0, 128)).stdout.decode().split()
     names = sorted(n for n in listed if n.endswith(".json"))
@@ -158,13 +171,15 @@ def entries(ledger, project_id, host) -> list[dict]:
             good = False
         if not good:
             raise Unusable(f"{name} is not a canonical record")
-        if (name, e["sequence"], e["previous"], e["project_id"]) != (f"{i:06d}.json", i, previous, project_id):
+        if (name, e["sequence"], e["previous"], e["project_id"], e["ledger"]) != (f"{i:06d}.json", i, previous, project_id, ledger.node_id):
             raise Unusable(f"{name} does not follow the entry before it")
         out.append(e)
         previous = record_hash(e)
     # only the last one: it names the one before it, and so on
-    if out and not _signed_by(data, signature, out[-1]["approver"], host.accepted):
-        if _signed_by(data, signature, out[-1]["approver"], host.removed):
+    gone = {key for keys in host.removed.values() for key in keys}
+    accepted = {who: [key for key in keys if key not in gone] for who, keys in host.accepted.items()}
+    if out and not _signed_by(data, signature, out[-1]["approver"], accepted):
+        if out[-1]["kind"] == "project-approval" and _signed_by(data, signature, out[-1]["approver"], host.removed):
             raise Ended("it was signed with a key that this host accepts no more")
         raise Unusable("the last entry is not signed by an approver this host accepts")
     return out
@@ -173,6 +188,10 @@ def entries(ledger, project_id, host) -> list[dict]:
 # ------------------------------------------------------------------------------------------ the answer
 def _still_true(approval, project, history, status, base, host):
     """Raise Ended for anything the approval names that is another thing now, or was in between."""
+    if not history:
+        raise Unusable("the configuration of the project is not known")
+    if host.spec != host.highest_spec:
+        raise Unusable("this host has already used a newer revision of the spec")
     operation, order = _in_force(status), [o["operation_id"] for o in status["operations"]]
     named = approval["bootstrap"]
     later = status["operations"][order.index(named["last_operation_id"]) + 1:] if named["last_operation_id"] in order else None
@@ -180,7 +199,7 @@ def _still_true(approval, project, history, status, base, host):
         "project": approval["project_id"] == project["project_id"],
         "base branch": approval["base_branch"] == project["base_branch"],
         "repository": approval["repository"] == {k: project["repo"][k] for k in ("node_id", "canonical_remote")},
-        "configuration": bool(history) and approval["config"] == _config(project, history),
+        "configuration": approval["config"] == _config(project, history),
         "revision of the spec": approval["spec"] == host.spec,
         "bootstrap operation": operation is not None and later is not None and (named["operation_id"], named["plan_hash"]) == (operation["operation_id"], operation["plan_hash"])
         and not any(o["kind"] == "apply" and o["finished"] for o in later),  # the history keeps what the state forgets
@@ -191,8 +210,8 @@ def _still_true(approval, project, history, status, base, host):
     since = approval["artifacts"]["commit"]
     if not _descends(base, since):
         raise Ended("the approved commit is not in the history of the base branch")
-    if _changes(base, since, "--", *ARTIFACTS):
-        raise Ended("an approved artifact changed on the base branch since, even if it changed back")
+    if _touched(base, since):
+        raise Ended("an approved artifact changed since, even if it changed back")
     planned = {f["path"]: f["after_sha256"] for f in operation["files"]}
     for path in ARTIFACTS:
         if not approval["artifacts"][path] == planned.get(path) == bootstrap.sha256(git(base.repo, "show", f"{base.head}:{path}").stdout):
@@ -223,9 +242,11 @@ def answer(project, history, status, ledger, base, host, verified_now, taking_wo
         if hashes[-1] in host.ended:
             raise Ended("this host has recorded its end")
         _still_true(last, project, history, status, base, host)
+        if project["onboarding"]["plan_hash"] != last["bootstrap"]["plan_hash"]:
+            raise Unusable("the record of the project and its operations disagree")
         if status["pending"] or project["onboarding"]["state"] != "verified" or verified_now is not True:
             raise Unusable("the onboarding is not verified now")
-        if project["blocked_reasons"] or project["lifecycle"] not in ("REGISTERED", "READY"):
+        if project["blocked_reasons"] or project["lifecycle"] not in (("READY",) if taking_work else ("REGISTERED", "READY")):
             raise Unusable(f"the project is {project['lifecycle']}")
         return "usable", hashes[-1]
     except Unusable as e:
@@ -235,13 +256,23 @@ def answer(project, history, status, ledger, base, host, verified_now, taking_wo
 
 
 # ------------------------------------------------------------------------------------------ a run
-def claim(ledger, *evidence, **more) -> dict | None:
-    """What a claim records about its approval; None when there is no claim."""
-    kind, said = answer(*evidence[:3], ledger, *evidence[3:], taking_work=True, **more)
-    return {"approved_hash": said, "ledger_commit": ledger.head} if kind == "usable" else None
+class Run:
+    """Work that was claimed under one approval, and what it may still do."""
+
+    def __init__(self, project, history, status, ledger, base, host, verified_now):
+        kind, said = answer(project, history, status, ledger, base, host, verified_now, taking_work=True)
+        if kind != "usable":
+            raise Unusable(said)
+        self.approved_hash, self.ledger_commit, self.stopped = said, ledger.head, False
+
+    def may_start(self, effect, project, history, status, ledger, base, host, verified_now) -> bool:
+        """Whether an external effect may start now. Closing what is open is always allowed; after one refusal nothing else is."""
+        if effect in CLOSING:
+            return True
+        ledger = dataclasses.replace(ledger, seen=(*ledger.seen, self.ledger_commit))
+        if answer(project, history, status, ledger, base, host, verified_now, taking_work=True) != ("usable", self.approved_hash):
+            self.stopped = True
+        return not self.stopped
 
 
-def may_dispatch(claimed, ledger, *evidence, **more) -> bool:
-    """Whether the next external effect of a run may start: the approval of its claim, and no other, is usable now."""
-    ledger = dataclasses.replace(ledger, seen=ledger.seen or claimed["ledger_commit"])
-    return answer(*evidence[:3], ledger, *evidence[3:], taking_work=True, **more) == ("usable", claimed["approved_hash"])
+CLOSING = {"reconcile", "take-back-credential", "release-lease"}

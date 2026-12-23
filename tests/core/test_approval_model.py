@@ -25,6 +25,7 @@ SPEC = {"version": 1, "revision": 3}
 SPEC_TEXT = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 ALICE, BOB, WORKER = 1001, 1002, 9001  # GitHub user ids, all made up
 PROTECTED = {"rules": ["pull_request", "non_fast_forward", "deletion"], "bypass": []}
+LEDGER = "R_synthetic_approvals"
 BASE = {"rules": ["non_fast_forward", "deletion"], "bypass": []}
 
 
@@ -34,6 +35,8 @@ class Case(Base):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        p = subprocess.run(["ssh-keygen", "-Y", "find-principals", "-s", "/nonexistent", "-f", "/nonexistent"], capture_output=True, text=True)
+        assert "illegal option" not in p.stderr + p.stdout and "unknown option" not in p.stderr + p.stdout, "these tests need an OpenSSH that signs files (8.2 or later)"
         cls.keys = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-"))
         cls.addClassCleanup(shutil.rmtree, cls.keys)
         for who in (ALICE, BOB, WORKER):
@@ -52,7 +55,7 @@ class Case(Base):
         self.w.git("init", "-q", str(self.approvals))
         (self.approvals / "README").write_text("synthetic\n")
         self.start = self.commit("start", self.approvals)
-        self.host = model.Host(self.allowed, {}, SPEC, True)
+        self.host = model.Host(self.allowed, {}, SPEC, SPEC, True)
 
     # ---------------------------------------------------------------- the two repositories
     def commit(self, message, repo=None):
@@ -72,11 +75,11 @@ class Case(Base):
         return json.loads(self.known[state])
 
     def draft(self, sequence=1, previous=None, approver=ALICE, **changes):
-        out = model.draft(*self.facts(), self.head(), SPEC, sequence, previous, approver, "2026-12-23T12:00:00Z")
+        out = model.draft(*self.facts(), self.head(), SPEC, LEDGER, sequence, previous, approver, "2026-12-23T12:00:00Z")
         return {**out, **changes}
 
     def revocation(self, sequence, previous, approver=ALICE):
-        return {"kind": "project-revocation", "format": 1, "project_id": self.a, "sequence": sequence, "previous": previous, "approver": approver,
+        return {"kind": "project-revocation", "format": 1, "ledger": LEDGER, "project_id": self.a, "sequence": sequence, "previous": previous, "approver": approver,
                 "signed_at": "2026-12-23T13:00:00Z", "reason": "synthetic"}
 
     def sign(self, data, key=ALICE, namespace=model.NAMESPACE):
@@ -103,10 +106,10 @@ class Case(Base):
     def evidence(self, in_use=None, project=None, ledger=None, base=None, host=None, verified_now=True):
         """Everything answer() is given. `verified_now` is only assumed here: the tests about it ask Greenlight."""
         rec, history, status = self.facts()
-        rec = {**rec, **(project or {})}
+        rec = {**rec, "lifecycle": "READY" if in_use else rec["lifecycle"], **(project or {})}  # nothing in Greenlight can make it so
         rec = {**rec, "config": {**rec["config"], "approved_hash": in_use}}
-        return (rec, history, status, dataclasses.replace(model.Branch(self.approvals, self.head(self.approvals), PROTECTED), **(ledger or {})),
-                dataclasses.replace(model.Branch(self.repo, self.head(), BASE), **(base or {})), dataclasses.replace(self.host, **(host or {})), verified_now)
+        return (rec, history, status, dataclasses.replace(model.Branch(self.approvals, self.head(self.approvals), PROTECTED, LEDGER), **(ledger or {})),
+                dataclasses.replace(model.Branch(self.repo, self.head(), BASE, rec["repo"]["node_id"]), **(base or {})), dataclasses.replace(self.host, **(host or {})), verified_now)
 
     def answer(self, in_use=None, taking_work=None, **changes):
         return model.answer(*self.evidence(in_use, **changes), taking_work=in_use is not None if taking_work is None else taking_work)
@@ -143,7 +146,7 @@ class Record(Case):
         rec = self.record()
         VALIDATOR.check("project", {**rec, "config": {**rec["config"], "approved_hash": h}})
         seen = {h}
-        for path in (("approver",), ("signed_at",), ("project_id",), ("base_branch",), ("repository", "node_id"), ("repository", "canonical_remote"), ("bootstrap", "operation_id"),
+        for path in (("approver",), ("signed_at",), ("ledger",), ("project_id",), ("base_branch",), ("repository", "node_id"), ("repository", "canonical_remote"), ("bootstrap", "operation_id"),
                      ("bootstrap", "plan_hash"), ("bootstrap", "last_operation_id"), ("config", "revision"), ("config", "effective_config_hash"), ("config", "policy_hash"), ("artifacts", "commit"),
                      ("artifacts", "AGENTS.md"), ("artifacts", "CLAUDE.md"), ("spec", "revision"), ("sequence",), ("previous",)):
             other = copy.deepcopy(record)
@@ -152,7 +155,7 @@ class Record(Case):
                 at = at[p]
             at[path[-1]] = "x"
             seen.add(model.record_hash(other))
-        self.assertEqual(len(seen), 19)
+        self.assertEqual(len(seen), 20)
 
     def test_one_signature_is_of_exactly_these_bytes_and_this_purpose(self):
         record = self.draft()
@@ -173,7 +176,7 @@ class Record(Case):
         for data in (json.dumps(record, indent=2).encode(), model.canonical(record) + b"\n", model.canonical({**record, "note": "x"}),
                      model.canonical({k: v for k, v in record.items() if k != "spec"}), model.canonical({**record, "format": 2}), model.canonical({**record, "kind": "ticket-approval"}),
                      model.canonical({**record, "config": {**record["config"], "more": 1}}), model.canonical({**record, "sequence": True}),
-                     model.canonical({**record, "signed_at": None}), model.canonical({**self.revocation(1, None), "format": True}), model.canonical({**record, "spec": []}), b'{"kind":1,"kind":2}', b"\xff", b"[]"):
+                     model.canonical({**record, "signed_at": None}), model.canonical({**self.revocation(1, None), "format": True}), model.canonical({**record, "spec": []}), model.canonical(record).replace(b'"format":1,', b'"format":1,"format":1,'), b"\xff", b"[]"):
             with self.subTest(data[-40:]):
                 self.empty()
                 self.publish(record, data=data)
@@ -190,6 +193,9 @@ class Record(Case):
 
     def test_its_name_is_its_number(self):
         self.publish(self.draft(), name="1.json")
+        self.assertAnswer("unusable", "does not follow")
+        self.empty()
+        self.publish(self.draft(5), name="000001.json")
         self.assertAnswer("unusable", "does not follow")
 
     def test_what_is_approved_is_in_the_commit_and_not_only_in_the_checkout(self):
@@ -224,18 +230,18 @@ class NotAffected(Case):
         self.doctor()  # a new revision of the record
         self.assertEqual(self.answer(h, verified_now=self.verified()), ("usable", h))
 
-    def test_what_a_merged_branch_did_and_undid_on_its_own(self):
-        """The base branch never had it."""
+    def test_a_branch_that_was_merged(self):
+        """Also one that began before the approval, when the artifacts were not there yet."""
+        self.w.git("branch", "old", "HEAD~1", cwd=self.repo)
         h = self.approved()
-        self.w.git("checkout", "-q", "-b", "ticket", cwd=self.repo)
-        original = (self.repo / "AGENTS.md").read_text()
-        self.write({"AGENTS.md": "try\n"})
-        self.commit("try")
-        self.write({"AGENTS.md": original, "x.go": "package main\n"})
-        self.commit("undo")
-        self.w.git("checkout", "-q", "main", cwd=self.repo)
-        self.w.git("merge", "-q", "--no-ff", "-m", "merge", "ticket", cwd=self.repo)
-        self.assertEqual(self.answer(h), ("usable", h))
+        for branch in ("old", "new"):
+            self.w.git("checkout", "-q", *(["-b"] if branch == "new" else []), branch, cwd=self.repo)
+            (self.repo / f"{branch}.go").write_text("package main\n")
+            self.w.git("add", f"{branch}.go", cwd=self.repo)
+            self.w.git("commit", "-q", "-m", branch, cwd=self.repo)
+            self.w.git("checkout", "-q", "main", cwd=self.repo)
+            self.w.git("merge", "-q", "--no-ff", "-m", "merge", branch, cwd=self.repo)
+            self.assertEqual(self.answer(h), ("usable", h))
 
     def test_other_entries_and_other_projects(self):
         h = self.approved()
@@ -259,6 +265,33 @@ class Ends(Case):
         self.write({"AGENTS.md": original})
         self.commit("back")
         self.assertEqual(self.verified(), True)
+        self.assertAnswer("ended", "artifact changed", h)
+
+    def test_an_edit_hidden_behind_a_merge(self):
+        """No forced push: the branch goes forward to a merge whose first parent is the approved commit, with its files."""
+        h = self.approved()
+        approved = self.head()
+        original = (self.repo / "AGENTS.md").read_text()
+        for text in ("another\n", original):
+            self.write({"AGENTS.md": text})
+            self.commit("edit")
+        edited = self.head()
+        merge = self.w.git("commit-tree", f"{approved}^{{tree}}", "-p", approved, "-p", edited, "-m", "merge", cwd=self.repo)
+        self.w.git("merge", "-q", "--ff-only", merge, cwd=self.repo)
+        self.assertEqual(self.w.git("log", "--first-parent", "--format=%H", f"{approved}..", cwd=self.repo), merge)
+        self.assertAnswer("ended", "artifact changed", h)
+
+    def test_an_edit_made_by_the_merges_themselves(self):
+        h = self.approved()
+        tree = self.w.git("rev-parse", "HEAD^{tree}", cwd=self.repo)
+        self.write({"AGENTS.md": "another\n"})
+        self.w.git("add", "AGENTS.md", cwd=self.repo)
+        other = self.w.git("write-tree", cwd=self.repo)
+        at = self.head()
+        for t in (other, tree):
+            side = self.w.git("commit-tree", f"{at}^{{tree}}", "-p", at, "-m", "side", cwd=self.repo)
+            at = self.w.git("commit-tree", t, "-p", at, "-p", side, "-m", "merge", cwd=self.repo)
+        self.w.git("reset", "-q", "--hard", at, cwd=self.repo)
         self.assertAnswer("ended", "artifact changed", h)
 
     def test_an_edit_that_is_not_committed_is_not_in_the_work(self):
@@ -311,7 +344,8 @@ class Ends(Case):
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
         self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
-        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 4}})  # the highest ever used: going back to 3 does not lower it
+        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 4}, "highest_spec": {**SPEC, "revision": 4}})
+        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 4}})  # going back to 3 does not lower it
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
 
@@ -334,6 +368,11 @@ class Ends(Case):
         h = self.approved()
         without = {"accepted": {BOB: self.allowed[BOB]}, "removed": {ALICE: self.allowed[ALICE]}}
         self.assertAnswer("ended", "accepts no more", h, host=without)
+        self.assertAnswer("ended", "accepts no more", h, host={"removed": {ALICE: self.allowed[ALICE]}})  # listed again
+        self.assertAnswer("ended", "accepts no more", h, host={"removed": {ALICE: self.allowed[ALICE]}, "accepted": {ALICE: self.allowed[ALICE], BOB: self.allowed[ALICE]}})
+        self.publish(self.revocation(2, h))
+        self.assertAnswer("unusable", "not signed by an approver", h, host=without)  # nobody who counts revoked it, or approves now
+        self.empty("HEAD~1")
         self.assertAnswer("ended", "recorded its end", h, host={"ended": frozenset({h})})
         self.assertAnswer("unusable", "not signed by an approver", h, host={"accepted": {BOB: self.allowed[BOB]}})  # never heard of
 
@@ -375,9 +414,12 @@ class Unusable(Case):
             self.assertAnswer("unusable", "git cat-file failed", h, **{branch: {"head": "0" * 40}})
         for now in (None, False):
             self.assertAnswer("unusable", "not verified now", h, verified_now=now)
-        (self.repo / "go.mod").chmod(0)
-        self.assertIsNone(self.verified())
-        (self.repo / "go.mod").chmod(0o644)
+        rec, _, status, *others = self.evidence(h)
+        self.assertEqual(model.answer(rec, [], status, *others, taking_work=True)[0], "unusable")  # no history is no evidence of a change
+        given = self.evidence(h)
+        for failure in (FileNotFoundError(), subprocess.TimeoutExpired("git", 30)):
+            with unittest.mock.patch.object(model.subprocess, "run", side_effect=failure):
+                self.assertEqual(model.answer(*given, taking_work=True), ("unusable", f"git did not run ({type(failure).__name__})"))
         self.assertEqual(self.answer(h), ("usable", h))
 
     def test_a_signature_that_was_damaged_is_not_an_end(self):
@@ -392,13 +434,15 @@ class Unusable(Case):
         for branch, repo in (("ledger", self.approvals), ("base", self.repo)):
             old = self.head(repo)
             seen = self.commit("later", repo)
-            self.assertEqual(self.answer(h, **{branch: {"seen": seen}}), ("usable", h))
-            self.assertAnswer("unusable", "has seen", h, **{branch: {"seen": seen, "head": old}})
+            self.assertEqual(self.answer(h, **{branch: {"seen": (seen,)}}), ("usable", h))
+            self.assertAnswer("unusable", "has seen", h, **{branch: {"seen": (seen,), "head": old}})
 
     def test_the_project_itself(self):
         h = self.approved()
         self.assertAnswer("unusable", "provisional", h, project={"repo": {**self.record()["repo"], "provisional": True}})
         self.assertAnswer("unusable", "BLOCKED", h, project={"lifecycle": "BLOCKED", "blocked_reasons": ["x"]})
+        self.assertAnswer("unusable", "disagree", h, project={"onboarding": {**self.record()["onboarding"], "plan_hash": "sha256:" + "0" * 64}})
+        self.assertAnswer("unusable", "REGISTERED", h, project={"lifecycle": "REGISTERED"})  # enough to take it into use, not to take work
         self.assertAnswer("unusable", "the project is", h, project={"blocked_reasons": ["x"]})
         for lifecycle in ("BLOCKED", "PAUSED", "ARCHIVED", "DISCOVERED"):
             self.assertAnswer("unusable", lifecycle, h, project={"lifecycle": lifecycle})
@@ -417,7 +461,8 @@ class Unusable(Case):
         second = self.hash()
         forked(self.w, ["init", "--project", "alpha", *APPLY, second], lambda argv: Faults.with_faults(Faults.kill, 8, argv))
         self.assertIsNotNone(self.status()["pending"])
-        self.assertAnswer("unusable", "not verified now", h, verified_now=True)  # whatever else says so
+        said = {**self.record()["onboarding"], "state": "verified", "plan_hash": self.h}
+        self.assertAnswer("unusable", "not verified now", h, project={"onboarding": said})  # whatever else says so
         self.undo(second)
         (self.repo / "Makefile").unlink()
         self.assertTrue(self.verified())
@@ -453,6 +498,20 @@ class Unusable(Case):
         damaged("a signature missing", "not entries", lambda: (d / "000003.json").write_bytes(b"{}"))
         damaged("an entry nobody signed, after a good one", "not signed", lambda: self.publish(self.draft(3, second), signature=b""))
         self.assertEqual(self.answer(second), ("usable", second))
+
+    def test_a_new_ledger_does_not_take_the_entries_of_the_old_one(self):
+        """The first approval, as it was signed, in a repository that never had its revocation."""
+        h = self.publish(self.draft())
+        self.assertEqual(self.answer(h), ("usable", h))
+        self.assertAnswer("unusable", "does not follow", h, ledger={"node_id": "R_synthetic_new_ledger"})
+
+    def test_a_revocation_hidden_behind_a_merge(self):
+        h = self.approved()
+        approved = self.head(self.approvals)
+        self.publish(self.revocation(2, h))
+        merge = self.w.git("commit-tree", f"{approved}^{{tree}}", "-p", approved, "-p", self.head(self.approvals), "-m", "merge", cwd=self.approvals)
+        self.w.git("merge", "-q", "--ff-only", merge, cwd=self.approvals)
+        self.assertAnswer("unusable", "changed or deleted once", h)
 
     def test_a_revocation_cannot_be_deleted_by_a_pull_request(self):
         """Every rule of the branch is kept, the entry is gone, and this host never saw it."""
@@ -508,30 +567,42 @@ class AtTheSameTime(Case):
 
     def test_a_run_asks_again_before_each_effect(self):
         h = self.approved()
-
-        def evidence(**changes):
-            rec, history, status, ledger, *others = self.evidence(h, **changes)
-            return ledger, rec, history, status, *others
-        claimed = model.claim(*evidence())
-        self.assertEqual(claimed, {"approved_hash": h, "ledger_commit": self.head(self.approvals)})
-        self.assertTrue(model.may_dispatch(claimed, *evidence()))
-        for stop in ({"project": {"lifecycle": "PAUSED"}}, {"verified_now": None}, {"ledger": {"protection": None}}, {"ledger": {"head": self.start}}, {"host": {"isolated": None}}):
+        approved = self.head(self.approvals)
+        self.commit("something else", self.approvals)
+        run = model.Run(*self.evidence(h))
+        self.assertEqual((run.approved_hash, run.ledger_commit), (h, self.head(self.approvals)))
+        self.assertTrue(run.may_start("push", *self.evidence(h)))
+        seen = (self.start,)  # what the host remembers does not replace what the claim saw
+        for stop in ({"project": {"lifecycle": "PAUSED"}}, {"verified_now": None}, {"ledger": {"protection": None}}, {"ledger": {"head": self.start}},
+                     {"ledger": {"head": approved, "seen": seen}}, {"host": {"isolated": None}}):
             with self.subTest(stop):
-                self.assertFalse(model.may_dispatch(claimed, *evidence(**stop)))
-        self.assertTrue(model.may_dispatch(claimed, *evidence()))  # none of them ended it
+                run = model.Run(*self.evidence(h))
+                self.assertFalse(run.may_start("push", *self.evidence(h, **stop)))
+                self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval
+                self.assertTrue(all(run.may_start(e, *self.evidence(h, **stop)) for e in ("reconcile", "take-back-credential", "release-lease")))
+                self.assertTrue(model.Run(*self.evidence(h)))
+        run = model.Run(*self.evidence(h))
         self.publish(self.revocation(2, h))
-        self.assertFalse(model.may_dispatch(claimed, *evidence()))
-        self.assertIsNone(model.claim(*evidence()))
+        self.assertFalse(run.may_start("pull-request", *self.evidence(h)))
+        with self.assertRaisesRegex(model.Unusable, "revoked"):
+            model.Run(*self.evidence(h))
 
     def test_a_run_does_not_pass_to_a_newer_approval(self):
         """The work was claimed under one approval. Another one, even a good one, is for the next claim."""
         h = self.approved()
-        rec, history, status, ledger, *others = self.evidence(h)
-        claimed = model.claim(ledger, rec, history, status, *others)
+        run = model.Run(*self.evidence(h))
         new = self.publish(self.draft(2, h))
-        rec, history, status, ledger, *others = self.evidence(new)
-        self.assertEqual(model.claim(ledger, rec, history, status, *others)["approved_hash"], new)
-        self.assertFalse(model.may_dispatch(claimed, ledger, rec, history, status, *others))
+        self.assertEqual(model.Run(*self.evidence(new)).approved_hash, new)
+        self.assertFalse(run.may_start("push", *self.evidence(new)))
+
+    def test_an_approval_that_was_never_taken_into_use_before_a_restore(self):
+        """What the ledger has in force at the restore is over for this host, whether it was in use or not."""
+        h = self.publish(self.draft())
+        self.assertEqual(self.answer(), ("usable", h))
+        after = {"ended": frozenset({h})}
+        self.assertAnswer("ended", "recorded its end", host=after)
+        new = self.publish(self.draft(2, h))
+        self.assertEqual(self.answer(host=after), ("usable", new))
 
 
 class Document(unittest.TestCase):
