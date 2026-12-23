@@ -174,6 +174,21 @@ class Record(Case):
         self.publish({**record, "project_id": other})
         self.assertAnswer("unusable", "does not follow")
 
+    def test_its_name_is_its_number(self):
+        self.publish(self.draft(), name="1.json")
+        self.assertAnswer("unusable", "does not follow")
+
+    def test_what_is_approved_is_in_the_commit_and_not_only_in_the_checkout(self):
+        """Signed before the files of the bootstrap were merged, and with others in their place."""
+        self.w.git("rm", "-q", "--cached", "CLAUDE.md", cwd=self.repo)
+        self.w.git("commit", "-q", "-m", "without it", cwd=self.repo)
+        self.publish(self.draft())
+        self.assertAnswer("unusable", "git show failed")
+        self.write({"CLAUDE.md": "@AGENTS.md\nand more\n"})
+        self.commit("another content")
+        self.publish(self.draft())
+        self.assertAnswer("ended", "CLAUDE.md is not the approved one")
+
 
 class NotAffected(Case):
     """Commits that change nothing that was approved need no new approval."""
@@ -276,6 +291,7 @@ class Ends(Case):
         h = self.approved()
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
+        self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
         self.assertAnswer("ended", "spec", h, spec={**SPEC, "revision": 4})
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
@@ -327,6 +343,7 @@ class Unusable(Case):
         self.assertAnswer("unusable", "provisional", h, project={"repo": {**self.record()["repo"], "provisional": True}})
         self.assertAnswer("unusable", "BLOCKED", h, project={"lifecycle": "BLOCKED", "blocked_reasons": ["x"]})
         self.assertAnswer("unusable", "BLOCKED", h, project={"blocked_reasons": ["x"]})
+        self.assertAnswer("unusable", "BLOCKED", h, project={"lifecycle": "BLOCKED"})
 
     def test_an_unfinished_operation(self):
         """A rollback of the approved operation, killed half way."""
