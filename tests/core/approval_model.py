@@ -101,7 +101,8 @@ def _config(project, history) -> dict:
 
 # ------------------------------------------------------------------------------------------ the two branches
 def _run(argv, **kw):
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}  # the history as it is, not as the clone shows it
     try:
         return subprocess.run(argv, capture_output=True, check=False, env=env, timeout=30, **kw)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -125,7 +126,7 @@ def _always_the_same(branch, since) -> bool:
 def _not_only_added(branch, where) -> bool:
     """Whether any commit, compared with each of its parents, did something else than adding files there."""
     # --raw and no --diff-filter: git 2.39 compares nothing here, and says nothing, when it is not asked to print the differences
-    changes = git(branch.repo, "log", "--format=", "--root", "--full-history", "-m", "--no-renames", "--raw", branch.head, "--", where).stdout.splitlines()
+    changes = git(branch.repo, "log", "--format=", "--root", "--full-history", "--diff-merges=separate", "--no-renames", "--raw", branch.head, "--", where).stdout.splitlines()
     return any(line.split(b"\t")[0].split()[-1] != b"A" for line in changes if line)
 
 
@@ -141,6 +142,8 @@ def _keeps_history(branch, what, needed):
     if branch.head is None:
         raise Unusable(f"GitHub was not asked now about the {what}")
     git(branch.repo, "cat-file", "-e", f"{branch.head}^{{commit}}")
+    if git(branch.repo, "rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
+        raise Unusable(f"the clone of the {what} does not have the whole history")
     if not all(_descends(branch, commit) for commit in branch.seen):
         raise Unusable(f"the {what} no longer has a commit this host has seen")
 
@@ -204,7 +207,7 @@ def _still_true(approval, project, history, status, base, host):
         raise Unusable("this host has already used a newer revision of the spec")
     operation, order = _in_force(status), [o["operation_id"] for o in status["operations"]]
     named = approval["bootstrap"]
-    if named["last_operation_id"] not in order or not status["pending"] and project["onboarding"]["plan_hash"] != (operation and operation["plan_hash"]):
+    if not {named["operation_id"], named["last_operation_id"]} <= set(order) or not status["pending"] and project["onboarding"]["plan_hash"] != (operation and operation["plan_hash"]):
         raise Unusable("the operations of the project are missing or disagree with its record")
     later = status["operations"][order.index(named["last_operation_id"]) + 1:]
     for what, same in {

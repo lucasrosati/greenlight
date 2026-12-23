@@ -573,6 +573,11 @@ class Unusable(Case):
         merge = self.w.git("commit-tree", f"{approved}^{{tree}}", "-p", approved, "-p", self.head(self.approvals), "-m", "merge", cwd=self.approvals)
         self.w.git("merge", "-q", "--ff-only", merge, cwd=self.approvals)
         self.assertAnswer("unusable", "changed or deleted once", h)
+        self.w.git("config", "log.diffMerges", "first-parent", cwd=self.approvals)  # what the clone says about merges does not matter
+        self.assertAnswer("unusable", "changed or deleted once", h)
+        self.w.git("config", "--unset", "log.diffMerges", cwd=self.approvals)
+        self.w.git("replace", "--graft", "HEAD", "HEAD^1", cwd=self.approvals)  # nor another parent for the merge
+        self.assertAnswer("unusable", "changed or deleted once", h)
 
     def test_a_revocation_cannot_be_deleted_by_a_pull_request(self):
         """Every rule of the branch is kept, the entry is gone, and this host never saw it."""
@@ -599,11 +604,25 @@ class MissingEvidence(Case):
         (self.repo / ".git/objects" / tree[:2] / tree[2:]).unlink()
         self.assertAnswer("unusable", "git ls-tree failed", h)
 
+    def test_a_clone_without_the_whole_history(self):
+        h = self.approved()
+        for name, repo in (("ledger", self.approvals), ("base", self.repo)):
+            with self.subTest(name):
+                shallow = self.w.tmp / f"shallow-{name}"
+                self.w.git("clone", "-q", "--depth", "1", f"file://{repo}", str(shallow))
+                self.assertAnswer("unusable", "whole history", h, **{name: {"repo": shallow}})
+
     def test_operations_that_are_missing_or_disagree(self):
         h = self.approved()
         project, history, status, *rest = self.evidence(h)
         other = "sha256:" + "0" * 64
         changed = [{**o, "plan_hash": other} for o in status["operations"]]
+        first = status["operations"][-1]
+        without_it = [{**first, "operation_id": "older"}, {**first, "operation_id": "later", "kind": "rollback", "undoes": "another"}]
+        with self.subTest("the approved one is missing"):
+            last = {**self.draft(), "bootstrap": {"operation_id": first["operation_id"], "plan_hash": first["plan_hash"], "last_operation_id": "later"}}
+            with self.assertRaises(model.Unusable):
+                model._still_true(last, project, history, {**status, "operations": without_it}, rest[1], rest[2])
         for operations in ([], changed):
             with self.subTest(len(operations)):
                 self.assertEqual(model.answer(project, history, {**status, "operations": operations}, *rest, taking_work=True)[0], "unusable")
