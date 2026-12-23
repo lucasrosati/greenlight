@@ -116,12 +116,10 @@ def git(repo, *args, ok=(0,)):
 
 
 def _always_the_same(branch, since) -> bool:
-    """Whether every commit that comes after `since` and led to the branch has the artifacts of `since`. Not a question of diffs: a
-    merge can take an old file from a branch that never edited it, and another one can put the approved file back."""
+    """Whether every commit that descends from `since` and led to the branch has the artifacts of `since`: the only ones the branch can
+    have been at. Not a question of diffs: a merge can take an old file from a branch that never edited it, and another one can put the approved file back."""
     commits = [since, *git(branch.repo, "rev-list", "--ancestry-path", f"{since}..{branch.head}").stdout.decode().split()]
-    asked = "".join(f"{c}:{path}\n" for c in commits for path in ARTIFACTS).encode()
-    answers = _run(["git", "-C", str(branch.repo), "cat-file", "--batch-check=%(objecttype) %(objectname)"], input=asked).stdout.decode().splitlines()
-    return len(answers) == len(commits) * len(ARTIFACTS) and all(a == answers[i % len(ARTIFACTS)] for i, a in enumerate(answers))
+    return len({git(branch.repo, "ls-tree", c, "--", *ARTIFACTS).stdout for c in commits}) == 1  # with the mode: a link is another thing
 
 
 def _not_only_added(branch, where) -> bool:
@@ -204,14 +202,16 @@ def _still_true(approval, project, history, status, base, host):
         raise Unusable("this host has already used a newer revision of the spec")
     operation, order = _in_force(status), [o["operation_id"] for o in status["operations"]]
     named = approval["bootstrap"]
-    later = status["operations"][order.index(named["last_operation_id"]) + 1:] if named["last_operation_id"] in order else None
+    if named["last_operation_id"] not in order or not status["pending"] and project["onboarding"]["plan_hash"] != (operation and operation["plan_hash"]):
+        raise Unusable("the operations of the project are missing or disagree with its record")
+    later = status["operations"][order.index(named["last_operation_id"]) + 1:]
     for what, same in {
         "project": approval["project_id"] == project["project_id"],
         "base branch": approval["base_branch"] == project["base_branch"],
         "repository": approval["repository"] == {k: project["repo"][k] for k in ("node_id", "canonical_remote")},
         "configuration": approval["config"] == _config(project, history),
         "revision of the spec": approval["spec"] == host.spec,
-        "bootstrap operation": operation is not None and later is not None and (named["operation_id"], named["plan_hash"]) == (operation["operation_id"], operation["plan_hash"])
+        "bootstrap operation": operation is not None and (named["operation_id"], named["plan_hash"]) == (operation["operation_id"], operation["plan_hash"])
         and not any(o["kind"] == "apply" and o["finished"] for o in later),  # the history keeps what the state forgets
     }.items():
         if not same:
@@ -224,7 +224,8 @@ def _still_true(approval, project, history, status, base, host):
         raise Ended("an approved artifact changed since, even if it changed back")
     planned = {f["path"]: f["after_sha256"] for f in operation["files"]}
     for path in ARTIFACTS:
-        if not approval["artifacts"][path] == planned.get(path) == bootstrap.sha256(git(base.repo, "show", f"{base.head}:{path}").stdout):
+        blob = git(base.repo, "show", f"{base.head}:{path}").stdout
+        if not git(base.repo, "ls-tree", base.head, "--", path).stdout.startswith(b"100") or not approval["artifacts"][path] == planned.get(path) == bootstrap.sha256(blob):
             raise Ended(f"{path} is not what the approved plan gives")
 
 
@@ -252,8 +253,6 @@ def answer(project, history, status, ledger, base, host, verified_now, taking_wo
         if hashes[-1] in host.ended:
             raise Ended("this host has recorded its end")
         _still_true(last, project, history, status, base, host)
-        if project["onboarding"]["plan_hash"] != last["bootstrap"]["plan_hash"]:
-            raise Unusable("the record of the project and its operations disagree")
         if status["pending"] or project["onboarding"]["state"] != "verified" or verified_now is not True:
             raise Unusable("the onboarding is not verified now")
         if project["blocked_reasons"] or project["lifecycle"] not in (("READY",) if taking_work else ("REGISTERED", "READY")):
@@ -276,7 +275,9 @@ class Run:
         self.approved_hash, self.ledger_commit, self.stopped, self.started = said, ledger.head, False, False
 
     def may_start(self, effect, project, history, status, ledger, base, host, verified_now) -> bool:
-        """Whether an external effect may start now. Closing what is open is always allowed; after one refusal nothing else is."""
+        """Whether an external effect may start now. Closing what is open is always allowed; after one refusal nothing else is.
+
+        A yes counts as started: what comes next is its `effect.intent`, and an intent is reconciled."""
         if effect in CLOSING:
             return effect != "reconcile" or self.started
         ledger = dataclasses.replace(ledger, seen=(*ledger.seen, self.ledger_commit))

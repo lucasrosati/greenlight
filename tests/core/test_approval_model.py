@@ -246,6 +246,15 @@ class NotAffected(Case):
             self.w.git("merge", "-q", "--no-ff", "-m", "merge", branch, cwd=self.repo)
             self.assertEqual(self.answer(h), ("usable", h))
 
+    def test_an_edit_in_a_branch_that_began_before(self):
+        """The base branch only goes forward from the approved commit, so it was never at that edit. The merge keeps the approved files."""
+        h = self.approved()
+        approved, tree = self.head(), self.w.git("rev-parse", "HEAD^{tree}", cwd=self.repo)
+        side = self.w.git("commit-tree", self.w.git("rev-parse", "HEAD~1^{tree}", cwd=self.repo), "-p", "HEAD~1", "-m", "other artifacts, after the approval", cwd=self.repo)
+        merge = self.w.git("commit-tree", tree, "-p", approved, "-p", side, "-m", "keeps the approved ones", cwd=self.repo)
+        self.w.git("reset", "-q", "--hard", merge, cwd=self.repo)
+        self.assertEqual(self.answer(h), ("usable", h))
+
     def test_other_entries_and_other_projects(self):
         h = self.approved()
         other = "prj_" + "0" * 26
@@ -269,6 +278,34 @@ class Ends(Case):
         self.commit("back")
         self.assertEqual(self.verified(), True)
         self.assertAnswer("ended", "artifact changed", h)
+
+    def test_either_artifact(self):
+        for name in model.ARTIFACTS:
+            with self.subTest(name):
+                self.empty()
+                h = self.approved()
+                original = (self.repo / name).read_text()
+                for text in (original + "\nmore\n", original):
+                    self.write({name: text})
+                    self.commit("edit")
+                self.assertAnswer("ended", "artifact changed", h)
+
+    def test_a_link_with_the_same_bytes(self):
+        """The blob is the same one; the path is not a regular file."""
+        h = self.approved()
+        approved = self.head()
+        blob = self.w.git("rev-parse", "HEAD:CLAUDE.md", cwd=self.repo)
+        self.w.git("update-index", "--cacheinfo", f"120000,{blob},CLAUDE.md", cwd=self.repo)
+        self.w.git("commit", "-q", "-m", "a link", cwd=self.repo)
+        linked = self.head()
+        self.assertAnswer("ended", "artifact changed", h)
+        self.w.git("commit", "-q", "--allow-empty", "-m", "more", cwd=self.repo)
+        self.w.git("reset", "-q", "--hard", self.w.git("commit-tree", f"{approved}^{{tree}}", "-p", linked, "-m", "back", cwd=self.repo), cwd=self.repo)
+        self.assertAnswer("ended", "artifact changed", h)
+        self.empty()  # nor can the link itself be approved
+        record = self.draft()
+        self.publish({**record, "artifacts": {**record["artifacts"], "commit": linked}})
+        self.assertAnswer("ended", "CLAUDE.md is not what the approved plan gives", base={"head": linked})
 
     def test_an_edit_hidden_behind_a_merge(self):
         """No forced push: the branch goes forward to a merge whose first parent is the approved commit, with its files."""
@@ -546,6 +583,30 @@ class Unusable(Case):
             (d / n).unlink()
         self.commit("tidy up", self.approvals)
         self.assertAnswer("unusable", "changed or deleted once", h)
+
+
+class MissingEvidence(Case):
+    """What cannot be read says nothing about the approval."""
+
+    def test_a_commit_that_cannot_be_read(self):
+        h = self.approved()
+        self.write({"main.go": "package main\n// other\n"})
+        self.commit("work")
+        tree = self.w.git("rev-parse", "HEAD^{tree}", cwd=self.repo)
+        self.write({"main.go": "package main\n// more\n"})
+        self.commit("work")
+        self.assertEqual(self.answer(h), ("usable", h))
+        (self.repo / ".git/objects" / tree[:2] / tree[2:]).unlink()
+        self.assertAnswer("unusable", "git ls-tree failed", h)
+
+    def test_operations_that_are_missing_or_disagree(self):
+        h = self.approved()
+        project, history, status, *rest = self.evidence(h)
+        other = "sha256:" + "0" * 64
+        changed = [{**o, "plan_hash": other} for o in status["operations"]]
+        for operations in ([], changed):
+            with self.subTest(len(operations)):
+                self.assertEqual(model.answer(project, history, {**status, "operations": operations}, *rest, taking_work=True)[0], "unusable")
 
 
 class AtTheSameTime(Case):
