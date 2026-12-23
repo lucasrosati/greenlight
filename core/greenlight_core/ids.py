@@ -18,5 +18,9 @@ def new_project_id() -> str:
     return "prj_" + _ulid_like()
 
 
+def new_operation_id() -> str:
+    return "bop_" + _ulid_like()
+
+
 def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

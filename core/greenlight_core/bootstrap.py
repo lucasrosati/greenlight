@@ -5,11 +5,13 @@ the manifests named here are opened, and nothing from them reaches the output ex
 A profile is recommended only when every component points to the same one; anything else is a question for a
 human, because P2 cannot loosen a configuration once it is applied.
 
-The plan is a pure function of the project's identity, the files read, the policy and the profile, so P4 can
-refuse a stale one by computing it again and comparing the hash. It is never stored and approves nothing.
+The plan is a pure function of the project's identity, the files read, the policy and the profile, so a stale one
+is refused by computing it again and comparing the hash. It approves nothing. This module only reads; carrying
+out a plan is onboarding.py.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -18,8 +20,9 @@ import shlex
 import shutil
 import stat
 import tomllib
+import typing
 
-from . import gitio, identity, policy, strictjson
+from . import executables, gitio, identity, policy, strictjson
 
 MAX_DEPTH = 2  # apps/web is a component; anything deeper is not looked at
 MAX_BYTES = 1 << 20
@@ -79,8 +82,26 @@ class BootstrapError(ValueError):
     """Discovery cannot give a trustworthy answer (exit code 1)."""
 
 
+class Mismatch(BootstrapError):
+    """The checkout is not the registered project any more. Read, not assumed."""
+
+
 class _Unusable(Exception):
     """A file that exists but is not read, with the reason. Never quotes the file."""
+
+
+class _Unreadable(_Unusable):
+    """It is, or may be, a plain file, and it could not be opened: nothing is known about its content."""
+
+
+def _is(fd, name, kind) -> bool:
+    """Whether `name` is of that kind. Not being able to look is a yes: it is no proof of the contrary."""
+    try:
+        return kind(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def sha256(data: bytes) -> str:
@@ -94,7 +115,7 @@ def _read(fd, name) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError:
-        raise _Unusable("is a symlink or cannot be opened") from None
+        raise (_Unreadable if _is(fd, name, stat.S_ISREG) else _Unusable)("is a symlink or cannot be opened") from None
     try:
         st = os.fstat(f)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:  # a second name could be that of a secret
@@ -165,6 +186,7 @@ class _Scan:
         self.entries = 0
         self.names = {}  # directory -> its regular files
         self.components, self.files, self.markers, self.commands, self.gaps, self.questions = [], [], [], [], [], []
+        self.unread = []  # what could not be looked at: said in the questions too, but there it is mixed with what was
 
     # ---------------------------------------------------------------- walking
     def list(self, fd):
@@ -180,6 +202,7 @@ class _Scan:
         except FileNotFoundError:
             self.marked(fd, path, "project.pbxproj", "xcode", native)
         except OSError:
+            self.unread.append(path)
             self.questions.append(f"{path}: cannot be inspected; not looked at")
         else:
             self.gaps.append(f"{path}: is another repository; not looked at")
@@ -195,6 +218,7 @@ class _Scan:
             try:
                 mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
             except OSError:
+                self.unread.append(f"an entry of {path}")
                 self.questions.append(f"{path}: has an entry that cannot be inspected")
                 continue
             bundle = name.endswith(".xcodeproj")  # a manifest that is a directory
@@ -226,6 +250,8 @@ class _Scan:
         try:
             sub = os.open(name, _DIR, dir_fd=fd)
         except OSError:
+            if _is(fd, name, stat.S_ISDIR):
+                self.unread.append(at)
             self.questions.append(f"{at}: is a symlink or cannot be opened; not looked at")
             return
         try:
@@ -240,6 +266,8 @@ class _Scan:
         try:
             hidden = os.open(".github", _DIR, dir_fd=fd)
         except OSError:
+            if _is(fd, ".github", stat.S_ISDIR):
+                self.unread.append(".github")
             return
         try:
             if "workflows" in self.list(hidden):
@@ -259,6 +287,8 @@ class _Scan:
             return parse(data.decode("utf-8"))
         except _Unusable as e:
             why = str(e)
+            if isinstance(e, _Unreadable):
+                self.unread.append(at)
         except (ValueError, RecursionError):  # the parser's message could quote the file
             why = "is not valid"
         self.questions.append(f"{at}: {why}")
@@ -459,14 +489,19 @@ def _object(doc):
     return doc
 
 
-def discover(fd, project_gaps=()) -> dict:
-    """Everything observed in the checkout open at `fd`. The same content always gives the same document."""
+def discover(fd, project_gaps=(), unread=None) -> dict:
+    """Everything observed in the checkout open at `fd`. The same content always gives the same document.
+
+    What could not be looked at is added to `unread`, for whoever has to tell it from what was found different.
+    """
     s = _Scan()
     s.walk(fd)
     s.workflows(fd)
     s.gaps += [f"no {k} command was found" for k in KINDS if k not in {c["kind"] for c in s.commands}]
     if not any(m.startswith(".github/workflows/") for m in s.markers):
         s.gaps.append("no CI workflow in .github/workflows")
+    if unread is not None:
+        unread += s.unread
     programs = {c["argv"][0] for c in s.commands}
     candidates = sorted({x["profile"] for c in s.components for x in c["signals"]} - {None})
     questions = sorted(s.questions) or ([] if candidates else ["nothing in the repository says what kind of project it is"])
@@ -500,7 +535,7 @@ def missing_tools(tools, path, checkout) -> list[str]:
     return [t for t in tools if not shutil.which(t, path=_host_path(path, checkout))]
 
 
-# -------------------------------------------------------------------- the files P4 would write
+# -------------------------------------------------------------------- the files a plan writes
 _BEGIN, _END = "<!-- greenlight:begin -->", "<!-- greenlight:end -->"
 _IMPORT = "@AGENTS.md"
 
@@ -523,6 +558,40 @@ def _entry(path, action, reason, old=None, new=None, change=None, text=None):
             "before_sha256": None if old is None else sha256(old), "after_sha256": None if new is None else sha256(new)}
 
 
+def _span(text):
+    """Where the managed block is, or None when its markers are not exactly one pair on lines of their own."""
+    if text.count(_BEGIN) == text.count(_END) == 1:
+        span = re.search(rf"^{_BEGIN}\n.*?^{_END}(?:\n|\Z)", text, re.M | re.S)
+        return span and span.span()
+    return None
+
+
+def block_of(data: bytes) -> str:
+    text = data.decode("utf-8")
+    a, b = _span(text)
+    return text[a:b]
+
+
+def _with_block(data: bytes, block) -> bytes:
+    text = data.decode("utf-8")
+    a, b = _span(text)
+    return (text[:a] + block + text[b:]).encode("utf-8")
+
+
+def carried_out(entry, old: bytes | None) -> bytes:
+    """The content of the file once `entry` is carried out on `old`."""
+    if entry["change"] == "replace-block":
+        return _with_block(old, entry["text"])
+    return (old or b"") + entry["text"].encode("utf-8")
+
+
+def undone(entry, replaced, new: bytes) -> bytes | None:
+    """What carried_out() was given, from what it returned; `replaced` is the block that was there. None: no file."""
+    if entry["change"] == "replace-block":
+        return _with_block(new, replaced)
+    return None if entry["change"] == "create" else new.removesuffix(entry["text"].encode("utf-8"))
+
+
 def _edit(path, old, block, managed):
     """The entry for a file that must contain `block`; `managed` blocks are found again by their markers."""
     if old is None:
@@ -534,11 +603,10 @@ def _edit(path, old, block, managed):
     except UnicodeDecodeError:
         return _entry(path, "skip", "is not UTF-8 text", old)
     if managed and (_BEGIN in text or _END in text):
-        once = text.count(_BEGIN) == text.count(_END) == 1
-        span = once and re.search(rf"^{_BEGIN}\n.*?^{_END}(?:\n|\Z)", text, re.M | re.S)
+        span = _span(text)
         if not span:
             return _entry(path, "skip", "its greenlight markers are damaged; fix them by hand", old)
-        a, b = span.span()
+        a, b = span
         new, change, added = text[:a] + block + text[b:], "replace-block", block
     elif not managed and block.strip() in (line.strip() for line in text.splitlines()):
         new, change, added = text, None, None
@@ -552,46 +620,132 @@ def _edit(path, old, block, managed):
     return _entry(path, "modify", "the rest of the file is kept", old, new.encode("utf-8"), change, added)
 
 
-def preview(fd, commands, base_branch) -> list[dict]:
-    """What P4 would write in the repository. Existing text is only described by its digest."""
+class Seen(typing.NamedTuple):
+    """One of the two files on its own: what a plan would do with it, and what that answer rests on."""
+    entry: dict
+    read: bool = True  # False: it is there, or may be, and could not be looked at
+    block: bool = False  # it has Greenlight's block, so what is right for it depends on what discovery found
+    error: OSError | None = None
+
+
+def _has_block(data) -> bool:
+    try:
+        return data is not None and _span(data.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
+
+
+def _listed(fd) -> list[str]:
+    return os.listdir(fd)
+
+
+def _confirmed(fd, name) -> bool:
+    """Whether a file that could not be opened as if it were not there is absent: only a listing without it says so."""
+    try:
+        return name not in _listed(fd)
+    except OSError:
+        return False
+
+
+def artifacts(fd, commands, base_branch) -> list[Seen]:
     out = []
     for path, block, managed in (("AGENTS.md", _agents_block(commands, base_branch), True), ("CLAUDE.md", _IMPORT + "\n", False)):
         try:
-            out.append(_edit(path, _read(fd, path), block, managed))
+            data = _read(fd, path)
+            read = data is not None or _confirmed(fd, path)
+            out.append(Seen(_edit(path, data, block, managed), read, managed and _has_block(data)))
         except _Unusable as e:
-            out.append(_entry(path, "skip", str(e)))
-        if out[0]["action"] == "skip":  # it may even be a link to CLAUDE.md
-            return [*out, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
+            out.append(Seen(_entry(path, "skip", str(e)), read=not isinstance(e, _Unreadable)))
+        except OSError as e:
+            out.append(Seen(_entry(path, "skip", "cannot be read"), read=False, error=e))
     return out
 
 
+def preview(fd, commands, base_branch) -> list[dict]:
+    """What the plan writes in the repository. Existing text is only described by its digest."""
+    agents, claude = artifacts(fd, commands, base_branch)
+    if agents.error:
+        raise agents.error
+    if agents.entry["action"] == "skip":  # it may even be a link to CLAUDE.md
+        return [agents.entry, _entry("CLAUDE.md", "skip", "would import AGENTS.md, which is skipped")]
+    if claude.error:
+        raise claude.error
+    return [agents.entry, claude.entry]
+
+
 # -------------------------------------------------------------------- one registered project
-def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
-    """(discovery, file preview) of a registered project whose checkout and identity still match its record."""
+def _replaced(fd, root):
+    if not os.path.samestat(os.fstat(fd), os.stat(root)):
+        raise BootstrapError("the checkout was replaced while it was being checked; try again")
+
+
+@contextlib.contextmanager
+def checkout(rec, roots, home, env):
+    """The open directory of a registered project whose checkout and identity still match its record."""
     root = rec["checkout_root"]
     try:
         fd = os.open(root, _DIR)
+    except (FileNotFoundError, NotADirectoryError):
+        raise Mismatch(f"the checkout of '{rec['alias']}' is not there any more") from None
     except OSError as e:
         raise BootstrapError(f"the checkout of '{rec['alias']}' cannot be opened ({e.strerror})") from None
     try:
         reasons, unverified = identity.recheck(rec, roots, home, env)
         if reasons:
-            raise BootstrapError(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
+            raise Mismatch(f"'{rec['alias']}' does not match its record: {'; '.join(reasons)}")
         if unverified:
             raise identity.unverified(rec, unverified)
+        with _reading(rec):
+            _replaced(fd, root)  # whoever uses fd uses what was checked
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _reading(rec):
+    try:
+        yield
+    except OSError as e:
+        raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
+
+
+def _discovery(rec, fd, env, unread=None) -> dict:
+    root = rec["checkout_root"]
+    with _reading(rec):
         gaps = ["no remote: a pull request needs one"] if rec["repo"]["provisional"] else []
         base = [f"refs/heads/{rec['base_branch']}", f"refs/remotes/origin/{rec['base_branch']}"]
         refs = gitio.git([f"--git-dir={root}/.git", "for-each-ref", "--format=%(refname)", *base], root, env).splitlines()
         if not set(refs) & set(base):
             gaps.append(f"no commit on the base branch {rec['base_branch']}")
-        if not os.path.samestat(os.fstat(fd), os.stat(root)):  # everything below is read through fd
-            raise BootstrapError("the checkout was replaced while it was being checked; try again")
-        discovery = discover(fd, gaps)
+        _replaced(fd, root)  # git was given the path
+        return discover(fd, gaps, unread)
+
+
+def look(rec, fd, env) -> tuple[dict, list[dict]]:
+    """(discovery, file preview) of the checkout open at `fd`: what a plan is made of."""
+    discovery = _discovery(rec, fd, env)
+    with _reading(rec):
         return discovery, preview(fd, discovery["commands"], rec["base_branch"])
-    except OSError as e:
-        raise BootstrapError(f"the checkout of '{rec['alias']}' changed while it was being read ({type(e).__name__})") from None
-    finally:
-        os.close(fd)
+
+
+def inspect(rec, fd, env) -> tuple[list[str], list[Seen]]:
+    """(why discovery is incomplete, the two files): what a verification is made of. One failure does not hide the rest."""
+    unread, commands = [], []
+    try:
+        commands = _discovery(rec, fd, env, unread)["commands"]
+        unread = [f"{path} cannot be read" for path in dict.fromkeys(unread)]
+    except (BootstrapError, gitio.GitError, executables.ProgramError) as e:
+        unread = [str(e)]
+    with _reading(rec):
+        seen = artifacts(fd, commands, rec["base_branch"])
+        _replaced(fd, rec["checkout_root"])
+    return unread, seen
+
+
+def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
+    with checkout(rec, roots, home, env) as fd:
+        return look(rec, fd, env)
 
 
 def plan(rec, discovery, files, overrides, option) -> dict:

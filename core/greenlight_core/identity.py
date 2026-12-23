@@ -89,6 +89,7 @@ def candidate(path, alias, roots, greenlight_home, env, lifecycle) -> dict:
 
 class Unverified(RuntimeError):
     """The identity or the policy could not be checked now: neither drift nor a pass (exit code 2). Nothing is recorded."""
+    why = None
 
 
 def recheck(rec, roots, greenlight_home, env) -> tuple[list[str], str | None]:
@@ -120,5 +121,7 @@ def recheck(rec, roots, greenlight_home, env) -> tuple[list[str], str | None]:
 
 
 def unverified(rec, why) -> Unverified:
-    return Unverified(f"'{rec['alias']}' could not be verified: {why}. This is neither drift nor a pass, "
-                      "and nothing was recorded; try again")
+    e = Unverified(f"'{rec['alias']}' could not be verified: {why}. This is neither drift nor a pass, "
+                   "and nothing was recorded; try again")
+    e.why = why
+    return e

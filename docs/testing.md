@@ -54,6 +54,8 @@ hostile repositories, what is opened and started (audit hook), plan staleness an
 Python (the core), and fake programs in every place a careless lookup would find them.
 `test_doctor.py` (identity) and `test_policy_verification.py` (policy) cover what is a proof and what is only a failure
 to check.
+`test_onboarding.py` covers applying a plan: brownfield fixtures, exclusion, and one interruption (a kill, an I/O error, an edit
+by the operator) at every write of an apply and of a rollback, each followed by finishing and by undoing.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
