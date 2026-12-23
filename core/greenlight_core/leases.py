@@ -213,6 +213,14 @@ class Holder:
             raise Held(f"{run_id} has the lease of this repository, whoever holds it: reconcile it, and let it go on or abandon it" if its_repository == repository else
                        "another run is at work on this host, and only one can be: wait for it, or reconcile the leases of the host if its process is gone")
 
+    def _last_seen(self):
+        """The last answer that let a run go on, of any project: every later one is compared with its commits (see seen())."""
+        return self.store.db.execute("SELECT max(seq) FROM claim_events WHERE ledger IS NOT NULL").fetchone()
+
+    def _nothing_new(self, last_seen):
+        if self._last_seen() != last_seen:
+            raise registry.RegistryError("what this host has seen of the ledger changed while it was evaluated; nothing was written")
+
     @contextlib.contextmanager
     def _still(self, rec, reread):
         """A transaction in which the project is as it was when it was evaluated (spec §5). The files are not in it: they are read once more right before."""
@@ -243,6 +251,7 @@ class Holder:
             if before:
                 raise registry.Conflict(f"{run_id} is another claim")
             self._runs()  # what is there has to add up
+            last_seen = self._last_seen()
             rec, answer, reread = self.ask(self.project_id, issue)
             if not answer["eligible"]:
                 if answer["ended"]:
@@ -253,6 +262,7 @@ class Holder:
             its, db, (now, until) = answer["approvals"], self.store.db, ids.lasting(SECONDS)
             with self._still(rec, reread):
                 self._free(rec["repo"]["node_id"])
+                self._nothing_new(last_seen)
                 done = db.execute("SELECT run_id FROM claims JOIN claim_events USING (run_id, project_id) WHERE project_id = ? AND ticket_approval = ? AND status = 'finished'", (self.project_id, its["ticket"])).fetchone()
                 if done:
                     raise registry.Conflict(f"{done[0]} finished the work of this approval: to do it again, it has to be approved again")
@@ -270,7 +280,7 @@ class Holder:
         """
         with self._alone():
             run = self._able(run_id, ids.now())
-            why, over = self.refused.get(run_id, ([], {}))
+            (why, over), last_seen = self.refused.get(run_id, ([], {})), self._last_seen()
             if not why:
                 try:
                     rec, answer, reread = self.ask(self.project_id, run["issue"])
@@ -288,11 +298,12 @@ class Holder:
             with self._still(rec, reread):
                 now, until = ids.lasting(SECONDS)
                 run, found = self._able(run_id, now), _found(answer)
-                if run["state"] == "interrupted":
+                resumed = run["state"] == "interrupted"
+                if resumed:
                     self._free()
-                    self._event(run_id, "resumed", found=found)
-                elif found != next(tuple(e[k] for k in _FOUND) for e in reversed(run["events"]) if e["ledger"]):  # both branches only go forward: see seen()
-                    self._event(run_id, "confirmed", found=found)
+                self._nothing_new(last_seen)
+                if resumed or found != next(tuple(e[k] for k in _FOUND) for e in reversed(run["events"]) if e["ledger"]):
+                    self._event(run_id, "resumed" if resumed else "confirmed", found=found)
                 self._renew(run_id, now, until)
             return answer["ledger"]["commit"]
 

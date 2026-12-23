@@ -737,6 +737,30 @@ class Approvals(Host):
             h.claim(ids.new_run_id(), 12)
         self.assertEqual((seen("web"), seen("api")), ((["2" * 40, "3" * 40], ["d" * 40]), (["2" * 40, "3" * 40], ["e" * 40])))
 
+    def test_another_project_that_sees_a_newer_ledger_meanwhile(self):
+        """The answer was not compared with it, so it is no answer."""
+        first = self.interrupted("web")
+
+        def another():
+            self.during, before = lambda: None, self.heads
+            self.heads = "2" * 40, COMMIT
+            with self.at("api") as h:
+                run_id = ids.new_run_id()
+                h.claim(run_id, 12)
+                h.release(run_id, "abandoned")
+            self.heads = before
+        with self.at("web") as h:
+            self.during = another
+            with self.assertRaisesRegex(registry.RegistryError, "changed while"):
+                h.go_on(first)
+            self.assertEqual(self.story(first), ["claimed", "interrupted"])
+            h.release(first, "abandoned")
+            self.during = another
+            with self.assertRaisesRegex(registry.RegistryError, "changed while"):
+                h.claim(ids.new_run_id(), 12)
+            self.assertEqual(len(self.runs()), 1)
+            self.assertEqual(h.claim(ids.new_run_id(), 12)[0], "claimed")
+
     def test_a_run_that_goes_on(self):
         run_id = self.interrupted()
         with self.only("web"), self.at("web") as h:

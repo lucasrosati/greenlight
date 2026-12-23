@@ -46,7 +46,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 
 | Operation | What it does | Repeated |
 |---|---|---|
-| `claim(run_id, issue)` | under the lock of the project, evaluates everything that [`tickets check`](tickets.md) evaluates. Then reads the policy and the overrides once more and, in one transaction, finds the project's record as it was evaluated and takes the lease | the caller chooses the `run_id`; the same one gives the same claim, and nobody is asked |
+| `claim(run_id, issue)` | under the lock of the project, evaluates everything that [`tickets check`](tickets.md) evaluates. Then reads the policy and the overrides once more and, in one transaction, finds the project's record as it was evaluated, and takes the lease | the caller chooses the `run_id`; the same one gives the same claim, and nobody is asked |
 | `go_on(run_id)` | asks for the approvals of the claim again. Before each effect, and to go on after an interruption | asks again. `resumed` is recorded once, and `confirmed` when the approvals were found in newer commits than before |
 | `beat(run_id)` | the heartbeat | renews it again |
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |
@@ -60,7 +60,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 `go_on` accepts the approvals the claim recorded, and no others. A newer one is for the next claim. Any other answer blocks the run for good, also if it is good again later: an approval that ended or was replaced, one that cannot be used now, or no
 answer, such as GitHub not being reachable. That is the rule of the spec for a run. Nothing is said about the approval then: a new claim can use it, if it can be used.
 
-- An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not: nothing is recorded, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
+- An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not, nor if a run of another project saw a newer commit of the ledger meanwhile: nothing is recorded, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
 - If an answer that blocks cannot be recorded, this process does not go on, whatever it is told later. If the process ends before it is recorded, nobody knows that answer: no effect was started after it, and whoever goes on with the run asks again.
 
 **What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
