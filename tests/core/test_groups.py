@@ -15,7 +15,9 @@ class Groups(unittest.TestCase):
     maxDiff = None  # name every test that is left out
 
     def test_every_test_is_in_exactly_one_group(self):
-        named = " ".join(re.findall(r"^ +modules: (.+)$", CI, re.M)).split()
+        groups = re.findall(r"^ +modules: (\S.*)$", CI, re.M)
+        self.assertEqual(len(groups), CI.count("- group: "))  # with no names, unittest can pass without a test
+        named = " ".join(groups).split()
         here = str(ROOT / "tests/core")
         whole = unittest.TestLoader().discover(here, top_level_dir=here)
         self.assertCountEqual(ids(unittest.TestLoader().loadTestsFromNames(named)), ids(whole))

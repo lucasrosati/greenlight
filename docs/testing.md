@@ -125,7 +125,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 Whoever makes checks required by name (a ruleset, or `REQUIRED_CHECKS`) has to name all six: until #37 `harness-macos` also ran the core suite, and it no longer does.
 
-The groups are independent: they run at the same time, each on its own machine, and one that fails does not stop the others. A group is a list of files, `modules`, in the workflow:
+The groups are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others. A group is a list of files, `modules`, in the workflow:
 
 | Group | Files in `tests/core/` | Tests | Before | Now |
 |---|---|---|---|---|
