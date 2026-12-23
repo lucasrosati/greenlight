@@ -108,35 +108,43 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   repository            TEXT NOT NULL,  -- its node_id
   issue                 INTEGER NOT NULL CHECK (issue >= 1),
   revision              INTEGER NOT NULL,  -- of the project's record
+  base_commit           TEXT NOT NULL,  -- where the work starts from
   spec_hash             TEXT NOT NULL,
   effective_config_hash TEXT NOT NULL,
   policy_hash           TEXT NOT NULL,
   project_approval      TEXT NOT NULL,
   ticket_approval       TEXT NOT NULL,
+  ledger                TEXT NOT NULL,  -- where both were found: the node_id of its repository, and its commit
+  ledger_commit         TEXT NOT NULL,
   actor                 TEXT NOT NULL,
   claimed_at            TEXT NOT NULL,
   UNIQUE (run_id, project_id),
   FOREIGN KEY (project_id, revision) REFERENCES project_revisions(project_id, revision)
 )""",
 """CREATE TABLE IF NOT EXISTS claim_events (
-  seq           INTEGER PRIMARY KEY,
-  run_id        TEXT NOT NULL,
-  project_id    TEXT NOT NULL,
-  status        TEXT NOT NULL CHECK (status IN ('claimed', 'confirmed', 'interrupted', 'resumed', 'blocked', 'finished', 'abandoned')),
-  reason        TEXT NOT NULL,
-  ledger        TEXT,  -- where the approvals were found: the node_id of its repository, its commit, and the one of the base branch
-  ledger_commit TEXT,
-  base_commit   TEXT,
-  recorded_at   TEXT NOT NULL,
-  CHECK ((status IN ('claimed', 'confirmed', 'resumed')) = (ledger IS NOT NULL AND ledger_commit IS NOT NULL AND base_commit IS NOT NULL)),
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('claimed', 'interrupted', 'resumed', 'blocked', 'finished', 'abandoned')),
+  reason      TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
-# The approvals that this host found to have ended (spec §5). They stay so, whatever is found later
+# What this host has seen when it looked for the approvals of a project, and does not take back whatever it is shown later (spec §5): those that
+# have ended, and the last commits of the two protected branches
 """CREATE TABLE IF NOT EXISTS approval_ends (
   seq         INTEGER PRIMARY KEY,
   project_id  TEXT NOT NULL REFERENCES projects(project_id),
   approval    TEXT NOT NULL,
   reason      TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+)""",
+"""CREATE TABLE IF NOT EXISTS seen_commits (
+  seq         INTEGER PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES projects(project_id),
+  branch      TEXT NOT NULL CHECK (branch IN ('ledger', 'base branch')),
+  repository  TEXT NOT NULL,  -- its node_id
+  commit_id   TEXT NOT NULL,
   recorded_at TEXT NOT NULL
 )""",
 # Who has a repository now. `slot` is the one place on the host for an implementation: taken while there is a holder
@@ -156,11 +164,11 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   WHEN EXISTS (SELECT 1 FROM leases WHERE run_id = NEW.run_id OR project_id = NEW.project_id OR repository = NEW.repository OR slot = NEW.slot)
   BEGIN SELECT RAISE(ABORT, 'a lease is never replaced'); END""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends") for op in ("UPDATE", "DELETE")),
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits") for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"))),
+  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"))),
 ]
 
 
