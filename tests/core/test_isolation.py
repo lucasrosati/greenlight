@@ -203,9 +203,15 @@ class Fleet(unittest.TestCase):
 
     @contextlib.contextmanager
     def nothing(self):
-        """No project changes at all. An operation that is refused may leave its own empty lock file."""
+        """No project changes at all. An operation that is refused may leave the lock file of its project: new, and empty."""
+        def locks():
+            return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, p.stat().st_size) for p in self.w.ghome.glob("*.lock")}
+        before = locks()
         with self.only(locks=False):
             yield
+        after = locks()
+        self.assertEqual({n: after.get(n) for n in before}, before)
+        self.assertEqual({v[2] for v in after.values()} - {0}, set())
 
     def not_eligible(self):
         """AC10."""
@@ -683,8 +689,10 @@ class Interrupted(Fleet):
 
         def wait(_):
             there.touch()
-            until = time.monotonic() + 60
-            while not go_on.exists() and time.monotonic() < until:
+            until = time.monotonic() + 300
+            while not go_on.exists():
+                if time.monotonic() > until:
+                    os._exit(98)  # never on without being told
                 time.sleep(0.02)
         pid = os.fork()
         if pid == 0:
