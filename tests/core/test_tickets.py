@@ -298,6 +298,8 @@ class TicketApproval(Case):
         for counts in ((3, 2), (5, 0)):  # one fell and another grew: the answer is not whole, so it proves no end
             self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}))[0])
         self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(**reopened(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1})))[0])
+        for edits, kind, words in ((3, "unusable", "fewer edits"), (4, "ended", "the repository")):  # nor that it moved
+            self.assertVerdict(kind, words, facts=intake.facts(issue(repository={"id": "R_other"}, userContentEdits={"totalCount": edits}, timelineItems={"totalCount": 1}))[0])
 
     def test_closing_and_reopening_ends_it(self):
         """#38: whoever closed it and why, and although nothing else of the Issue changed."""
@@ -332,7 +334,7 @@ class TicketApproval(Case):
 
     def test_an_approval_that_names_an_impossible_history(self):
         self.say(**reopened())
-        for changes in (*({"reopenings": {"count": n, "last": e}} for n, e in ((0, "REE_old"), (1, None), (1, " "), (-1, None))),
+        for changes in (*({"reopenings": {"count": n, "last": e}} for n, e in ((0, "REE_old"), (0, ""), (0, " "), (1, None), (1, " "), (-1, None), (-1, "REE_old"))),
                         *({"specification": {**self.ticket_facts()["specification"], k: -1}} for k in ("edits", "renames"))):
             with self.subTest(changes):
                 self.empty()

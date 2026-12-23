@@ -336,9 +336,10 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
             for name, same in what:
                 if not same:
                     raise Ended(f"the {name} is not the approved one")
-        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY} and last["repository"]["node_id"] == facts["repository"]), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
+        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
         seen, approved = facts["reopenings"], last["reopenings"]
-        if min(then["edits"], then["renames"]) < 0 or min(approved["count"], 1) != bool((approved["last"] or "").strip()):
+        possible = approved["last"] is None if approved["count"] == 0 else approved["count"] > 0 and (approved["last"] or "").strip()
+        if not possible or min(then["edits"], then["renames"]) < 0:
             raise Unusable("the approval names a history of the Issue that contradicts itself")
         reopened = seen["count"] > approved["count"]
         if now["edits"] < then["edits"] or now["renames"] < then["renames"] or seen["count"] < approved["count"] or reopened != (seen["last"] != approved["last"]):
@@ -347,7 +348,7 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
             raise Ended("the Issue was closed and reopened since: it needs a new approval")
         if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):
             raise Ended("the Issue was edited since, even if it was changed back")
-        compare(("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
+        compare(("repository", last["repository"]["node_id"] == facts["repository"]), ("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
                 ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
     return _verdict(judge)
