@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Decided (#26, ADR-0006):** lifecycle and onboarding are independent dimensions of a project. `ONBOARDING` stays in the v1 contract and is never
+  written. Revision 2 of the [spec](docs/spec/v1.md#eligibility-for-tickets) defines the seven requirements for a project to be eligible for tickets, decided each time work
+  is taken and never stored. A project without a remote is not eligible (#31). Documentation and tests only: no code, contract or database changes, and nothing becomes `READY`.
 - **Hardened (#29, P5):** a stored bootstrap operation is accepted only if its plan names the project, checkout and repository of the
   record it is stored under, and it can be finished only for that project. Until now its hash was checked, but not whose
   it was. Three synthetic projects in one Registry now prove that operations, interruptions and failures of one do not reach

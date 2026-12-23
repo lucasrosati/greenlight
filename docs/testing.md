@@ -58,6 +58,8 @@ to check.
 by the operator) at every write of an apply and of a rollback, each followed by finishing and by undoing.
 `test_isolation.py` puts three projects with different stacks in one Registry. Around every operation on one, the rows, files and
 overrides of the others are compared byte by byte, also with real concurrent processes and with one project killed at every write.
+`test_lifecycle.py` keeps the spec, the contract and the core in agreement about lifecycle and onboarding (ADR-0006), and lists what a valid
+`READY` record does not prove.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash

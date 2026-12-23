@@ -84,6 +84,7 @@ class Base(BootstrapBase):
             self.write({".env": "TOKEN=synthetic\n", "src/main.go": "package main\n"})
             saved = tempfile.mkdtemp(prefix="greenlight-core-")
             unittest.addModuleCleanup(shutil.rmtree, saved)
+            unittest.addModuleCleanup(setattr, Base, "fresh", None)  # another module may use this class next
             shutil.copytree(self.w.tmp, saved, symlinks=True, dirs_exist_ok=True)
             Base.fresh = copy.deepcopy(self.w), self.a, saved
         else:

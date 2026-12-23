@@ -152,7 +152,7 @@ Limits:
 | state | how |
 |---|---|
 | `DISCOVERED` | the record shown by `register --plan` (never stored) |
-| `REGISTERED` | after `register`; also while a [bootstrap](bootstrap.md#the-lifecycle-stays-registered) is applied, which spec §5 calls `ONBOARDING` (provisional, #26) |
+| `REGISTERED` | after `register`, and through the whole [bootstrap](bootstrap.md#the-lifecycle-is-another-dimension), whose progress is in `onboarding.state` |
 | `BLOCKED` | `doctor` [proved](#what-doctor-records) drift: the checkout moved or disappeared, or the remote, node id or provisional status changed; or the policy of a configured project changed ([policy.md](policy.md)) |
 
 - There is no command to `READY`. The store refuses it, and a `CHECK` constraint forbids it in the database.
@@ -231,6 +231,7 @@ of their repository, not by separate files. What is done to one project does not
 
 **Projects without a remote** are weaker here. Their identity is `provisional` (spec §4): the path and the alias, and nothing in the repository itself. If you move one away
 and put another repository without a remote in its place, Greenlight takes it for the same project. A project with a remote is told apart by its GitHub node id.
+They can be registered, configured and onboarded, but they will **not be eligible for tickets** ([spec §5](spec/v1.md#eligibility-for-tickets)) while this limitation exists (#31).
 
 `register`, `doctor`, `config apply`, `bootstrap discover` and every form of `init` check the identity of the repository. `projects list`, `projects show`, `config show`, `config history`
 and `bootstrap status` only read what is stored about a project, chosen by its `project_id`.
