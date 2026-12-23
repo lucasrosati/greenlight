@@ -115,10 +115,13 @@ def git(repo, *args, ok=(0,)):
     return p
 
 
-def _touched(branch, since) -> bool:
-    """Whether any commit since then changed an artifact, on the branch or on one that was merged into it. Which of the two it
-    was cannot be told later: a merge can take the approved commit as its first parent and leave the edit on the other side."""
-    return bool(git(branch.repo, "log", "--format=", "--name-only", "--full-history", "-c", "--no-renames", f"{since}..{branch.head}", "--", *ARTIFACTS).stdout.strip())
+def _always_the_same(branch, since) -> bool:
+    """Whether every commit that comes after `since` and led to the branch has the artifacts of `since`. Not a question of diffs: a
+    merge can take an old file from a branch that never edited it, and another one can put the approved file back."""
+    commits = [since, *git(branch.repo, "rev-list", "--ancestry-path", f"{since}..{branch.head}").stdout.decode().split()]
+    asked = "".join(f"{c}:{path}\n" for c in commits for path in ARTIFACTS).encode()
+    answers = _run(["git", "-C", str(branch.repo), "cat-file", "--batch-check=%(objecttype) %(objectname)"], input=asked).stdout.decode().splitlines()
+    return len(answers) == len(commits) * len(ARTIFACTS) and all(a == answers[i % len(ARTIFACTS)] for i, a in enumerate(answers))
 
 
 def _not_only_added(branch, where) -> bool:
@@ -140,6 +143,11 @@ def _keeps_history(branch, what, needed):
     git(branch.repo, "cat-file", "-e", f"{branch.head}^{{commit}}")
     if not all(_descends(branch, commit) for commit in branch.seen):
         raise Unusable(f"the {what} no longer has a commit this host has seen")
+
+
+def _key(line) -> tuple:
+    """A public key without its comment, which is not part of it."""
+    return tuple(line.split()[:2])
 
 
 def _signed_by(data, signature, principal, keys) -> bool:
@@ -176,8 +184,8 @@ def entries(ledger, project_id, host) -> list[dict]:
         out.append(e)
         previous = record_hash(e)
     # only the last one: it names the one before it, and so on
-    gone = {key for keys in host.removed.values() for key in keys}
-    accepted = {who: [key for key in keys if key not in gone] for who, keys in host.accepted.items()}
+    gone = {_key(key) for keys in host.removed.values() for key in keys}
+    accepted = {who: [key for key in keys if _key(key) not in gone] for who, keys in host.accepted.items()}
     if out and not _signed_by(data, signature, out[-1]["approver"], accepted):
         if out[-1]["kind"] == "project-approval" and _signed_by(data, signature, out[-1]["approver"], host.removed):
             raise Ended("it was signed with a key that this host accepts no more")
@@ -190,6 +198,8 @@ def _still_true(approval, project, history, status, base, host):
     """Raise Ended for anything the approval names that is another thing now, or was in between."""
     if not history:
         raise Unusable("the configuration of the project is not known")
+    if {k: history[-1][k] for k in ("effective_config_hash", "policy_hash")} != {k: v for k, v in _config(project, history).items() if k != "revision"}:
+        raise Unusable("the record of the project and its configuration history disagree")
     if host.spec != host.highest_spec:
         raise Unusable("this host has already used a newer revision of the spec")
     operation, order = _in_force(status), [o["operation_id"] for o in status["operations"]]
@@ -210,7 +220,7 @@ def _still_true(approval, project, history, status, base, host):
     since = approval["artifacts"]["commit"]
     if not _descends(base, since):
         raise Ended("the approved commit is not in the history of the base branch")
-    if _touched(base, since):
+    if not _always_the_same(base, since):
         raise Ended("an approved artifact changed since, even if it changed back")
     planned = {f["path"]: f["after_sha256"] for f in operation["files"]}
     for path in ARTIFACTS:
@@ -249,7 +259,7 @@ def answer(project, history, status, ledger, base, host, verified_now, taking_wo
         if project["blocked_reasons"] or project["lifecycle"] not in (("READY",) if taking_work else ("REGISTERED", "READY")):
             raise Unusable(f"the project is {project['lifecycle']}")
         return "usable", hashes[-1]
-    except Unusable as e:
+    except (Unusable, OSError) as e:
         return "unusable", str(e)
     except Ended as e:
         return "ended", str(e)
@@ -263,15 +273,16 @@ class Run:
         kind, said = answer(project, history, status, ledger, base, host, verified_now, taking_work=True)
         if kind != "usable":
             raise Unusable(said)
-        self.approved_hash, self.ledger_commit, self.stopped = said, ledger.head, False
+        self.approved_hash, self.ledger_commit, self.stopped, self.started = said, ledger.head, False, False
 
     def may_start(self, effect, project, history, status, ledger, base, host, verified_now) -> bool:
         """Whether an external effect may start now. Closing what is open is always allowed; after one refusal nothing else is."""
         if effect in CLOSING:
-            return True
+            return effect != "reconcile" or self.started
         ledger = dataclasses.replace(ledger, seen=(*ledger.seen, self.ledger_commit))
         if answer(project, history, status, ledger, base, host, verified_now, taking_work=True) != ("usable", self.approved_hash):
             self.stopped = True
+        self.started |= not self.stopped
         return not self.stopped
 
 

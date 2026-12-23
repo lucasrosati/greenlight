@@ -42,7 +42,7 @@ The rules in detail, with the format of the record, are in the [spec](../spec/v1
 | Someone adds themselves as approver where the approvals are | the list is on the host |
 | A record is copied to another project, or a signature made for something else is used | the record names project and repository; the signature has its own namespace |
 | The approved state is left and restored: rollback and apply, another plan and its rollback, an edit and its revert, a spec that goes back, an approver who returns | read from what keeps its history: the operations since the last one the approver knew, the revision of the configuration, the base branch since the approved commit, the highest revision of the spec, the removed keys |
-| The base branch is rewritten, or moved forward to a merge that hides an edit | it has to be protected too, and descend from the last commit the host has seen; the history of everything merged counts |
+| The base branch is rewritten, or moved forward to a merge that hides an edit | it has to be protected too, and descend from the last commit the host has seen; every commit after the approved one, also of merged branches, has to have the approved files |
 | The ledger is replaced to get rid of a revocation | each entry names the repository of its ledger |
 | An entry is deleted, rewritten or hidden, by a pull request that breaks no rule, or an old state of the ledger is shown | chain of hashes, no commit of the branch that is not an addition, and the last commit each host has seen |
 | Two approvers act at the same time | the same number in the ledger: only one can be merged, and replacing it is a change |

@@ -234,6 +234,9 @@ class NotAffected(Case):
         """Also one that began before the approval, when the artifacts were not there yet."""
         self.w.git("branch", "old", "HEAD~1", cwd=self.repo)
         h = self.approved()
+        self.w.git("checkout", "-q", "old", cwd=self.repo)
+        self.w.git("merge", "-q", "--no-ff", "-m", "bring it up to date", "main", cwd=self.repo)
+        self.w.git("checkout", "-q", "main", cwd=self.repo)
         for branch in ("old", "new"):
             self.w.git("checkout", "-q", *(["-b"] if branch == "new" else []), branch, cwd=self.repo)
             (self.repo / f"{branch}.go").write_text("package main\n")
@@ -293,6 +296,18 @@ class Ends(Case):
             at = self.w.git("commit-tree", t, "-p", at, "-p", side, "-m", "merge", cwd=self.repo)
         self.w.git("reset", "-q", "--hard", at, cwd=self.repo)
         self.assertAnswer("ended", "artifact changed", h)
+
+    def test_an_old_file_that_a_merge_takes_and_another_puts_back(self):
+        """No commit edits it, and each merge agrees with one of its parents."""
+        self.w.git("branch", "old", "HEAD~1", cwd=self.repo)
+        h = self.approved()
+        approved = self.head()
+        old, good = self.w.git("rev-parse", "old^{tree}", cwd=self.repo), self.w.git("rev-parse", "HEAD^{tree}", cwd=self.repo)
+        first = self.w.git("commit-tree", old, "-p", approved, "-p", "old", "-m", "takes the old files", cwd=self.repo)
+        second = self.w.git("commit-tree", good, "-p", first, "-p", approved, "-m", "puts them back", cwd=self.repo)
+        for hidden in (second, self.w.git("commit-tree", good, "-p", approved, "-p", second, "-m", "hides both", cwd=self.repo)):
+            self.w.git("reset", "-q", "--hard", hidden, cwd=self.repo)
+            self.assertAnswer("ended", "artifact changed", h)
 
     def test_an_edit_that_is_not_committed_is_not_in_the_work(self):
         h = self.approved()
@@ -369,6 +384,7 @@ class Ends(Case):
         without = {"accepted": {BOB: self.allowed[BOB]}, "removed": {ALICE: self.allowed[ALICE]}}
         self.assertAnswer("ended", "accepts no more", h, host=without)
         self.assertAnswer("ended", "accepts no more", h, host={"removed": {ALICE: self.allowed[ALICE]}})  # listed again
+        self.assertAnswer("ended", "accepts no more", h, host={"removed": {ALICE: self.allowed[ALICE]}, "accepted": {ALICE: [f"{k} a new label" for k in self.allowed[ALICE]]}})
         self.assertAnswer("ended", "accepts no more", h, host={"removed": {ALICE: self.allowed[ALICE]}, "accepted": {ALICE: self.allowed[ALICE], BOB: self.allowed[ALICE]}})
         self.publish(self.revocation(2, h))
         self.assertAnswer("unusable", "not signed by an approver", h, host=without)  # nobody who counts revoked it, or approves now
@@ -416,10 +432,18 @@ class Unusable(Case):
             self.assertAnswer("unusable", "not verified now", h, verified_now=now)
         rec, _, status, *others = self.evidence(h)
         self.assertEqual(model.answer(rec, [], status, *others, taking_work=True)[0], "unusable")  # no history is no evidence of a change
+        other = [{**self.facts()[1][-1], "policy_hash": "sha256:" + "0" * 64}]
+        self.assertEqual(model.answer(rec, other, status, *others, taking_work=True), ("unusable", "the record of the project and its configuration history disagree"))
         given = self.evidence(h)
+        run = model.Run(*given)
+        with unittest.mock.patch.object(model.tempfile, "TemporaryDirectory", side_effect=PermissionError("no place to write")):
+            self.assertEqual(model.answer(*given, taking_work=True), ("unusable", "no place to write"))
+            self.assertFalse(run.may_start("push", *given))
+        self.assertFalse(run.may_start("push", *given))
         for failure in (FileNotFoundError(), subprocess.TimeoutExpired("git", 30)):
             with unittest.mock.patch.object(model.subprocess, "run", side_effect=failure):
                 self.assertEqual(model.answer(*given, taking_work=True), ("unusable", f"git did not run ({type(failure).__name__})"))
+        self.assertAnswer("unusable", "not verified now", h, project={"onboarding": {**self.record()["onboarding"], "state": "applied"}})
         self.assertEqual(self.answer(h), ("usable", h))
 
     def test_a_signature_that_was_damaged_is_not_an_end(self):
@@ -579,11 +603,14 @@ class AtTheSameTime(Case):
                 run = model.Run(*self.evidence(h))
                 self.assertFalse(run.may_start("push", *self.evidence(h, **stop)))
                 self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval
-                self.assertTrue(all(run.may_start(e, *self.evidence(h, **stop)) for e in ("reconcile", "take-back-credential", "release-lease")))
+                self.assertTrue(all(run.may_start(e, *self.evidence(h, **stop)) for e in ("take-back-credential", "release-lease")))
+                self.assertFalse(run.may_start("reconcile", *self.evidence(h)))  # nothing was started
                 self.assertTrue(model.Run(*self.evidence(h)))
         run = model.Run(*self.evidence(h))
+        self.assertTrue(run.may_start("push", *self.evidence(h)))
         self.publish(self.revocation(2, h))
         self.assertFalse(run.may_start("pull-request", *self.evidence(h)))
+        self.assertTrue(run.may_start("reconcile", *self.evidence(h)))
         with self.assertRaisesRegex(model.Unusable, "revoked"):
             model.Run(*self.evidence(h))
 
@@ -625,7 +652,7 @@ class Document(unittest.TestCase):
         flat = " ".join(SPEC_TEXT.split())
         for rule in ("**Only the last entry counts.**", "is the SHA-256 of the canonical record of the approval in use on this host, or `null`",
                      "to require a pull request and to refuse forced pushes and deletion, with nobody who can bypass it", "None implies another",
-                     "**Entries are only added.**", "a key that was removed is never accepted again", "This holds for **every** run, also one started by hand",
+                     "**Entries are only added.**", "a key that was removed is never accepted again, for anybody", "This holds for **every** run, also one started by hand",
                      "A newer approval is for the next claim, not for this run",
                      "Any of these ends an approval **for good**", "never in the configuration, the environment, the files or the process of a worker"):
             self.assertIn(rule, flat)
