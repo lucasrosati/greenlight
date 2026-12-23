@@ -50,7 +50,7 @@ class Text(unittest.TestCase):
         facts, problems = self.facts(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1})
         self.assertEqual(problems, [])
         criteria = [{"id": "AC1", "text": "It lists\nevery project."}, {"id": "AC2", "text": "It refuses the others."}]
-        self.assertEqual(facts, {"issue": {"number": 12, "node_id": "I_12"}, "depends_on": [],
+        self.assertEqual(facts, {"issue": {"number": 12, "node_id": "I_12"}, "repository": NODE, "depends_on": [],
                                  "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1},
                                  "acceptance_criteria": {"ids": ["AC1", "AC2"], "hash": policy.digest(criteria)}})
 
@@ -110,7 +110,7 @@ class Text(unittest.TestCase):
                      "\\`<!-- x -->\\`", "`a\\`<!-- x -->`", "`\na`<!-- x -->`", "- a\n  ```\n<!-- x -->\n  ```", "``a` <!-- x --> `b`", "<https://e.invalid/`> <!-- x --> `"):
             with self.subTest(text):
                 self.refused("HTML", body=body(before=text + "\n\n"))
-        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y", "[a\\]b]: /x 'hidden'", "[a\nb]: /x", "[`a]: /x '`'", "[a\n`b]: /x '`'"):
+        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y", "[a\\]b]: /x 'hidden'", "[a\nb]: /x", "[`a]: /x '`'", "[a\n`b]: /x '`'", "[a\\]\n`b]: /x '`'"):
             with self.subTest(text):
                 self.refused("does not show", body=body(before=text + "\n\n"))
         for c in ("\u200b", "\u202e", "\u2066", "\u00ad", "\U000e0041", "\x1b", "\x00", "\x7f", "\u2028", "\u3164", "\ufe01", "\U000e0100", "\ue000", "\r", "\u034f", "\u17b4", "\u180b", "&#x200b;", "&zwnj;", "\u200d", "\ufe0f", "\u2764\ufe0f\ufe0f"):
@@ -556,7 +556,7 @@ class Eligible(Case):
     def test_what_is_not_a_ticket(self):
         given = self.everything_approved()
         for words, approval, changes in (("CLOSED", {}, {"state": "CLOSED"}), ("no section", {"ticket_approval": ("failed", "text of the Issue")}, {"body": "x"}),
-                                         ("another repository", {}, {"repository": {"id": "R_other"}})):
+                                         ("another repository", {"ticket_approval": ("failed", "the repository")}, {"repository": {"id": "R_other"}})):
             with self.subTest(words):
                 self.say(issue(**changes))
                 rc, out = self.check(self.sources(), given["ready"])

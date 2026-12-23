@@ -336,7 +336,7 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
             for name, same in what:
                 if not same:
                     raise Ended(f"the {name} is not the approved one")
-        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
+        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY} and last["repository"]["node_id"] == facts["repository"]), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
         if now["edits"] > then["edits"] or now["renames"] > then["renames"]:
             raise Ended("the Issue was edited since, even if it was changed back")
         if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):  # an older state of it: its text says nothing about now

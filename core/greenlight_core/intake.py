@@ -69,7 +69,7 @@ _INNER_FENCE = re.compile(rf"{_INSIDE}+(?:`{{3}}|~{{3}})")  # it ends where the 
 _HEADING = re.compile(rf"({_INSIDE}*)#{{1,6}}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
 _UNDERLINE = re.compile(rf"{_INSIDE}*?(?:=+|-+)[ \t]*")
 _ITEM = re.compile(r" {0,3}(?:[*+-]|[0-9]+[.)]|>|#{1,6})[ \t]")
-_LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:[^\]]*$|.*\]:)")
+_LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:(?:\\.|[^\]\\])*$|.*\]:)")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
 _LINK = re.compile(r"<https?://")
@@ -190,7 +190,7 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
         found[name] = same[0] if len(same) == 1 else None
     criteria = [] if found["Acceptance criteria"] is None else _criteria(found["Acceptance criteria"], problems)
     depends = [] if found["Depends on"] is None else _depends_on(found["Depends on"], issue["number"], problems)
-    return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "depends_on": depends,
+    return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "repository": issue["repository"]["id"], "depends_on": depends,
             "specification": {"hash": policy.digest({"title": issue["title"], "body": issue["body"]}), "edits": issue["userContentEdits"]["totalCount"],
                               "renames": issue["timelineItems"]["totalCount"]},
             "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, problems
