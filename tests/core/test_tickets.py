@@ -780,13 +780,14 @@ class Tools(Case):
 
     def test_a_commit_graph_that_lies_is_not_asked(self):
         """The file is a cache in the clone. Whoever can write there could leave a commit out of the history."""
-        head, before = self.head(), self.w.git("rev-parse", "HEAD~1", cwd=self.repo)
+        head = self.commit("one more")
+        middle, before = (self.w.git("rev-parse", f"HEAD~{n}", cwd=self.repo) for n in (1, 2))
         self.w.git("commit-graph", "write", "--reachable", cwd=self.repo)
         graph = self.repo / ".git/objects/info/commit-graph"
         data = bytearray(graph.read_bytes())
         at = {bytes(data[i:i + 4]): int.from_bytes(data[i + 4:i + 12], "big") for i in range(8, 8 + 12 * data[6], 12)}  # its table of chunks
         names = [bytes(data[i:i + 20]).hex() for i in range(at[b"OIDL"], at[b"CDAT"], 20)]
-        parent = at[b"CDAT"] + 36 * names.index(head) + 20
+        parent = at[b"CDAT"] + 36 * names.index(middle) + 20
         data[parent:parent + 4] = (0x70000000).to_bytes(4, "big")  # no parent
         graph.chmod(0o644)
         graph.write_bytes(data)
