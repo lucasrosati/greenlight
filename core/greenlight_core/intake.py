@@ -1,0 +1,224 @@
+"""One GitHub Issue as a ticket (B1; spec v1 §7): asked for, validated, and what it depends on. Only reads.
+
+GitHub is asked by the node id of the registered repository, so the answer cannot be about another one. The text of an Issue is
+untrusted: it says what the work is and what has to come first, and nothing here acts on it, runs it or repeats it.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import unicodedata
+
+from . import approvals, executables, gitio, identity, policy, strictjson
+
+MAX_DEPENDENCIES = 50
+
+_TICKET = """query($repo:ID!,$ref:String!,$n:Int!){node(id:$repo){... on Repository{id ref(qualifiedName:$ref){target{__typename oid}}
+ticket:issueOrPullRequest(number:$n){__typename ... on Issue{id number title body state repository{id} userContentEdits(first:1){totalCount}
+timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:1){totalCount} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
+_DEPENDENCY = """i%d:issueOrPullRequest(number:%d){__typename ... on Issue{number state stateReason closedByPullRequestsReferences(first:50,includeClosedPrs:true)
+{totalCount nodes{merged baseRefName baseRepository{id} mergeCommit{oid}}}}}"""
+
+_ID, _COUNT, _NONE = {"id": str}, {"totalCount": int}, type(None)
+_ISSUE = {"__typename": str, "id": str, "number": int, "title": str, "body": str, "state": str, "repository": _ID, "userContentEdits": _COUNT, "timelineItems": _COUNT,
+          "blockedBy": {"totalCount": int, "nodes": [{"number": int, "repository": _ID}]}}
+_CLOSED = {"__typename": str, "number": int, "state": str, "stateReason": (str, _NONE), "closedByPullRequestsReferences": {"totalCount": int, "nodes": list}}
+
+
+class Unanswered(RuntimeError):
+    """GitHub gave no answer, or not all of it. That is not a fact about the Issue."""
+
+
+# ------------------------------------------------------------------------------------------ asking
+def ask(query, variables, env) -> dict:
+    """The `node` of a GraphQL query. What GitHub says does not exist is None in it; any other error is no answer."""
+    try:
+        p = executables.run("gh", ["api", "--hostname", "github.com", "graphql", "--input", "-"], identity.gh_env(env), capture_output=True, encoding="utf-8", errors="replace",
+                            timeout=30, input=strictjson.dumps({"query": query, "variables": variables}))
+        answer = strictjson.loads(p.stdout)
+        node, errors = answer["data"]["node"], answer.get("errors", [])
+        missing = {e["path"][1] for e in errors if e["type"] == "NOT_FOUND" and len(e["path"]) == 2 and e["path"][0] == "node"}
+        whole = isinstance(node, dict) and len(missing) == len(errors) and missing == {k for k, v in node.items() if v is None} and (p.returncode == 0 or errors)
+    except executables.ProgramError as e:
+        raise Unanswered(str(e)) from None
+    except (subprocess.TimeoutExpired, ValueError, LookupError, TypeError, AttributeError):
+        whole = False
+    if not whole:
+        raise Unanswered("GitHub gave no answer, or an incomplete one")
+    return node
+
+
+def read(rec, number, env) -> tuple[str, dict | None]:
+    """(the commit of the base branch, the Issue or None when there is none) as GitHub has them now."""
+    node = ask(_TICKET, {"repo": rec["repo"]["node_id"], "ref": f"refs/heads/{rec['base_branch']}", "n": number}, env)
+    issue = node.get("ticket")
+    if not (approvals.fits(node, {"id": str, "ref": {"target": {"__typename": str, "oid": str}}, "ticket": (dict, _NONE)}) and node["id"] == rec["repo"]["node_id"]
+            and node["ref"]["target"]["__typename"] == "Commit" and approvals.COMMIT.fullmatch(node["ref"]["target"]["oid"])
+            and (issue is None or issue == {"__typename": "PullRequest"} or approvals.fits(issue, _ISSUE) and (issue["__typename"], issue["number"]) == ("Issue", number))):
+        raise Unanswered("GitHub gave no answer, or an incomplete one")
+    return node["ref"]["target"]["oid"], issue
+
+
+# ------------------------------------------------------------------------------------------ the text
+_FENCE = re.compile(r"(`{3,})[^`]*|(~{3,}).*")  # only at the start of a line: one inside a list ends where the list does
+_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
+_DEFINITION = re.compile(r"[\s>*+\-0-9.)]*\[[^\]]+\]:")  # of a link or a footnote; often used as a comment
+_CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
+_DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
+_SHOWN = {"\n", "\t", "\u200d", "\ufe0f"}  # the last two join and colour emoji
+
+
+def _invisible(c) -> bool:
+    return c not in _SHOWN and (unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp") or c in "\u115f\u1160\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e"
+                                or "\U000e0100" <= c <= "\U000e01ef")
+
+
+def _split(body):
+    """(lines that are not code, {heading in lower case: the content of each section with that name})."""
+    text, sections, content, fence = [], {}, [], None
+    for line in body.split("\n"):
+        mark = _FENCE.fullmatch(line)
+        if fence is None and mark:
+            fence = mark[1] or mark[2]
+        elif fence is not None:
+            if re.fullmatch(rf"{fence[0]}{{{len(fence)},}}[ \t]*", line):
+                fence = None
+        else:
+            text.append(line)
+            if heading := _HEADING.fullmatch(line):
+                content = []
+                sections.setdefault(heading[1].casefold(), []).append(content)
+                continue
+        content.append(line)
+    return text, sections
+
+
+def _without_code(lines):
+    """The lines without `code`, unless a backtick anywhere leaves a doubt about where code begins and ends."""
+    out = [_SPAN.sub("", line) for line in lines]
+    return lines if any("`" in line for line in out) or any("\\`" in line for line in lines) else out
+
+
+def _criteria(lines, problems) -> list[dict]:
+    out = []
+    for line in filter(str.strip, lines):
+        if m := _CRITERION.fullmatch(line.rstrip()):
+            if m[1] in (c["id"] for c in out):
+                problems.append(f"{m[1]} is there twice")
+            out.append({"id": m[1], "text": m[2]})
+        elif out and line[0] in " \t":
+            out[-1]["text"] += "\n" + line.strip()
+        else:
+            problems.append("a line under Acceptance criteria is not a criterion (- AC1 text)")
+            return []
+    if not out:
+        problems.append("it has no acceptance criteria")
+    return out
+
+
+def _depends_on(lines, number, problems) -> list[int]:
+    items = [_DEPENDS.fullmatch(line.rstrip()) for line in filter(str.strip, lines)]
+    if None in items:
+        problems.append("a line under Depends on is not a dependency (- #12, an Issue of the same repository, or - none)")
+        return []
+    numbers = [int(m[1]) for m in items if m[1]]
+    if not items:
+        problems.append("it does not say what it depends on (- none, when it is nothing)")
+    if len(numbers) != len(items) and len(items) > 1:
+        problems.append("it depends on none and something")
+    problems += [f"#{n} is there twice" for n in sorted({n for n in numbers if numbers.count(n) > 1})]
+    if number in numbers:
+        problems.append("it depends on itself")
+    if len(numbers) > MAX_DEPENDENCIES:
+        problems.append(f"it has too many dependencies (more than {MAX_DEPENDENCIES})")
+    return numbers
+
+
+def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
+    """(what an approval of this ticket names, and its dependencies; or None, why it is not a ticket). Never quotes it."""
+    if issue is None:
+        return None, ["there is no such Issue"]
+    if issue["__typename"] != "Issue":
+        return None, ["it is a pull request, not an Issue"]
+    problems = []
+    if repository is not None and issue["repository"]["id"] != repository:
+        problems.append("it is in another repository now")
+    if issue["state"] != "OPEN":
+        problems.append(f"it is {'CLOSED' if issue['state'] == 'CLOSED' else 'not open'}")
+    if not issue["title"].strip():
+        problems.append("it has no title")
+    body = issue["body"].replace("\r\n", "\n")
+    if any(map(_invisible, issue["title"] + body)):
+        problems.append("it has invisible or control characters")
+    text, sections = _split(body)
+    if any(_HTML.search(line) for line in _without_code(text)):
+        problems.append("it has HTML outside of code, which the page may not show")
+    if any(_DEFINITION.match(line) for line in text):
+        problems.append("it has a link or footnote definition, which the page does not show")
+    found = {}
+    for name in ("Acceptance criteria", "Depends on"):
+        same = sections.get(name.casefold(), [])
+        if len(same) != 1:
+            problems.append(f"it has {'more than one' if same else 'no'} section {name}")
+        found[name] = same[0] if len(same) == 1 else None
+    criteria = [] if found["Acceptance criteria"] is None else _criteria(found["Acceptance criteria"], problems)
+    depends = [] if found["Depends on"] is None else _depends_on(found["Depends on"], issue["number"], problems)
+    if problems:
+        return None, problems
+    return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "depends_on": depends,
+            "specification": {"hash": policy.digest({"title": issue["title"], "body": issue["body"]}), "edits": issue["userContentEdits"]["totalCount"],
+                              "renames": issue["timelineItems"]["totalCount"]},
+            "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, []
+
+
+# ------------------------------------------------------------------------------------------ what comes first
+def dependencies(rec, ticket, issue, commit, env) -> tuple[list[str], list[str]]:
+    """(why a dependency is not met, what could not be told) for a ticket whose work would start from `commit`."""
+    wrong, unknown, own = [], [], rec["repo"]["node_id"]
+    blocks = issue["blockedBy"]
+    if len(blocks["nodes"]) < blocks["totalCount"]:
+        unknown.append("not all of the Issues that block it were read")
+    if any(b["repository"]["id"] != own for b in blocks["nodes"]):
+        wrong.append("an Issue of another repository blocks it")
+    numbers = sorted({*ticket["depends_on"], *(b["number"] for b in blocks["nodes"] if b["repository"]["id"] == own)})
+    if not numbers:
+        return wrong, unknown
+    try:
+        found = ask("query($repo:ID!){node(id:$repo){... on Repository{%s}}}" % " ".join(_DEPENDENCY % (n, n) for n in numbers), {"repo": own}, env)
+        if found.keys() != {f"i{n}" for n in numbers}:
+            raise Unanswered("GitHub gave no answer, or an incomplete one")
+    except Unanswered as e:
+        return wrong, [*unknown, f"its dependencies: {e}"]
+    for n in numbers:
+        no, untold = _unmet(rec, found[f"i{n}"], n, commit, env)
+        wrong += [f"#{n} {no}"] if no else []
+        unknown += [f"#{n}: {untold}"] if untold else []
+    return wrong, unknown
+
+
+def _unmet(rec, dep, number, commit, env) -> tuple[str | None, str | None]:
+    """(why it is not met, why that cannot be told); (None, None) when it is met."""
+    if dep is None:
+        return "does not exist", None
+    if dep == {"__typename": "PullRequest"}:
+        return "is a pull request, not an Issue", None
+    pull = {"merged": bool, "baseRefName": str, "baseRepository": (dict, _NONE), "mergeCommit": (dict, _NONE)}
+    if not approvals.fits(dep, _CLOSED) or dep["number"] != number or not approvals.fits(dep["closedByPullRequestsReferences"]["nodes"], [pull]):
+        return None, "GitHub gave an incomplete answer"
+    if dep["state"] != "CLOSED":
+        return "is open", None
+    if dep["stateReason"] != "COMPLETED":
+        return "was closed, but not as completed", None
+    pulls = dep["closedByPullRequestsReferences"]
+    merges = [p["mergeCommit"]["oid"] for p in pulls["nodes"] if p["merged"] and p["baseRefName"] == rec["base_branch"] and p["baseRepository"] == {"id": rec["repo"]["node_id"]}
+              and approvals.fits(p["mergeCommit"], {"oid": str}) and approvals.COMMIT.fullmatch(p["mergeCommit"]["oid"])]
+    try:
+        if any(approvals.descends(rec["checkout_root"], commit, m, env) for m in merges):
+            return None, None
+    except (gitio.GitError, executables.ProgramError):
+        return None, "whether its merge is in the commit the work would start from cannot be told"
+    if len(pulls["nodes"]) < pulls["totalCount"]:
+        return None, "not all of its pull requests were read"
+    return ("was merged, but that is not in the commit the work would start from" if merges else f"was closed by no pull request merged into {rec['base_branch']}"), None

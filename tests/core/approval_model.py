@@ -10,6 +10,7 @@ the one of the approvals and the base branch of the project; and what the host k
 import dataclasses
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 
@@ -223,6 +224,8 @@ def _still_true(approval, project, history, status, base, host):
             raise Ended(f"the {what} is not the approved one")
     _keeps_history(base, "base branch", KEEPS_HISTORY)
     since = approval["artifacts"]["commit"]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", since):  # a name could be of another commit tomorrow
+        raise Unusable("the approved commit is not named by its whole hash")
     if not _descends(base, since):
         raise Ended("the approved commit is not in the history of the base branch")
     if not _always_the_same(base, since):

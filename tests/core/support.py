@@ -32,6 +32,34 @@ GH_SHIM = textwrap.dedent('''\
             sys.exit(0)
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
+    # exactly: a GraphQL query on stdin; SHIM_GITHUB is a file with {node id: {"id", "ref", "issues": {number: ...}}}
+    if a == ["api", "--hostname", "github.com", "graphql", "--input", "-"] and os.environ.get("SHIM_GITHUB"):
+        import re
+        asked = json.load(sys.stdin)
+        query, v = asked["query"], asked["variables"]
+        if "mutation" in query:
+            sys.exit(97)
+        world = json.load(open(os.environ["SHIM_GITHUB"]))
+        if "raw" in world:
+            print(world["raw"])
+            sys.exit(world.get("exit", 0))
+        repo, errors = world.get(v["repo"]), []
+        def issue(alias, number, fields):
+            found = repo["issues"].get(str(number))
+            if found is None:
+                errors.append({"type": "NOT_FOUND", "path": ["node", alias], "message": "Could not resolve"})
+                return None
+            return {"__typename": found["__typename"], **({k: found[k] for k in fields} if found["__typename"] == "Issue" else {})}
+        if repo is None:
+            node = None
+        elif "n" in v:
+            node = {"id": repo["id"], "ref": repo["ref"], "ticket": issue("ticket", v["n"], ["id", "number", "title", "body", "state", "repository",
+                                                                                          "userContentEdits", "timelineItems", "blockedBy"])}
+        else:
+            node = {alias: issue(alias, number, ["number", "state", "stateReason", "closedByPullRequestsReferences"])
+                    for alias, number in re.findall(r"(\w+):issueOrPullRequest\(number:(\d+)\)", query)}
+        print(json.dumps({"data": {"node": node}, **({"errors": errors} if errors else {})}))
+        sys.exit(1 if errors else 0)
     if os.environ.get("SHIM_REFUSED"):
         with open(os.environ["SHIM_REFUSED"], "a") as f:
             f.write(" ".join(a) + "\\n")

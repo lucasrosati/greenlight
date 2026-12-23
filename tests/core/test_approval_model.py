@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -16,17 +17,35 @@ import unittest
 import unittest.mock
 
 import approval_model as model
-from greenlight_core import strictjson
+from greenlight_core import approvals, strictjson
 from support import ROOT
 from test_integrity import VALIDATOR
 from test_onboarding import APPLY, HALFWAY, Base, Faults, forked
 
-SPEC = {"version": 1, "revision": 3}
+SPEC = {"version": 1, "revision": 4}
 SPEC_TEXT = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 ALICE, BOB, WORKER = 1001, 1002, 9001  # GitHub user ids, all made up
 PROTECTED = {"rules": ["pull_request", "non_fast_forward", "deletion"], "bypass": []}
 LEDGER = "R_synthetic_approvals"
 BASE = {"rules": ["non_fast_forward", "deletion"], "bypass": []}
+_model_answer = model.answer
+
+
+def _same_answer(*given, **kw):
+    """What the model says, only if the core says the same for the same reason (B1). Every case of this module asks through here."""
+    said = _model_answer(*given, **kw)
+    core = approvals.project(*given, **kw, env=dict(os.environ), tmp=tempfile.gettempdir())
+    assert core == said or core[0] == said[0] == "unusable" and core[1].startswith("git ") and said[1].startswith("git "), f"the core says {core}, the model {said}"
+    _same_answer.count += 1
+    return said
+
+
+_same_answer.count = 0
+
+
+def setUpModule():
+    model.answer = _same_answer  # also for the runs of the model
+    unittest.addModuleCleanup(setattr, model, "answer", _model_answer)
 
 
 class Case(Base):
@@ -190,6 +209,14 @@ class Record(Case):
         self.assertAnswer("unusable", "there is no approval")
         self.publish({**record, "project_id": other})
         self.assertAnswer("unusable", "does not follow")
+
+    def test_the_commit_is_named_by_its_whole_hash(self):
+        record = self.draft()
+        for name in ("HEAD", "main", record["artifacts"]["commit"][:12], record["artifacts"]["commit"] + "\n"):
+            with self.subTest(name):
+                self.empty()
+                self.publish({**record, "artifacts": {**record["artifacts"], "commit": name}})
+                self.assertAnswer("unusable", "not named by its whole hash")
 
     def test_its_name_is_its_number(self):
         self.publish(self.draft(), name="1.json")
@@ -396,8 +423,8 @@ class Ends(Case):
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
         self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
-        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 4}, "highest_spec": {**SPEC, "revision": 4}})
-        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 4}})  # going back to 3 does not lower it
+        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 5}, "highest_spec": {**SPEC, "revision": 5}})
+        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 5}})  # going back to 4 does not lower it
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
 
@@ -485,8 +512,9 @@ class Unusable(Case):
 
     def test_a_signature_that_was_damaged_is_not_an_end(self):
         h = self.approved()
-        real = model._signed_by
-        with unittest.mock.patch.object(model, "_signed_by", lambda data, signature, *a: real(data, signature[:-40], *a)):
+        def damaged(of):
+            return unittest.mock.patch.object(of, "_signed_by", lambda data, signature, *a, real=of._signed_by: real(data, signature[:-40], *a))
+        with damaged(model), damaged(approvals):
             self.assertAnswer("unusable", "not signed by an approver", h)
         self.assertEqual(self.answer(h), ("usable", h))
 
@@ -738,14 +766,20 @@ class Document(unittest.TestCase):
             self.assertIn(rule, flat)
 
 
-class NotImplemented(Case):
-    """Nothing of this is in Greenlight."""
+class OnlyVerified(Case):
+    """Greenlight verifies approvals. It makes none, and takes none into use."""
 
-    def test_the_core_knows_nothing_of_it(self):
+    def test_the_core_is_not_the_model_and_never_signs(self):
         for f in (ROOT / "core").rglob("*.py"):
             text = f.read_text(encoding="utf-8")
-            for word in ("approval_model", model.NAMESPACE, "project-approval", "ssh-keygen"):
+            for word in ("import approval_model", '"sign"', "PRIVATE KEY"):
                 self.assertNotIn(word, text, f.name)
+        self.assertEqual((approvals.SPEC, approvals.record_hash(self.draft())), (SPEC, model.record_hash(self.draft())))
+
+    def test_the_cases_ask_the_core_too(self):
+        before = _same_answer.count
+        self.approved()
+        self.assertEqual(_same_answer.count, before + 1)
 
     def test_a_usable_approval_changes_nothing_here(self):
         self.approved()

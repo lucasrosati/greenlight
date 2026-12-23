@@ -1,10 +1,10 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
 2 usage or environment (no config, unsupported Python, state inside a repository, unsafe state file, a missing
-or untrusted git or gh, an identity or a policy that could not be checked, a write that failed).
+or untrusted git or gh, an identity, a policy or a requirement that could not be checked, a write that failed).
 Registration is explicit per project. Nothing here makes a project READY or approves a configuration.
 """
 from __future__ import annotations
@@ -17,8 +17,9 @@ import re
 import shlex
 import sqlite3
 import sys
+import tempfile
 
-from . import VERSION, bootstrap, canon, executables, gitio, identity, onboarding, paths, policy, registry, schema, statefiles, strictjson
+from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, onboarding, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
 POLICY = SCHEMAS.parents[1] / "policy"
@@ -40,6 +41,12 @@ def _profile(value):
     if not m:
         raise argparse.ArgumentTypeError("profile must be <name>@<version>, for example cli@1")
     return m.group(1), int(m.group(2))
+
+
+def _issue(value):
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
+        raise argparse.ArgumentTypeError("the Issue is named by its number, for example 12")
+    return int(value)
 
 
 def _plan_hash(value):
@@ -497,14 +504,14 @@ def _evidence(seen, incomplete):
     return wrong, unread
 
 
-def _configuration(store, home, validator, rec, inputs):
+def _configuration(conn, home, validator, rec, inputs):
     """(why the applied configuration is not the current one, what could not be checked). Each input on its own."""
     if inputs is None:
         return ["no configuration is applied"], []
     wrong, unknown = policy.drift(validator, POLICY, inputs)
     unknown = [unknown] if unknown else []
     try:  # what was applied, against every document ever used on this host
-        registry.next_config(store.db, validator, rec["project_id"], {k: inputs[k] for k in ("global", "profile")}, inputs["overrides"])
+        registry.next_config(conn, validator, rec["project_id"], {k: inputs[k] for k in ("global", "profile")}, inputs["overrides"])
     except registry.InconsistentRecord:
         raise
     except (policy.PolicyError, registry.RegistryError) as e:
@@ -532,7 +539,7 @@ def cmd_init_verify(a, env, home, validator):
             raise bootstrap.BootstrapError(f"there is {_unfinished(pending)}")
         if not stack:
             raise bootstrap.BootstrapError("no bootstrap plan is applied to this project")
-        reasons, unverified = _configuration(store, home, validator, rec, inputs)
+        reasons, unverified = _configuration(store.db, home, validator, rec, inputs)
         reasons += [f"the project is BLOCKED: {b}" for b in rec["blocked_reasons"]]
         seen = []
         try:
@@ -568,7 +575,8 @@ def cmd_init(a, env, home, validator):
     return run(a, env, home, validator)
 
 
-def cmd_bootstrap_status(a, env, home, validator):
+def _status(rec, ops, pending):
+    """What of the operations is printed, and what an approval is compared with."""
     def shown(op):
         plan = op["manifest"] and op["manifest"]["plan"]
         return {**{k: op[k] for k in ("operation_id", "kind", "plan_hash", "undoes", "actor", "started_at", "finished")},
@@ -576,19 +584,69 @@ def cmd_bootstrap_status(a, env, home, validator):
                 "profile": plan and plan["profile"], "config": plan and plan["config"]["proposed"],
                 "files": plan and [{k: f[k] for k in ("path", "action", "change", "before_sha256", "after_sha256")} for f in plan["files"]]}
 
+    return {"onboarding": rec["onboarding"]["state"], "plan_hash": rec["onboarding"]["plan_hash"], "approved": rec["config"]["approved_hash"] is not None,
+            "pending": pending and pending["operation_id"], "operations": [shown(op) for op in ops]}
+
+
+def cmd_bootstrap_status(a, env, home, validator):
     with _snapshot(home, a.project) as conn:
         rec, inputs = registry.load_one(conn, validator, a.project)
         ops, _, pending = registry.load_operations(conn, rec)
     o = rec["onboarding"]
     out = {**_summary(rec), "configured": inputs is not None, "effective_config_hash": rec["config"]["effective_config_hash"],
-           "onboarding": o["state"], "plan_hash": o["plan_hash"], "approved": rec["config"]["approved_hash"] is not None,
-           "pending": pending and pending["operation_id"], "operations": [shown(op) for op in ops]}
+           **_status(rec, ops, pending)}
     _print(out, a.json) if a.json else print("\n".join([
         f"'{rec['alias']}' {rec['lifecycle']}", f"configuration applied: {out['effective_config_hash'] or 'no'}", f"onboarding: {o['state']}",
         f"approved: {'yes' if out['approved'] else 'no'}",
         *(line for op in ops for line in (f"{op['started_at']} {op['kind']} {op['plan_hash']}: {'finished' if op['finished'] else 'UNFINISHED'}",
                                           *(f"  {status} {step}" for step, status in op["last"].items() if step != "operation")))]))
     return 0
+
+
+def _onboarded(rec, commit, env, tmp):
+    """What `init --verify` asks of the files, asked of a commit."""
+    try:
+        gitio.read(["cat-file", "-e", f"{commit}^{{commit}}"], rec["checkout_root"], env)
+    except (gitio.GitError, executables.ProgramError) as e:
+        return eligibility.Found((), [f"the commit {commit} of {rec['base_branch']} is not in the checkout ({e}): run git fetch there, Greenlight does not"])
+    incomplete, seen = bootstrap.inspect_commit(rec, commit, env, tmp)
+    if incomplete and not seen:
+        return eligibility.Found((), incomplete)
+    wrong, unread = _evidence(seen, bool(incomplete))
+    return eligibility.Found(wrong, [*incomplete, *(f"{path} cannot be read" for path in unread)])
+
+
+def cmd_tickets_check(a, env, home, validator):
+    """Say whether work could be taken for one Issue now, and why not. Takes none, and writes nothing."""
+    roots = load_roots(home, env)
+    unseen = eligibility.Found((), ["not looked at: the identity of the project is not proved"])
+    found, commit, issue, ticket = dict.fromkeys(("onboarding", "issue", "dependencies"), unseen), None, None, None
+    with _snapshot(home, a.project) as conn, tempfile.TemporaryDirectory(prefix="greenlight-plan-", dir=registry.private_tmp(home)) as tmp:
+        rec, inputs = registry.load_one(conn, validator, a.project)
+        ops, _, pending = registry.load_operations(conn, rec)
+        history = registry.config_history(conn, validator, rec["project_id"])
+        found["configuration"] = eligibility.Found(*_configuration(conn, home, validator, rec, inputs))
+        reasons, unverified = identity.recheck(rec, roots, home, env)
+        if rec["repo"]["provisional"]:
+            reasons.append("its identity is provisional: without a remote, nothing tells its repository from another one put in its place (#31)")
+        found["identity"] = eligibility.Found(reasons, [unverified] if unverified else [])
+        if found["identity"].met:
+            try:
+                commit, issue = intake.read(rec, a.issue, env)
+            except intake.Unanswered as e:
+                found.update(dict.fromkeys(("onboarding", "issue", "dependencies"), eligibility.Found((), [str(e)])))
+            else:
+                found["onboarding"] = _onboarded(rec, commit, env, tmp)
+                ticket, problems = intake.facts(issue, rec["repo"]["node_id"])
+                found["issue"] = eligibility.Found(problems)
+                found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if ticket else eligibility.Found((), ["not looked at: it is not a ticket"])
+        out = eligibility.decide(rec, history, _status(rec, ops, pending), commit, ticket, found, eligibility.sources(), env, tmp)
+    note = "this is about now: no work was taken, and the answer is stored nowhere"
+    out = {**_summary(rec), "issue": a.issue, **out, "note": note, "writes": "none"}
+    _print(out, a.json) if a.json else print("\n".join([
+        f"ticket #{a.issue} of '{rec['alias']}': {'eligible' if out['eligible'] else 'not eligible'}",
+        *(f"  {r['state']:<8} {r['requirement']}" + (f": {'; '.join(r['reasons'])}" if r["reasons"] else "") for r in out["requirements"]), note]))
+    return 0 if out["eligible"] else 1 if any(r["state"] == "failed" for r in out["requirements"]) else 2
 
 
 def _files(files):
@@ -650,6 +708,13 @@ def build_parser():
     bs.add_argument("--project", required=True, help="alias or project_id")
     bs.add_argument("--json", action="store_true")
     bs.set_defaults(fn=cmd_bootstrap_status)
+    t = sub.add_parser("tickets", help="GitHub Issues as tickets, read-only")
+    tsub = t.add_subparsers(dest="tcmd", required=True)
+    tc = tsub.add_parser("check", help="whether work could be taken for an Issue now, and why not; takes none and writes nothing")
+    tc.add_argument("--project", required=True, help="alias or project_id")
+    tc.add_argument("--issue", required=True, type=_issue, metavar="NUMBER")
+    tc.add_argument("--json", action="store_true")
+    tc.set_defaults(fn=cmd_tickets_check)
     i = sub.add_parser("init", help="the bootstrap plan of a registered project: show, apply, undo, verify")
     i.add_argument("--project", required=True, help="alias or project_id")
     what = i.add_mutually_exclusive_group(required=True)

@@ -60,8 +60,11 @@ by the operator) at every write of an apply and of a rollback, each followed by 
 overrides of the others are compared byte by byte, also with real concurrent processes and with one project killed at every write.
 `test_lifecycle.py` keeps the spec, the contract and the core in agreement about lifecycle and onboarding (ADR-0006), and lists what a valid
 `READY` record does not prove.
-`approval_model.py` is the approval of a project (ADR-0007) as a small program that Greenlight does not use, and `test_approval_model.py` its cases, with throwaway
+`approval_model.py` is the approval of a project (ADR-0007) as a small program that Greenlight does not use, and `test_approval_model.py` its cases, which also ask the core and want the same answer for the same reason, with throwaway
 keys and local repositories: what ends an approval, what only stops it, what does not affect it, and what happens at the same time.
+
+`test_tickets.py` covers [tickets.md](tickets.md): the text of an Issue, its approval, dependencies, and the whole answer. GitHub is the `gh` shim. An "eligible" answer needs a ledger and a
+`READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash

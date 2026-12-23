@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import stat
+import tempfile
 import tomllib
 import typing
 
@@ -741,6 +742,56 @@ def inspect(rec, fd, env) -> tuple[list[str], list[Seen]]:
         seen = artifacts(fd, commands, rec["base_branch"])
         _replaced(fd, rec["checkout_root"])
     return unread, seen
+
+
+def _lay_out(rec, commit, env, d):
+    """The first levels of a commit as files in the empty directory `d`: names and types, and the content of what discovery reads.
+
+    No checkout: that would run the filters the repository configures, and trust what is in it now.
+    """
+    listing = gitio.read(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit], rec["checkout_root"], env)[1]
+    content = []
+    for line in os.fsdecode(listing).split("\0")[:-1]:
+        meta, _, path = line.partition("\t")
+        mode, kind, oid, size = meta.split()
+        parts = path.split("/")
+        if any(p in ("", ".", "..") or p.lower() == ".git" for p in parts):
+            raise BootstrapError("the commit has a path that no checkout can have")
+        if len(parts) > MAX_DEPTH + 2:  # App.xcodeproj/project.pbxproj in the deepest directory
+            continue
+        at = d / path
+        if kind != "blob":  # a directory, or a submodule, which is another repository
+            at.mkdir(mode=0o700)
+        elif mode == "120000":
+            content.append((oid, at.symlink_to))
+        else:
+            with open(at, "xb") as f:
+                if int(size) > MAX_BYTES:
+                    f.truncate(MAX_BYTES + 1)  # to be found too large
+                elif _project_file(at.name) or at.name in ("AGENTS.md", "CLAUDE.md", "project.pbxproj"):
+                    content.append((oid, at.write_bytes))
+    # links last: nothing is written through one
+    content.sort(key=lambda c: c[1].__name__ == "symlink_to")
+    for (_, put), data in zip(content, gitio.objects([oid for oid, _ in content], rec["checkout_root"], env)):
+        put(data if put.__name__ == "write_bytes" else os.fsdecode(data))
+
+
+def inspect_commit(rec, commit, env, tmp) -> tuple[list[str], list[Seen]]:
+    """inspect(), of a commit in the repository of the project instead of the files of its checkout."""
+    with tempfile.TemporaryDirectory(prefix="greenlight-plan-", dir=tmp) as d:
+        try:
+            _lay_out(rec, commit, env, pathlib.Path(d))
+            fd = os.open(d, _DIR)
+        except (BootstrapError, gitio.GitError, executables.ProgramError, OSError, ValueError) as e:
+            return [f"the commit {commit} could not be looked at ({e.strerror if isinstance(e, OSError) else e})"], []
+        try:
+            unread = []
+            commands = discover(fd, (), unread)["commands"]
+            return [f"{path} cannot be read" for path in dict.fromkeys(unread)], artifacts(fd, commands, rec["base_branch"])
+        except (BootstrapError, OSError) as e:
+            return [str(e)], []
+        finally:
+            os.close(fd)
 
 
 def observe(rec, roots, home, env) -> tuple[dict, list[dict]]:
