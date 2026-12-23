@@ -197,6 +197,36 @@ the second in `unverified`. The remote is compared before GitHub is asked, so a 
   repository, and neither it nor its parents may be controlled by other users (a sticky `/tmp` is
   fine). The copy itself is in a new `0700` directory there; a killed plan can leave it behind.
 
+## Several projects on one host
+
+One host has one Registry (ADR-0003), and any number of projects in it. They are kept apart by `project_id` and by the identity
+of their repository, not by separate files. What is done to one project does not change another:
+
+| Of each project | How it is told apart |
+|---|---|
+| record, revisions, configurations, bootstrap operations and their steps | every row belongs to one `project_id`, directly or through its operation, and is read back only if it agrees with the record |
+| overrides | `overrides-<project_id>.json`, which also has to name that `project_id` inside |
+| effective configuration and plan | both contain the identity of the project, so equal projects have different hashes |
+| a stored bootstrap operation | its plan has to name the project, alias, checkout, base branch and repository of the record it is stored under |
+| files | written only through the open directory of the checkout whose identity was just checked |
+| mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time |
+
+- A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.
+- A plan hash, an unfinished operation or an overrides file of another project is refused, and nothing is written.
+- An operation that was interrupted concerns only its project. The others can be configured, onboarded and rolled back meanwhile.
+- A link in one checkout that leads to a file of another is skipped, like any link.
+
+**Shared by the host, on purpose:**
+
+- **The policy in force.** `policy/` belongs to Greenlight, not to a project. After a new global version each project keeps the configuration it has
+  until its own `config apply`, and its own `doctor` says that it differs. Once one project uses a version, no project can be given an older one, and `--verify` says so.
+- **The documents ever used.** A configuration is judged against every policy document used on the host. If the configuration history of one project is
+  corrupt, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
+- **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
+- **The database file.** Writes wait for each other for some milliseconds. A command waits for up to 15 seconds and then fails; it never writes half.
+
+A program that runs as the same user can still write to the database or to any checkout (spec §12). This is separation between projects, not a defense against that.
+
 ## Contract validator
 
 - `core/greenlight_core/schema.py` implements exactly the JSON Schema 2020-12 subset that

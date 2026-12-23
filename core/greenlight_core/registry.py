@@ -369,6 +369,9 @@ class Store:
         """The end of an operation and what it means for the record, in one transaction. A configuration is never undone."""
         with self.tx():
             rec = self.get(project_id)
+            pending = load_operations(self.db, rec)[2]
+            if pending is None or pending["operation_id"] != op["operation_id"]:
+                raise RegistryError(f"{op['operation_id']} is not the unfinished operation of '{rec['alias']}'")
             if op["kind"] == "apply":
                 if rec["lifecycle"] != "REGISTERED":
                     raise LifecycleError(f"'{rec['alias']}' is {rec['lifecycle']} now")
@@ -537,6 +540,11 @@ def config_history(conn, validator, ref):
     return out
 
 
+def plan_identity(rec) -> dict:
+    """The part of a plan that says which project it is of. None of these fields can change in a record."""
+    return {k: rec[k] for k in ("project_id", "alias", "checkout_root", "base_branch", "repo")}
+
+
 def _operations(conn, rec):
     """(operations oldest first, applied ones not undone, the unfinished one or None), if they tell one story."""
     ops, by_id, stack, pending = [], {}, [], None
@@ -548,7 +556,8 @@ def _operations(conn, rec):
         where = f"project {rec['alias']!r} is inconsistent: bootstrap operation {op_id}"
         try:
             manifest = manifest and strictjson.loads(manifest)
-            fits = (pending is None and undoes is None and policy.digest(manifest["plan"]) == plan_hash if kind == "apply" else
+            fits = (pending is None and undoes is None and policy.digest(manifest["plan"]) == plan_hash
+                    and _same_json(manifest["plan"]["project"], plan_identity(rec)) if kind == "apply" else
                     manifest is None and undoes in by_id and by_id[undoes] is (pending or stack[-1]) and by_id[undoes]["plan_hash"] == plan_hash)
         except (IndexError, KeyError, TypeError, ValueError):
             fits = False

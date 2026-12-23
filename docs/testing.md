@@ -56,6 +56,8 @@ Python (the core), and fake programs in every place a careless lookup would find
 to check.
 `test_onboarding.py` covers applying a plan: brownfield fixtures, exclusion, and one interruption (a kill, an I/O error, an edit
 by the operator) at every write of an apply and of a rollback, each followed by finishing and by undoing.
+`test_isolation.py` puts three projects with different stacks in one Registry. Around every operation on one, the rows, files and
+overrides of the others are compared byte by byte, also with real concurrent processes and with one project killed at every write.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash

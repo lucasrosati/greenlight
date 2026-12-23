@@ -22,7 +22,7 @@ import stat
 import tomllib
 import typing
 
-from . import executables, gitio, identity, policy, strictjson
+from . import executables, gitio, identity, policy, registry, strictjson
 
 MAX_DEPTH = 2  # apps/web is a component; anything deeper is not looked at
 MAX_BYTES = 1 << 20
@@ -755,8 +755,7 @@ def plan(rec, discovery, files, overrides, option) -> dict:
 
     return {
         "kind": "bootstrap-plan", "schema_version": 1,
-        "project": {"project_id": rec["project_id"], "alias": rec["alias"], "checkout_root": rec["checkout_root"],
-                    "base_branch": rec["base_branch"], "repo": rec["repo"]},
+        "project": registry.plan_identity(rec),
         "profile": option["profile"],
         "config": {"action": option["action"],
                    "current": {"policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"],
