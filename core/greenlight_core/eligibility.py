@@ -6,6 +6,7 @@ The answer is about this moment. It is stored nowhere, and takes no work.
 """
 from __future__ import annotations
 
+import dataclasses
 import typing
 
 from . import approvals
@@ -15,11 +16,10 @@ NO_SOURCES = "this host has no ledger, approvers or proof that workers are kept 
 
 
 class Sources(typing.NamedTuple):
-    """Where the proof of an approval comes from."""
+    """Where the proof of an approval comes from. `base` says which repository its protection is of; the commit is asked for each time."""
     ledger: approvals.Branch
-    base_protection: dict | None
+    base: approvals.Branch
     host: approvals.Host
-    base_seen: tuple = ()
 
 
 def sources() -> Sources | None:
@@ -55,7 +55,7 @@ def decide(rec, history, status, commit, ticket, found, given, env, tmp) -> dict
     if given is None:
         project = its_own = Found((), [NO_SOURCES])
     else:
-        base = approvals.Branch(rec["checkout_root"], commit, given.base_protection, rec["repo"]["node_id"], given.base_seen)
+        base = dataclasses.replace(given.base, repo=rec["checkout_root"], head=commit)
         verified_now = onboarding.met and found["configuration"].met
         project, hashes["project"] = _approval(approvals.project(rec, history, status, given.ledger, base, given.host, verified_now, taking_work=True, env=env, tmp=tmp))
         its_own, hashes["ticket"] = _approval(approvals.ticket(rec, ticket, given.ledger, given.host, env=env, tmp=tmp))
@@ -66,4 +66,4 @@ def decide(rec, history, status, commit, ticket, found, given, env, tmp) -> dict
     }
     requirements = [{"requirement": r, "state": "met" if all_found[r].met else "failed" if all_found[r].wrong else "unproved", "reasons": [*all_found[r].wrong, *all_found[r].unknown]}
                     for r in REQUIREMENTS]
-    return {"eligible": all(r["state"] == "met" for r in requirements), "commit": commit, "ticket": ticket, "approvals": hashes, "requirements": requirements}
+    return {"eligible": all(r["state"] == "met" for r in requirements), "commit": commit, "ticket": ticket if found["issue"].met else None, "approvals": hashes, "requirements": requirements}

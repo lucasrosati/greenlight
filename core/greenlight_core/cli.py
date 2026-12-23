@@ -641,7 +641,7 @@ def cmd_tickets_check(a, env, home, validator):
                 found["onboarding"] = _onboarded(rec, commit, env, tmp)
                 ticket, problems = intake.facts(issue, rec["repo"]["node_id"])
                 found["issue"] = eligibility.Found(problems)
-                found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if ticket else eligibility.Found((), ["not looked at: it is not a ticket"])
+                found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems else eligibility.Found((), ["not looked at: it is not a ticket"])
         out = eligibility.decide(rec, history, _status(rec, ops, pending), commit, ticket, found, eligibility.sources(), env, tmp)
     note = "this is about now: no work was taken, and the answer is stored nowhere"
     out = {**_summary(rec), "issue": a.issue, **out, "note": note, "writes": "none"}

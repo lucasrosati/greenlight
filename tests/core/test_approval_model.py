@@ -476,10 +476,14 @@ class Unusable(Case):
     def test_the_protection_of_both_branches_has_to_be_proved(self):
         h = self.approved()
         for branch, what, whole in (("ledger", "the ledger is not proved", PROTECTED), ("base", "the base branch is not proved", BASE)):
-            for protection in (None, {}, [], {"rules": None, "bypass": []}, {"rules": whole["rules"]}, {"rules": [], "bypass": []},
+            for protection in (None, {}, [], {"rules": None, "bypass": []}, {"rules": [{}], "bypass": []}, {"rules": [*whole["rules"], {}], "bypass": []}, {"rules": whole["rules"]}, {"rules": [], "bypass": []},
                                *({**whole, "rules": [r for r in whole["rules"] if r != gone]} for gone in whole["rules"]), {**whole, "bypass": ["someone"]}, {**whole, "bypass": None}):
                 with self.subTest(branch=branch, protection=protection):
                     self.assertAnswer("unusable", what, h, **{branch: {"protection": protection}})
+
+    def test_the_protection_is_of_the_repository_of_the_project(self):
+        h = self.approved()
+        self.assertAnswer("unusable", "of another repository", h, base={"node_id": "R_other"})
 
     def test_workers_have_to_be_kept_away(self):
         h = self.approved()

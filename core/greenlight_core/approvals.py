@@ -62,7 +62,7 @@ SHAPES = {
                          "artifacts": {"commit": str, **dict.fromkeys(ARTIFACTS, str)}},
     "project-revocation": {**_ENTRY, "reason": str},
     "ticket-approval": {**_ENTRY, "repository": _REPOSITORY, "spec": _SPEC, "issue": _ISSUE, "specification": {"hash": str, "edits": int, "renames": int},
-                        "acceptance_criteria": {"ids": [str], "hash": str}},
+                        "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
     "ticket-revocation": {**_ENTRY, "issue": _ISSUE, "reason": str},
 }
 
@@ -98,7 +98,7 @@ def _parsed(data, what) -> dict | None:
 def _proved(branch, what, rules, env):
     """Refuse a branch whose history could be another one than GitHub has, or that GitHub does not protect."""
     p = branch.protection
-    if not (isinstance(p, dict) and p.get("bypass") == [] and isinstance(p.get("rules"), list) and rules <= set(p["rules"])):
+    if not (isinstance(p, dict) and p.get("bypass") == [] and isinstance(p.get("rules"), list) and fits(p["rules"], [str]) and rules <= set(p["rules"])):
         raise Unusable(f"the {what} is not proved to be protected")
     if branch.head is None:
         raise Unusable(f"GitHub was not asked now about the {what}")
@@ -121,8 +121,10 @@ def descends(repo, head, commit, env) -> bool:
 def _only_added(ledger, where, env) -> bool:
     """Whether every commit, compared with each of its parents, only added files there."""
     commits = gitio.read(["rev-list", ledger.head], ledger.repo, env)[1]
-    changes = gitio.read(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-renames", "--", where], ledger.repo, env, commits)[1]
-    return all(line.split(b"\t")[0].endswith(b" A") for line in changes.splitlines() if line.startswith(b":"))
+    changes = gitio.read(["diff-tree", "--stdin", "--always", "-r", "-m", "--root", "--raw", "--no-renames", "--", where], ledger.repo, env, commits)[1].splitlines()
+    if {line.split()[0] for line in changes if not line.startswith(b":")} != set(commits.split()):  # it says nothing of a commit it cannot read
+        raise gitio.GitError("git diff-tree failed")
+    return all(line.split(b"\t")[0].endswith(b" A") for line in changes if line.startswith(b":"))
 
 
 def _artifacts_of(tree, size) -> list[tuple]:
@@ -166,7 +168,7 @@ def _signed_by(data, signature, principal, keys, namespace, env, tmp) -> bool:
 def _entries(ledger, what, where, about, host, env, tmp) -> list[dict]:
     """The chain of one project or ticket, oldest first. What cannot be trusted makes all of it unusable, never shorter.
 
-    `about` is what every entry of it has to say about itself.
+    `about` is what every entry of it has to say about itself, given the first one.
     """
     _proved(ledger, "ledger", _KEEPS_HISTORY | {"pull_request"}, env)
     if not _only_added(ledger, where, env):
@@ -185,7 +187,7 @@ def _entries(ledger, what, where, about, host, env, tmp) -> list[dict]:
         e = _parsed(data, what)
         if e is None:
             raise Unusable(f"{name} is not a canonical record")
-        if (name, e["sequence"], e["previous"], e["ledger"]) != (f"{i:06d}.json", i, previous, ledger.node_id) or not about(e):
+        if (name, e["sequence"], e["previous"], e["ledger"]) != (f"{i:06d}.json", i, previous, ledger.node_id) or not about(e, chain[0] if chain else e):
             raise Unusable(f"{name} does not follow the entry before it")
         chain.append(e)
         previous = record_hash(e)
@@ -261,6 +263,8 @@ def _same_project(approval, project, history, status, base, host, env):
             ("bootstrap operation", same_operation and not any(o["kind"] == "apply" and o["finished"] for o in since_then), True)):
         if now != then:
             raise Ended(f"the {what} is not the approved one")
+    if base.node_id != project["repo"]["node_id"]:
+        raise Unusable("what is known of the base branch is of another repository")
     _proved(base, "base branch", _KEEPS_HISTORY, env)
     since = approval["artifacts"]["commit"]
     if not COMMIT.fullmatch(since):  # a name could be of another commit tomorrow
@@ -289,7 +293,7 @@ def project(record, history, status, ledger, base, host, verified_now, taking_wo
         if record["repo"]["provisional"]:
             raise Unusable("a provisional identity cannot be approved")
         _kept_apart(host)
-        chain = _entries(ledger, "project", f"projects/{record['project_id']}", lambda e: e["project_id"] == record["project_id"], host, env, tmp)
+        chain = _entries(ledger, "project", f"projects/{record['project_id']}", lambda e, _: e["project_id"] == record["project_id"], host, env, tmp)
         if not chain:
             raise Unusable("there is no approval")
         in_use = record["config"]["approved_hash"]
@@ -310,30 +314,34 @@ def project(record, history, status, ledger, base, host, verified_now, taking_wo
 
 # ------------------------------------------------------------------------------------------ a ticket
 def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
-    """The same for the approval of a ticket. `facts` is what intake.facts() read of the Issue now; None: it could not be read."""
+    """The same for the approval of a ticket. `facts` is what intake.facts() read of the Issue now, also when it is no ticket any more;
+    None: there is no Issue, or it could not be read."""
     def judge():
         _kept_apart(host)
         if facts is None:
-            raise Unusable("the Issue could not be read, or is not a ticket")
+            raise Unusable("the Issue could not be read")
         where = f"tickets/{record['project_id']}/{facts['issue']['number']}"
-        chain = _entries(ledger, "ticket", where, lambda e: (e["project_id"], e["issue"]["number"]) == (record["project_id"], facts["issue"]["number"]), host, env, tmp)
+
+        def about(e, first):  # nor does an entry about another Issue with this number, such as a revocation, say anything about this one
+            return (e["project_id"], e["issue"]["number"]) == (record["project_id"], facts["issue"]["number"]) and e["issue"] == first["issue"]
+        chain = _entries(ledger, "ticket", where, about, host, env, tmp)
         if not chain:
             raise Unusable("there is no approval")
         last, h = _in_force(chain)
         _not_over(h, host)
         _spec_in_use(host)
         then, now = last["specification"], facts["specification"]
-        for what, same in (
-                ("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}),
-                ("Issue", last["issue"] == facts["issue"]),
-                ("text of the Issue", then["hash"] == now["hash"]),
-                ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
-                ("revision of the spec", last["spec"] == host.spec)):
-            if not same:
-                raise Ended(f"the {what} is not the approved one")
+
+        def compare(*what):
+            for name, same in what:
+                if not same:
+                    raise Ended(f"the {name} is not the approved one")
+        compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
         if now["edits"] > then["edits"] or now["renames"] > then["renames"]:
             raise Ended("the Issue was edited since, even if it was changed back")
-        if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):
+        if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):  # an older state of it: its text says nothing about now
             raise Unusable("GitHub shows fewer edits of the Issue than were approved")
+        compare(("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
+                ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
     return _verdict(judge)

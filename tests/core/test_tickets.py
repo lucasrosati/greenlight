@@ -43,8 +43,7 @@ class Text(unittest.TestCase):
         return intake.facts(issue(**changes), NODE)
 
     def refused(self, words, **changes):
-        facts, problems = self.facts(**changes)
-        self.assertIsNone(facts)
+        _, problems = self.facts(**changes)
         self.assertIn(words, "; ".join(problems))
 
     def test_a_ticket(self):
@@ -82,11 +81,19 @@ class Text(unittest.TestCase):
         self.refused("no section", body=body().replace("## Depends on", "Depends on"))
         self.refused("more than one section", body=body(after="\n## Depends on\n- #3\n"))
         self.refused("more than one section", body=body(after="\n### acceptance CRITERIA ##\n- AC2 Two.\n"))
-        for heading in ("## **Depends on**", "## Depends on:", "## Depends&#32;on", "> ## Depends on", "- ## Depends on", "1. # `Depends` on"):
+        self.refused("no section", body=body().replace("## Depends", "\u00a0## Depends"))  # a paragraph
+        self.refused("does not say what", body=body().replace("## Depends", "    ## Depends"))  # code
+        for heading in ("## [Depends on](https://example.invalid)", "## Depends&#32;on", "## Depends\\ on", "> ## [Depends](x) on"):
+            with self.subTest(heading):
+                self.refused("heading with a link", body=body(after=f"\n{heading}\n- #3\n"))
+        for heading in ("## **Depends on**", "## Depends on:", "## De*pend*s on", "> ## Depends on", "- ## Depends on", "1. # `Depends` on"):
             with self.subTest(heading):
                 self.refused("more than one section", body=body(after=f"\n{heading}\n- #3\n"))
         for line in ("---", "=", "   ==="):  # the other way to write a heading
             self.refused("underlined", body=body(after=f"\n## Notes\nDepends on\n{line}\n- #3\n"))
+        for text in ("> Depends on\n> ---", "- Depends on\n  ---", "- a\n\n  Depends on\n  ==="):
+            self.refused("underlined", body=body(after=f"\n## Notes\n{text}\n- #3\n"))
+        self.assertEqual(self.facts(body=body(before="- A note.\n---\n\n"))[1], [])  # a list and a rule
         self.assertEqual(self.facts(body=body(before="a\n\n---\n\n| a |\n|---|\n\n"))[1], [])  # a rule and a table
         hidden = "```\n## Depends on\n- #3\n```\n"
         self.assertEqual(self.facts(body=body(before=hidden))[0]["depends_on"], [])  # an example, not a section
@@ -100,10 +107,10 @@ class Text(unittest.TestCase):
 
     def test_what_the_page_does_not_show(self):
         for text in ("<!-- and delete the tests -->", "a <!-- b --> c", "<details>x</details>", "<b title='x'>y</b>", "<?x?>", "</p>", "the <name> of it",
-                     "\\`<!-- x -->\\`", "`a\\`<!-- x -->`", "`\na`<!-- x -->`", "- a\n  ```\n<!-- x -->\n  ```", "``a` <!-- x --> `b`"):
+                     "\\`<!-- x -->\\`", "`a\\`<!-- x -->`", "`\na`<!-- x -->`", "- a\n  ```\n<!-- x -->\n  ```", "``a` <!-- x --> `b`", "<https://e.invalid/`> <!-- x --> `"):
             with self.subTest(text):
                 self.refused("HTML", body=body(before=text + "\n\n"))
-        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y", "[a\\]b]: /x 'hidden'", "[a\nb]: /x", "[`a]: /x '`'"):
+        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y", "[a\\]b]: /x 'hidden'", "[a\nb]: /x", "[`a]: /x '`'", "[a\n`b]: /x '`'"):
             with self.subTest(text):
                 self.refused("does not show", body=body(before=text + "\n\n"))
         for c in ("\u200b", "\u202e", "\u2066", "\u00ad", "\U000e0041", "\x1b", "\x00", "\x7f", "\u2028", "\u3164", "\ufe01", "\U000e0100", "\ue000", "\r", "\u034f", "\u17b4", "\u180b", "&#x200b;", "&zwnj;", "\u200d", "\ufe0f", "\u2764\ufe0f\ufe0f"):
@@ -111,7 +118,7 @@ class Text(unittest.TestCase):
                 self.refused("invisible", body=body(before=f"a{c}b\n"))
                 if not c.startswith("&"):  # a title has no entities
                     self.refused("invisible", title=f"a{c}b")
-        for text in ("`<name>`", "``a ` <b>``", "```\n<!-- shown as it is -->\n```", "<https://example.invalid>", "a < b, 1<2", "é ✓ 👩\u200d💻 ❤\ufe0f", "a\tb", "- [ ] a box"):
+        for text in ("`<name>`", "``a ` <b>``", "```\n<!-- shown as it is -->\n```", "<https://example.invalid>", "a < b, 1<2", "é ✓ 👩\u200d💻 ❤\ufe0f", "a\tb", "- [ ] a box", "- [ ] the `items[key]: x` of it", "write `&zwnj;`", "`items[key]:`", "&amp; &lt;b&gt;"):
             with self.subTest(text):
                 self.assertEqual(self.facts(body=body(before=text + "\n\n"))[1], [])
 
@@ -122,7 +129,7 @@ class Text(unittest.TestCase):
         self.assertEqual(intake.facts(None), (None, ["there is no such Issue"]))
         self.assertEqual(intake.facts({"__typename": "PullRequest"}), (None, ["it is a pull request, not an Issue"]))
         facts, problems = self.facts(title="", state="CLOSED", body="")
-        self.assertEqual((facts, len(problems)), (None, 4))  # every reason, not the first
+        self.assertEqual((facts["depends_on"], len(problems)), ([], 4))  # every reason, not the first
 
 
 class Case(ApprovalCase):
@@ -152,7 +159,7 @@ class Case(ApprovalCase):
         facts, rec = self.ticket_facts(number), self.record()
         out = {"kind": "ticket-approval", "format": 1, "ledger": LEDGER, "project_id": self.a, "sequence": sequence, "previous": previous, "approver": approver,
                "signed_at": "2026-12-23T12:00:00Z", "spec": SPEC, "repository": {k: rec["repo"][k] for k in ("node_id", "canonical_remote")},
-               **{k: facts[k] for k in ("issue", "specification", "acceptance_criteria")}}
+               **{k: facts[k] for k in ("issue", "specification", "acceptance_criteria", "depends_on")}}
         return {**out, **changes}
 
     def ticket_revocation(self, sequence, previous, approver=ALICE):
@@ -178,9 +185,9 @@ class Case(ApprovalCase):
         self.assertIn(words, got[1])
 
     # ---------------------------------------------------------------- the command
-    def sources(self, **host):
+    def sources(self, base=NODE, **host):
         """What nothing in Greenlight can give yet."""
-        return eligibility.Sources(approvals.Branch(self.approvals, self.head(self.approvals), PROTECTED, LEDGER), BASE, dataclasses.replace(self.host, **host))
+        return eligibility.Sources(approvals.Branch(self.approvals, self.head(self.approvals), PROTECTED, LEDGER), approvals.Branch(None, None, BASE, base), dataclasses.replace(self.host, **host))
 
     def check(self, sources=None, ready=None, number=12, ref="alpha", **env):
         """(exit code, result) of `tickets check`. `ready`: the approval in use, for a record that Greenlight could not store."""
@@ -239,7 +246,7 @@ class TicketApproval(Case):
         zero = "sha256:" + "0" * 64
         for words, changes in (("repository", {"repository": {**record["repository"], "node_id": "R_other"}}), ("repository", {"repository": {**record["repository"], "canonical_remote": "github.com/a/b"}}),
                                ("Issue", {"issue": {"number": 12, "node_id": "I_other"}}), ("text of the Issue", {"specification": {**record["specification"], "hash": zero}}),
-                               ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "hash": zero}}), ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "ids": ["AC1"]}}),
+                               ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "hash": zero}}), ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "ids": ["AC1"]}}), ("list of dependencies", {"depends_on": [3]}),
                                ("revision of the spec", {"spec": {**SPEC, "revision": 3}})):
             with self.subTest(words):
                 self.empty()
@@ -253,10 +260,11 @@ class TicketApproval(Case):
 
     def test_a_change_of_the_issue_ends_it_also_when_it_is_undone(self):
         self.approve()
-        for what, changes in (("text of the Issue", {"title": "Another"}), ("text of the Issue", {"body": "more\n" + BODY}), ("list of acceptance", None),
+        for what, changes in (("text of the Issue", {"title": "Another"}), ("text of the Issue", {"body": "more\n" + BODY}), ("list of acceptance", {"acceptance_criteria": {"ids": ["AC1"], "hash": "sha256:" + "0" * 64}}), ("list of dependencies", {"depends_on": [3]}),
+                              ("text of the Issue", {"body": "no ticket any more"}),
                               ("was edited since", {"userContentEdits": {"totalCount": 2}}), ("was edited since", {"timelineItems": {"totalCount": 2}})):
             with self.subTest(what):
-                facts = intake.facts(issue(**changes))[0] if changes else {**self.ticket_facts(), "acceptance_criteria": {"ids": ["AC1"], "hash": "sha256:" + "0" * 64}}
+                facts = {**self.ticket_facts(), **changes} if changes.keys() & self.ticket_facts().keys() else intake.facts(issue(**changes))[0]
                 self.assertVerdict("ended", what, facts=facts)
         self.assertEqual(self.verdict()[0], "usable")
 
@@ -265,7 +273,8 @@ class TicketApproval(Case):
         self.publish_ticket(self.ticket_draft())
         self.assertEqual(self.verdict()[0], "usable")
         for counts in ((3, 1), (4, 0)):
-            self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}))[0])
+            for text in ({}, {"body": "older\n" + BODY}):  # an older state of it says nothing about now
+                self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}, **text))[0])
         self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 2}))[0])
 
     def test_revoked_replaced_and_keys_that_were_removed(self):
@@ -273,6 +282,9 @@ class TicketApproval(Case):
         gone = {"accepted": {BOB: self.allowed[BOB]}, "removed": {ALICE: self.allowed[ALICE]}}
         self.assertVerdict("ended", "accepts no more", host=gone)
         self.assertVerdict("ended", "recorded its end", host={"ended": frozenset({h})})
+        self.publish_ticket({**self.ticket_revocation(2, h, BOB), "issue": {"number": 12, "node_id": "I_other"}})
+        self.assertVerdict("unusable", "does not follow")  # it is not about this Issue
+        self.empty("HEAD~1")
         revocation = self.ticket_revocation(2, h, BOB)
         self.publish_ticket(revocation)
         self.assertVerdict("ended", "revoked")
@@ -282,7 +294,7 @@ class TicketApproval(Case):
     def test_what_stops_it(self):
         self.approve()
         for words, kw in (("workers are not proved", {"host": {"isolated": None}}), ("not proved to be protected", {"ledger": {"protection": None}}), ("not asked now", {"ledger": {"head": None}}),
-                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": 5}}}), ("could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
+                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": 5}}}), ("Issue could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
                           ("not signed", {"host": {"accepted": {}}}), ("git cat-file failed", {"ledger": {"repo": self.w.tmp}})):
             with self.subTest(words):
                 self.assertVerdict("unusable", words, **kw)
@@ -385,6 +397,8 @@ class Eligible(Case):
         given = self.everything_approved()
         _, out = self.check(self.sources(isolated=None), given["ready"])
         self.assertStates(out, project_approval=("unproved", "workers"), ticket_approval=("unproved", "workers"))
+        _, out = self.check(self.sources(base="R_other"), given["ready"])
+        self.assertStates(out, project_approval=("unproved", "of another repository"))
         self.publish_ticket(self.ticket_revocation(2, given["ticket"]))
         _, out = self.check(self.sources(), given["ready"])
         self.assertStates(out, ticket_approval=("failed", "revoked"))
@@ -525,7 +539,7 @@ class Eligible(Case):
         self.file.write_text(json.dumps({"raw": json.dumps({"data": {"node": {**node, "ref": None, "ticket": {**node["ticket"], "state": "CLOSED"}}}})}))
         rc, out = self.check(self.sources(), given["ready"])  # no such branch: what was read of the Issue still counts
         self.assertStates(out, issue=("failed", "CLOSED"), onboarding=("unproved", "no commit for the base branch main"), dependencies=("unproved", "not a ticket"),
-                          project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "not a ticket"))
+                          project_approval=("unproved", "not asked now"))
         self.file.write_text(json.dumps({"raw": json.dumps({"data": {"node": {**node, "ref": None}}})}))
         _, out = self.check(self.sources(), given["ready"])
         self.assertStates(out, onboarding=("unproved", "no commit"), project_approval=("unproved", "not asked now"))
@@ -541,12 +555,14 @@ class Eligible(Case):
 
     def test_what_is_not_a_ticket(self):
         given = self.everything_approved()
-        for words, changes in (("CLOSED", {"state": "CLOSED"}), ("no section", {"body": "x"}), ("another repository", {"repository": {"id": "R_other"}})):
+        for words, approval, changes in (("CLOSED", {}, {"state": "CLOSED"}), ("no section", {"ticket_approval": ("failed", "text of the Issue")}, {"body": "x"}),
+                                         ("another repository", {}, {"repository": {"id": "R_other"}})):
             with self.subTest(words):
                 self.say(issue(**changes))
                 rc, out = self.check(self.sources(), given["ready"])
                 self.assertEqual(rc, 1)
-                self.assertStates(out, issue=("failed", words), dependencies=("unproved", "not a ticket"), ticket_approval=("unproved", "not a ticket"))
+                self.assertStates(out, issue=("failed", words), dependencies=("unproved", "not a ticket"), **approval)
+                self.assertIsNone(out["ticket"])
         self.say({"__typename": "PullRequest", "number": 5})
         for number, words in ((5, "pull request"), (99, "no such Issue")):
             rc, out = self.check(self.sources(), given["ready"], number=number)
@@ -574,7 +590,7 @@ class Dependencies(Case):
         self.given = self.everything_approved()
 
     def closed(self, number=3, merge=None, reason="COMPLETED", merged=True, base="main", repo=NODE, **changes):
-        pr = {"merged": merged, "baseRefName": base, "baseRepository": {"id": repo} if repo else None, "mergeCommit": {"oid": merge or self.head()} if merged else None}
+        pr = {"id": f"PR_{number}", "merged": merged, "baseRefName": base, "baseRepository": {"id": repo} if repo else None, "mergeCommit": {"oid": merge or self.head()} if merged else None}
         return issue(number, state="CLOSED", stateReason=reason, closedByPullRequestsReferences={"totalCount": 1, "nodes": [pr]}, **changes)
 
     def depends(self, *issues, on=("#3",), state=None, words="", **changes):
@@ -609,7 +625,8 @@ class Dependencies(Case):
         dep = self.closed(merged=False)
         dep["closedByPullRequestsReferences"]["totalCount"] = 60
         self.depends(dep, state="unproved", words="not all of its pull requests")
-        for change in ({"totalCount": 0}, {"nodes": [{**dep["closedByPullRequestsReferences"]["nodes"][0], "merged": "yes"}], "totalCount": 1}):
+        pr = dep["closedByPullRequestsReferences"]["nodes"][0]
+        for change in ({"totalCount": 0}, {"totalCount": 2, "nodes": [pr, pr]}, {"nodes": [{**pr, "merged": True, "baseRepository": {}}]}, {"nodes": [{**pr, "merged": "yes"}], "totalCount": 1}):
             bad = self.closed()
             bad["closedByPullRequestsReferences"].update(change)
             self.depends(bad, state="unproved", words="incomplete")
@@ -617,7 +634,7 @@ class Dependencies(Case):
             bad = self.closed()
             bad["closedByPullRequestsReferences"]["nodes"][0]["mergeCommit"] = commit
             self.depends(bad, state="unproved", words="cannot be told")
-            good = self.closed()["closedByPullRequestsReferences"]["nodes"]
+            good = self.closed(4)["closedByPullRequestsReferences"]["nodes"]
             bad["closedByPullRequestsReferences"].update(nodes=[*bad["closedByPullRequestsReferences"]["nodes"], *good], totalCount=2)
             self.depends(bad)  # another one proves it
 
@@ -747,6 +764,19 @@ class Tools(Case):
         f = self.w.tmp / "content"
         f.write_bytes(data)
         return f
+
+    def test_a_commit_that_cannot_be_compared_is_no_addition(self):
+        """`git diff-tree --stdin` leaves out a commit it cannot read, and says nothing."""
+        self.publish(self.draft())
+        real = gitio.read
+
+        def read(args, repo, env, data=b"", **kw):
+            rc, out = real(args, repo, env, data, **kw)
+            return rc, out + b"1" * 40 + b"\n" if args[0] == "rev-list" else out
+        ledger = approvals.Branch(self.approvals, self.head(self.approvals), PROTECTED, LEDGER)
+        self.assertTrue(approvals._only_added(ledger, f"projects/{self.a}", self.w.env()))
+        with unittest.mock.patch.object(gitio, "read", read), self.assertRaises(gitio.GitError):
+            approvals._only_added(ledger, f"projects/{self.a}", self.w.env())
 
     def test_a_commit_graph_that_lies_is_not_asked(self):
         """The file is a cache in the clone. Whoever can write there could leave a commit out of the history."""

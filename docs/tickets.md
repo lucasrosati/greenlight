@@ -43,7 +43,7 @@ If the commit is not in the checkout, run `git fetch` there. Greenlight asks Git
 
 - `Depends on` has `- #12` for each Issue of the same repository, or `- none`.
 - Anything else can be in other sections. HTML outside of code, link definitions (`]:`) and invisible characters are refused, because the page does not show them to whoever approves.
-  So are underlined headings (use `#`) and code blocks inside a list or a quotation: where they end is easy to get wrong.
+  So are underlined headings (use `#`), links in headings and code blocks inside a list or a quotation: where they end is easy to get wrong.
   `` `<name>` `` in backticks is fine. The approval is of the raw text, so targets of links and descriptions of images are part of it.
 - Every edit ends an approval, also one that is undone, and also checking a box.
 

@@ -18,7 +18,7 @@ _TICKET = """query($repo:ID!,$ref:String!,$n:Int!){node(id:$repo){... on Reposit
 ticket:issueOrPullRequest(number:$n){__typename ... on Issue{id number title body state repository{id} userContentEdits(first:1){totalCount}
 timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:1){totalCount} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
 _DEPENDENCY = """i%d:issueOrPullRequest(number:%d){__typename ... on Issue{number state stateReason closedByPullRequestsReferences(first:50,includeClosedPrs:true)
-{totalCount nodes{merged baseRefName baseRepository{id} mergeCommit{oid}}}}}"""
+{totalCount nodes{id merged baseRefName baseRepository{id} mergeCommit{oid}}}}}"""
 
 _ID, _COUNT, _NONE = {"id": str}, {"totalCount": int}, type(None)
 _ISSUE = {"__typename": str, "id": str, "number": int, "title": str, "body": str, "state": str, "repository": _ID, "userContentEdits": _COUNT, "timelineItems": _COUNT,
@@ -64,11 +64,15 @@ def read(rec, number, env) -> tuple[str | None, dict | None]:
 # ------------------------------------------------------------------------------------------ the text
 # What cannot be told apart without all of Markdown is refused, not guessed: the page could show something else
 _FENCE = re.compile(r"(`{3,})[^`]*|(~{3,}).*")
-_INNER_FENCE = re.compile(r"[\s>*+\-0-9.)]+(?:`{3}|~{3})")  # it ends where the list or the quotation ends
-_HEADING = re.compile(r"([\s>*+\-0-9.)]*)#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
-_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_INSIDE = r"[ \t>*+\-0-9.)]"  # before a line that is in a list or a quotation
+_INNER_FENCE = re.compile(rf"{_INSIDE}+(?:`{{3}}|~{{3}})")  # it ends where the list or the quotation ends
+_HEADING = re.compile(rf"({_INSIDE}*)#{{1,6}}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+_UNDERLINE = re.compile(rf"{_INSIDE}*?(?:=+|-+)[ \t]*")
+_ITEM = re.compile(r" {0,3}(?:[*+-]|[0-9]+[.)]|>|#{1,6})[ \t]")
+_LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:[^\]]*$|.*\]:)")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
+_LINK = re.compile(r"<https?://")
 _CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
 _DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
 _EMOJI = re.compile("(?<=[\u2190-\u2bff\U0001f000-\U0001faff])\ufe0f|(?<=[\u2190-\u2bff\U0001f000-\U0001faff\ufe0f])\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
@@ -81,8 +85,8 @@ def _invisible(text) -> bool:
 
 
 def _name(heading) -> str:
-    """A heading without its markup, for whoever reads the page."""
-    return " ".join(re.findall(r"[^\W_]+", html.unescape(heading))).casefold()
+    """The letters of a heading: markup, spaces and punctuation do not make it another one."""
+    return "".join(re.findall(r"[^\W_]", heading)).casefold()
 
 
 def _split(body, problems):
@@ -99,13 +103,15 @@ def _split(body, problems):
             text.append(line)
             if _INNER_FENCE.match(line):
                 problems.append("it has a code block that does not begin at the start of a line")
-            if _UNDERLINE.fullmatch(line) and before.strip():
+            if _UNDERLINE.fullmatch(line) and before.strip() and not (line[0] in "-=" and _ITEM.match(before)):  # after a list it is a rule
                 problems.append("it has an underlined heading; write it with #")
             before = line
             if heading := _HEADING.fullmatch(line):
+                if set(heading[2]) & set("[]<>&\\"):
+                    problems.append("it has a heading with a link or an escape")
                 here = []
                 sections.setdefault(_name(heading[2]), []).append(here)
-                if not heading[1].strip():
+                if re.fullmatch(" {0,3}", heading[1]):
                     content = here
                     continue
         content.append(line)
@@ -115,7 +121,8 @@ def _split(body, problems):
 def _without_code(lines):
     """The lines without `code`, unless a backtick anywhere leaves a doubt about where code begins and ends."""
     out = [_SPAN.sub("", line) for line in lines]
-    return lines if any("`" in line for line in out) or any("\\`" in line for line in lines) else out
+    doubt = any("`" in line for line in out) or any("\\`" in line or "`" in line and _LINK.search(line) for line in lines)
+    return lines if doubt else out
 
 
 def _criteria(lines, problems) -> list[dict]:
@@ -154,7 +161,7 @@ def _depends_on(lines, number, problems) -> list[int]:
 
 
 def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
-    """(what an approval of this ticket names, and its dependencies; or None, why it is not a ticket). Never quotes it."""
+    """(what an approval of this Issue names, why it is not a ticket). None: there is no Issue. Never quotes it."""
     if issue is None:
         return None, ["there is no such Issue"]
     if issue["__typename"] != "Issue":
@@ -167,12 +174,13 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
     if not issue["title"].strip():
         problems.append("it has no title")
     body = issue["body"].replace("\r\n", "\n")
-    if any(map(_invisible, (issue["title"], body, html.unescape(body)))):
-        problems.append("it has invisible or control characters")
     text, sections = _split(body, problems)
-    if any(_HTML.search(line) for line in _without_code(text)):
+    plain = _without_code(text)
+    if any(map(_invisible, (issue["title"], body, html.unescape("\n".join(plain))))):
+        problems.append("it has invisible or control characters")
+    if any(_HTML.search(line) for line in plain):
         problems.append("it has HTML outside of code, which the page may not show")
-    if any("]:" in line for line in text):
+    if any("]:" in line for line in plain) or any(map(_LABEL.match, text)):
         problems.append("it has a link or footnote definition (]:), which the page does not show")
     found = {}
     for name in ("Acceptance criteria", "Depends on"):
@@ -182,12 +190,10 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
         found[name] = same[0] if len(same) == 1 else None
     criteria = [] if found["Acceptance criteria"] is None else _criteria(found["Acceptance criteria"], problems)
     depends = [] if found["Depends on"] is None else _depends_on(found["Depends on"], issue["number"], problems)
-    if problems:
-        return None, problems
     return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "depends_on": depends,
             "specification": {"hash": policy.digest({"title": issue["title"], "body": issue["body"]}), "edits": issue["userContentEdits"]["totalCount"],
                               "renames": issue["timelineItems"]["totalCount"]},
-            "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, []
+            "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, problems
 
 
 # ------------------------------------------------------------------------------------------ what comes first
@@ -223,15 +229,17 @@ def _unmet(rec, dep, number, commit, env) -> tuple[str | None, str | None]:
         return "does not exist", None
     if dep == {"__typename": "PullRequest"}:
         return "is a pull request, not an Issue", None
-    pull = {"merged": bool, "baseRefName": str, "baseRepository": (dict, _NONE), "mergeCommit": (dict, _NONE)}
-    if not approvals.fits(dep, _CLOSED) or (dep["__typename"], dep["number"]) != ("Issue", number) or not approvals.fits(dep["closedByPullRequestsReferences"]["nodes"], [pull]) \
-            or len(dep["closedByPullRequestsReferences"]["nodes"]) > dep["closedByPullRequestsReferences"]["totalCount"]:
+    pull = {"id": str, "merged": bool, "baseRefName": str, "baseRepository": (dict, _NONE), "mergeCommit": (dict, _NONE)}
+    if not approvals.fits(dep, _CLOSED) or (dep["__typename"], dep["number"]) != ("Issue", number):
+        return None, "GitHub gave an incomplete answer"
+    pulls = dep["closedByPullRequestsReferences"]
+    if not approvals.fits(pulls["nodes"], [pull]) or any(p["baseRepository"] is not None and not approvals.fits(p["baseRepository"], _ID) for p in pulls["nodes"]) \
+            or len({p["id"] for p in pulls["nodes"]}) != len(pulls["nodes"]) or len(pulls["nodes"]) > pulls["totalCount"]:
         return None, "GitHub gave an incomplete answer"
     if dep["state"] != "CLOSED":
         return "is open", None
     if dep["stateReason"] != "COMPLETED":
         return "was closed, but not as completed", None
-    pulls = dep["closedByPullRequestsReferences"]
     merges = [p["mergeCommit"] for p in pulls["nodes"] if p["merged"] and p["baseRefName"] == rec["base_branch"] and p["baseRepository"] == {"id": rec["repo"]["node_id"]}]
     untold = "whether its merge is in the commit the work would start from cannot be told"
     named = [m["oid"] for m in merges if approvals.fits(m, {"oid": str}) and approvals.COMMIT.fullmatch(m["oid"])]
