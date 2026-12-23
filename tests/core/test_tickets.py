@@ -340,6 +340,7 @@ class TicketApproval(Case):
                 self.empty()
                 wrong = self.publish_ticket(self.ticket_draft(**changes))
                 self.assertVerdict("unusable", "contradicts itself")
+                self.assertVerdict("unusable", "contradicts itself", host={"spec": {**SPEC, "revision": 6}, "highest_spec": {**SPEC, "revision": 6}})  # whatever else is another thing now
         new = self.publish_ticket(self.ticket_draft(2, wrong))  # it stops only itself, not the chain
         self.assertEqual(self.verdict(), ("usable", new))
 

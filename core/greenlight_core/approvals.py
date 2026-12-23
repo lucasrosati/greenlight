@@ -331,16 +331,16 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
         _not_over(h, host)
         _spec_in_use(host)
         then, now = last["specification"], facts["specification"]
+        seen, approved = facts["reopenings"], last["reopenings"]
+        possible = approved["last"] is None if approved["count"] == 0 else approved["count"] > 0 and (approved["last"] or "").strip()
+        if not possible or min(then["edits"], then["renames"]) < 0:
+            raise Unusable("the approval names a history of the Issue that contradicts itself")
 
         def compare(*what):
             for name, same in what:
                 if not same:
                     raise Ended(f"the {name} is not the approved one")
         compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY}), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
-        seen, approved = facts["reopenings"], last["reopenings"]
-        possible = approved["last"] is None if approved["count"] == 0 else approved["count"] > 0 and (approved["last"] or "").strip()
-        if not possible or min(then["edits"], then["renames"]) < 0:
-            raise Unusable("the approval names a history of the Issue that contradicts itself")
         reopened = seen["count"] > approved["count"]
         if now["edits"] < then["edits"] or now["renames"] < then["renames"] or seen["count"] < approved["count"] or reopened != (seen["last"] != approved["last"]):
             raise Unusable("GitHub shows fewer edits or reopenings than were approved, or other ones")  # an older state, or a part of it: it proves no change either
