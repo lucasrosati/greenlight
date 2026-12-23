@@ -76,7 +76,31 @@ jobs:
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (bash 3.2)
         run: bash tests/harness/findings-xfail.sh
+  # The core suite on macOS, in groups of about the same time, so that none gets near the limit (docs/testing.md).
+  # tests/core/test_groups.py fails if a test is in no group or in two. ubuntu runs the suite whole, in lint.
+  core-macos:
+    name: core-macos (${{ matrix.group }})
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 1
+            modules: test_bootstrap_cli test_doctor test_lifecycle test_onboarding
+          - group: 2
+            modules: test_approval_model test_executables test_integrity test_policy_verification
+          - group: 3
+            modules: test_canon test_config_cli test_discover test_groups test_isolation test_paths test_policy test_registry_cli test_schema test_tickets
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
+      - name: launcher shell is bash 3.2
+        run: /bin/bash -c '[[ "$BASH_VERSION" == 3.2.* ]] && echo "bash $BASH_VERSION"'
       - name: Python >= 3.11 for the core
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
-      - name: core (Project Registry) tests on macOS (bin/greenlight under bash 3.2)
-        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest discover -v -s tests/core -t tests/core
+      - name: core (Project Registry) tests on macOS, one group (bin/greenlight under bash 3.2)
+        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest -v ${{ matrix.modules }}

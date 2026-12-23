@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **CI (#37):** the core suite on macOS runs in three jobs, `core-macos (1)` to `(3)`, instead of one that was near its limit of 15 minutes. The limit, the tests and the whole run on Ubuntu are the same.
+  `harness-macos` keeps the legacy runner, bash 3.2 and the findings, and no longer covers the core suite. A test in no group, or in two, fails the suite. See [docs/testing.md](docs/testing.md#what-ci-runs).
+- **Decided (#38):** an Issue that was closed and reopened cannot automatically use again the approval it had before. Recorded in ADR-0008; nothing enforces it yet, and nothing takes work.
 - **Added (#35, B1):** `bin/greenlight tickets check --project REF --issue N` reads a GitHub Issue as a ticket and says whether work could be taken for it now: identity, bootstrap, onboarding on
   the commit GitHub gives, configuration, approvals, the form of the Issue and its dependencies, each met, failed or unproved with its reasons. It is read-only and takes no work. **Nothing is eligible yet**:
   approvals are verified, and there is nowhere to read them from until the owner sets it up. The core may now start `ssh-keygen`, to verify a signature. See [docs/tickets.md](docs/tickets.md).
