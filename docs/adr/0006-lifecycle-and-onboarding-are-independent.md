@@ -47,6 +47,7 @@ B1 is the first phase that chooses projects to work on. It must not read either 
   the one place where the dimensions meet, and it is the contract that says so.
 - **For B1:** a test for each kind of interruption of a bootstrap (killed at each write of an apply and of a rollback) in which the
   project is not chosen.
+- **The files of a bootstrap have to be merged first.** Work starts from a commit that GitHub gives, and bootstrap leaves its files uncommitted.
 - **An edit of `AGENTS.md` or `CLAUDE.md` ends the approval**, also outside Greenlight's block. That is what spec §6 already asks for these files. A change of a manifest
   ends it only if it changes the commands.
 - Evaluating again costs a few lookups on GitHub and reading a few files each time work is taken. Without a connection no work is

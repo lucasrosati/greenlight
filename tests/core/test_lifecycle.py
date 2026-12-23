@@ -1,7 +1,7 @@
 """Lifecycle and onboarding are independent dimensions (ADR-0006, spec v1 §5): the spec, the contract and the core agree.
 
-Nothing here makes a project eligible for tickets. The tests at the end say what the v1 contract accepts in a READY
-record although the spec forbids it, so that whoever chooses projects (B1) cannot rely on the contract alone.
+Nothing here makes a project eligible for tickets. The tests at the end say what a READY record that is valid against the
+v1 contract does not prove, so that whoever chooses projects (B1) cannot rely on the contract alone.
 """
 import contextlib
 import copy
@@ -48,9 +48,10 @@ class Spec(unittest.TestCase):
     def test_the_spec_lists_what_eligibility_requires(self):
         text = section("### Eligibility for tickets")
         found = {int(n): " ".join(body.split()) for n, body in re.findall(r"^(\d)\. (.*?)(?=^\d\. |^- |\Z)", text, re.M | re.S)}
-        required = {1: ("identity is not `provisional`", "checked now"), 2: ("No apply and no rollback is unfinished",),
-                    3: ("is `verified`, and the same verification passes when it is made again now",), 4: ("give now",),
-                    5: ("`READY`", "`node_id`", "`effective_config_hash`", "`policy_hash`", "`onboarding.plan_hash`", "does not come back"),
+        required = {1: ("identity is not `provisional`", "checked now", "starts from a commit that GitHub, asked now, gives", "not from whatever the checkout holds"), 2: ("No apply and no rollback is unfinished",),
+                    3: ("is `verified`, and the same verification passes when it is made again now, on the commit the work starts from",), 4: ("give now",),
+                    5: ("`READY`", "`node_id`", "`effective_config_hash`", "`policy_hash`", "`onboarding.plan_hash`", "in that commit, exactly the content that the approved plan gives them",
+                        "does not come back"),
                     6: ("not `BLOCKED`, `PAUSED` or `ARCHIVED`", "nothing that was checked differs"), 7: ("an error", "could not be checked", "not eligible")}
         self.assertEqual(set(found), set(required))
         for n, phrases in required.items():
@@ -58,6 +59,8 @@ class Spec(unittest.TestCase):
                 self.assertIn(phrase, found[n], n)
         self.assertIn("All seven requirements hold, or the project is not eligible", " ".join(text.split()))
         self.assertIn("It is never stored", text)
+        self.assertIn("one database transaction that finds the project's record and its approval at the revision that was evaluated", text)
+        self.assertIn("If either changed meanwhile", text)
 
     def test_every_adr_is_in_the_index(self):
         index = (ROOT / "docs/adr/README.md").read_text(encoding="utf-8")
@@ -209,8 +212,8 @@ class ContractIsNotEnough(unittest.TestCase):
             with self.subTest(changes):
                 self.assertNotEqual(self.ready(**changes), [])
 
-    def test_what_it_cannot_refuse_and_the_spec_does(self):
-        """Each of these is a valid READY record of v1, and none is an eligible project."""
+    def test_what_a_valid_record_does_not_prove(self):
+        """Each of these is a valid READY record of v1. None of them proves the requirement: that needs evidence of now."""
         local = {"host": "local", "node_id": None, "owner": "local", "name": "x", "canonical_remote": "local/x", "provisional": True}
         for requirement, changes in {
             "1, a provisional identity": {"repo": local},
