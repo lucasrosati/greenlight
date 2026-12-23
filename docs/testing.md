@@ -127,7 +127,7 @@ Whoever makes checks required by name (a ruleset, or `REQUIRED_CHECKS`) has to n
 
 The groups are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others. A group is a list of files, `modules`, in the workflow:
 
-| Group | Files in `tests/core/` | Tests | Before | Now |
+| Group | Files in `tests/core/` | Tests in #37 | Before | Now |
 |---|---|---|---|---|
 | 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding` | 216 | 201–271 s | 209 s |
 | 2 | `test_approval_model`, `test_executables`, `test_integrity`, `test_policy_verification` | 178 | 193–265 s | 311 s |

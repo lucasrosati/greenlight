@@ -31,9 +31,17 @@ def body(criteria="- AC1 One.", depends="- none", before="", after=""):
 
 def issue(number=12, **changes):
     out = {"__typename": "Issue", "id": f"I_{number}", "number": number, "title": "A ticket", "body": BODY, "state": "OPEN", "stateReason": None, "repository": {"id": NODE},
-           "userContentEdits": {"totalCount": 0}, "timelineItems": {"totalCount": 0}, "blockedBy": {"totalCount": 0, "nodes": []},
+           "userContentEdits": {"totalCount": 0}, "timelineItems": {"totalCount": 0}, "reopenings": {"totalCount": 0}, "lastChange": {"nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
            "closedByPullRequestsReferences": {"totalCount": 0, "nodes": []}}
     return {**out, **changes}
+
+
+CLOSED = {"state": "CLOSED", "stateReason": "COMPLETED", "lastChange": {"nodes": [{"__typename": "ClosedEvent"}]}}
+
+
+def reopened(times=1, **changes):
+    """What GitHub says of an Issue that is open again."""
+    return {"state": "OPEN", "stateReason": "REOPENED", "reopenings": {"totalCount": times}, "lastChange": {"nodes": [{"__typename": "ReopenedEvent"}]}, **changes}
 
 
 class Text(unittest.TestCase):
@@ -58,11 +66,11 @@ class Text(unittest.TestCase):
                 self.assertEqual((problems, facts["acceptance_criteria"]["ids"]), ([], ["AC1", "AC2"]))
 
     def test_a_ticket(self):
-        facts, problems = self.facts(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1})
+        facts, problems = self.facts(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1}, **reopened(2))
         self.assertEqual(problems, [])
         criteria = [{"id": "AC1", "text": "It lists\nevery project."}, {"id": "AC2", "text": "It refuses the others."}]
         self.assertEqual(facts, {"issue": {"number": 12, "node_id": "I_12"}, "repository": NODE, "depends_on": [],
-                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1},
+                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1}, "reopenings": 2,
                                  "acceptance_criteria": {"ids": ["AC1", "AC2"], "hash": policy.digest(criteria)}})
 
     def test_the_hash_is_of_exactly_what_github_gives(self):
@@ -163,14 +171,14 @@ class Case(ApprovalCase):
 
     def ticket_facts(self, number=12):
         facts, problems = intake.facts(self.github[NODE]["issues"][str(number)])
-        self.assertEqual(problems, [])
+        self.assertLessEqual(set(problems), {"it is CLOSED"})
         return facts
 
     def ticket_draft(self, sequence=1, previous=None, approver=ALICE, number=12, **changes):
         facts, rec = self.ticket_facts(number), self.record()
         out = {"kind": "ticket-approval", "format": 1, "ledger": LEDGER, "project_id": self.a, "sequence": sequence, "previous": previous, "approver": approver,
                "signed_at": "2026-12-23T12:00:00Z", "spec": SPEC, "repository": {k: rec["repo"][k] for k in ("node_id", "canonical_remote")},
-               **{k: facts[k] for k in ("issue", "specification", "acceptance_criteria", "depends_on")}}
+               **{k: facts[k] for k in ("issue", "specification", "reopenings", "acceptance_criteria", "depends_on")}}
         return {**out, **changes}
 
     def ticket_revocation(self, sequence, previous, approver=ALICE):
@@ -288,6 +296,54 @@ class TicketApproval(Case):
                 self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}, **text))[0])
         self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 2}))[0])
 
+    def test_closing_and_reopening_ends_it(self):
+        """#38: whoever closed it and why, and although nothing else of the Issue changed."""
+        h = self.approve()
+        for reason in ("COMPLETED", "NOT_PLANNED", "DUPLICATE"):
+            self.say(**{**CLOSED, "stateReason": reason})
+            self.assertEqual(self.verdict(), ("usable", h))  # it is no ticket now, but closing alone does not end it: its own pull request does that
+        for changes in (reopened(), reopened(stateReason=None), reopened(3), {**reopened(), **CLOSED}, reopened(userContentEdits={"totalCount": 1})):  # GitHub does not mark every one that was reopened
+            self.say(**changes)
+            self.assertVerdict("ended", "closed and reopened since")
+        self.say(**reopened(userContentEdits={"totalCount": 0}))
+        again = self.publish_ticket(self.ticket_draft(2, h, reopenings=0))  # signed again, but for the Issue as it was before
+        self.assertVerdict("ended", "closed and reopened since")
+        new = self.publish_ticket(self.ticket_draft(3, again))
+        self.assertEqual(self.verdict(), ("usable", new))
+        self.say(**reopened(2))
+        self.assertVerdict("ended", "closed and reopened since")
+
+    def test_fewer_reopenings_than_approved_is_missing_evidence(self):
+        self.say(**reopened(2))
+        record = self.ticket_draft()
+        self.assertEqual(self.publish_ticket(record), self.verdict()[1])
+        for changes in (reopened(1), {"reopenings": {"totalCount": 0}}, reopened(1, body="older\n" + BODY)):
+            self.assertVerdict("unusable", "fewer edits or reopenings", facts=intake.facts(issue(**changes))[0])
+        self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(**reopened(1, userContentEdits={"totalCount": 1})))[0])
+        for wrong in ({k: v for k, v in record.items() if k != "reopenings"}, *({**record, "reopenings": n} for n in (None, True, "2", [2]))):  # an approval has to say it
+            with self.subTest(wrong.get("reopenings")):
+                self.empty()
+                self.publish_ticket(wrong)
+                self.assertVerdict("unusable", "not a canonical record")
+
+    def test_resuming_an_interrupted_run_is_not_a_reopening(self):
+        """A run asks for the approval of its claim before each effect, also when it goes on after a crash (spec §5, §9.4)."""
+        claimed = self.approve()
+
+        def goes_on():
+            return self.verdict() == ("usable", claimed)
+        self.assertTrue(goes_on())
+        self.commit("something else", self.approvals)
+        self.say(commit=self.commit("the work of others"))  # what happens meanwhile is not about this Issue
+        self.assertTrue(goes_on())
+        self.say(**CLOSED)  # its own pull request was merged, and the run was interrupted before it finished
+        self.assertTrue(goes_on())
+        self.say(**reopened())
+        self.assertFalse(goes_on())
+        self.assertVerdict("ended", "closed and reopened since")
+        new = self.publish_ticket(self.ticket_draft(2, claimed))
+        self.assertEqual((self.verdict(), goes_on()), (("usable", new), False))  # it is for a new claim, not for the run that stopped
+
     def test_revoked_replaced_and_keys_that_were_removed(self):
         h = self.approve()
         gone = {"accepted": {BOB: self.allowed[BOB]}, "removed": {ALICE: self.allowed[ALICE]}}
@@ -305,7 +361,7 @@ class TicketApproval(Case):
     def test_what_stops_it(self):
         self.approve()
         for words, kw in (("workers are not proved", {"host": {"isolated": None}}), ("not proved to be protected", {"ledger": {"protection": None}}), ("not asked now", {"ledger": {"head": None}}),
-                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": 5}}}), ("Issue could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
+                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": 6}}}), ("Issue could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
                           ("not signed", {"host": {"accepted": {}}}), ("git cat-file failed", {"ledger": {"repo": self.w.tmp}})):
             with self.subTest(words):
                 self.assertVerdict("unusable", words, **kw)
@@ -378,7 +434,8 @@ class TicketApproval(Case):
                 self.assertIn(f"`{name}`", said)
         flat = " ".join(text.split())
         for words in ("namespace greenlight-ticket-approval", "tickets/<project_id>/<issue number>/000001.json", "Work needs both", "fields of the first row and `project_id`, `issue`, `approver`, `signed_at` and a `reason`",
-                      "They are never this approval, whoever made them"):
+                      "They are never this approval, whoever made them", "it was closed and reopened since, whoever did it and why", "Closing alone does not end it",
+                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved", "does not agree with its state"):
             self.assertIn(words, flat)
         self.assertEqual(set(approvals.SHAPES["ticket-revocation"]), {"kind", "format", "ledger", "sequence", "previous", "project_id", "issue", "approver", "signed_at", "reason"})
 
@@ -530,16 +587,49 @@ class Eligible(Case):
         _, out = self.check(self.sources())
         self.assertStates(out, project_state=("failed", "it is blocked: identity"), project_approval=("unproved", "in use"))
 
+    def test_an_issue_that_was_reopened(self):
+        given = self.everything_approved()
+        self.say(**reopened())
+        rc, out = self.check(self.sources(), given["ready"])
+        self.assertEqual((rc, out["ticket"]["reopenings"]), (1, 1))
+        self.assertStates(out, ticket_approval=("failed", "closed and reopened since"))
+        new = self.publish_ticket(self.ticket_draft(2, given["ticket"]))
+        rc, out = self.check(self.sources(), given["ready"])
+        self.assertEqual((rc, out["approvals"]["ticket"]), (0, new))
+
+    def test_a_history_that_does_not_agree_with_the_issue(self):
+        """GitHub can lack events, or be late with them. An approval is not said to have ended, nor to be in force."""
+        given = self.everything_approved()
+        event = {k: {"nodes": [{"__typename": k}]} for k in ("ClosedEvent", "ReopenedEvent")}
+        for what, changes in (("marked, and no history", {"stateReason": "REOPENED"}), ("counted, and no event", reopened(lastChange={"nodes": []})), ("an event, and not counted", {"lastChange": event["ReopenedEvent"]}),
+                              ("marked and an event, not counted", reopened(0)), ("open, and closed last", {"lastChange": event["ClosedEvent"]}), ("reopened once, and closed last", reopened(lastChange=event["ClosedEvent"])),
+                              ("another event", reopened(lastChange={"nodes": [{"__typename": "LabeledEvent"}]}))):
+            with self.subTest(what):
+                self.say(issue(**changes))
+                rc, out = self.check(self.sources(), given["ready"])
+                self.assertEqual((rc, out["ticket"]), (2, None))
+                untold = ("unproved", "history")
+                self.assertStates(out, onboarding=untold, issue=untold, dependencies=untold, project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "could not be read"))
+        self.say(issue(state="CLOSED", stateReason="COMPLETED"))  # a closed one without the event, as old ones are: what is known is that it is closed
+        self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
+
+    def test_the_question_has_every_field_of_the_answer(self):
+        for name in intake._ISSUE:
+            self.assertRegex(intake._TICKET, rf"[ {{\n]{name}\b")
+        for events in ("reopenings:timelineItems(itemTypes:[REOPENED_EVENT],first:1){totalCount}", "lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{__typename}}"):
+            self.assertIn(events, intake._TICKET)
+
     def test_an_answer_that_is_missing_or_incomplete(self):
         """Not met, and not a difference either: exit code 2."""
         given, rec = self.everything_approved(), self.record()
         whole = self.github
-        node = {"id": NODE, "ref": whole[NODE]["ref"], "ticket": {k: v for k, v in issue().items() if k not in ("stateReason", "closedByPullRequestsReferences")}}
+        node = {"id": NODE, "ref": whole[NODE]["ref"], "ticket": {k: v for k, v in issue().items() if k != "closedByPullRequestsReferences"}}
         ok = {"data": {"node": node}}
         for what, answer in (("not JSON", "<html>"), ("nothing", ""), ("an error beside it", {**ok, "errors": [{"type": "FORBIDDEN", "path": ["node", "ticket"]}]}), ("forbidden, and null", {"data": {"node": {**node, "ticket": None}}, "errors": [{"type": "FORBIDDEN", "path": ["node", "ticket"]}]}), ("no data", {"errors": [{"type": "RATE_LIMITED"}]}),
                              ("not found, but elsewhere", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ref"]}]}), ("not found, and there", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ticket"]}]}),
                              ("a field less", {"data": {"node": {**node, "ticket": {k: v for k, v in node["ticket"].items() if k != "userContentEdits"}}}}),
-                             ("no edit count", {"data": {"node": {**node, "ticket": {**node["ticket"], "userContentEdits": None}}}}), ("another Issue", {"data": {"node": {**node, "ticket": {**node["ticket"], "number": 13}}}}),
+                             ("no edit count", {"data": {"node": {**node, "ticket": {**node["ticket"], "userContentEdits": None}}}}), ("no count of reopenings", {"data": {"node": {**node, "ticket": {**node["ticket"], "reopenings": None}}}}), ("no history", {"data": {"node": {**node, "ticket": {**node["ticket"], "lastChange": None}}}}),
+                             ("an error about the history", {"data": {"node": {**node, "ticket": {**node["ticket"], "reopenings": None}}}, "errors": [{"type": "SERVICE_UNAVAILABLE", "path": ["node", "ticket", "reopenings"]}]}), ("another Issue", {"data": {"node": {**node, "ticket": {**node["ticket"], "number": 13}}}}),
                              ("an error about the base branch", {"data": {"node": {**node, "ref": None}}, "errors": [{"type": "NOT_FOUND", "path": ["node", "ref"]}]}), ("a pull request with a text", {"data": {"node": {**node, "ticket": {**node["ticket"], "__typename": "PullRequest"}}}}), ("not a commit", {"data": {"node": {**node, "ref": {"target": {"__typename": "Commit", "oid": "main"}}}}}),
                              ("another repository", {"data": {"node": {**node, "id": "R_other"}}}), ("no repository", {"data": {"node": None}}), ("null without an error", {"data": {"node": {**node, "ticket": None}}})):
             for code in (0, 1):
@@ -697,7 +787,7 @@ class Dependencies(Case):
         real = intake.ask
 
         def ask(query, *a):
-            if "stateReason" in query:
+            if "closedByPullRequestsReferences" in query:
                 raise intake.Unanswered("GitHub gave no answer")
             return real(query, *a)
         with unittest.mock.patch.object(intake, "ask", ask):

@@ -1,7 +1,7 @@
 # ADR-0008: Approval of a ticket: its own signed record in the same ledger
 
 - Status: Accepted (2026-12-23, owner's decision on #35)
-- Spec: [§7](../spec/v1.md#approval-of-a-ticket), revision 4. Answers §17, question 2, for tickets.
+- Spec: [§7](../spec/v1.md#approval-of-a-ticket), revision 4; decision 8 since revision 5 (#38). Answers §17, question 2, for tickets.
 - Builds on [ADR-0007](0007-project-approval-model.md)
 
 ## Context
@@ -18,14 +18,16 @@ only its last text. So an approval has to name the exact text, and a change that
 5. **An Issue that is a ticket has a fixed form** for its criteria and dependencies, and what the page would hide is refused. The approver signs what Greenlight read, so a page that still looks different misleads nobody who reads the record.
 6. **A dependency is met by a merge, not by a closed Issue.** Anyone with write access can close one.
 7. **A GitHub review can be evidence of review, and never the approval.**
+8. **Closing and reopening the Issue ends it** (owner's decision on #38, 2026-12-23). The record names how many times GitHub says that the Issue had been reopened: more now is an end, fewer is missing evidence, and so is a history that does not
+   agree with the state of the Issue. Closing alone ends nothing, because a merged pull request closes its Issue while the run still has to finish. Resuming an interrupted run is not a reopening: it is the same claim, and keeps its approval.
 
 ## Consequences
 
 - Nothing can be approved yet, as in ADR-0007. B1 verifies approvals with synthetic ledgers and keys only.
-- The new revision of the spec ends every approval; there are none.
+- The new revision of the spec ends every approval; there are none. So revision 5 adds a field to format 1 of the record. Once there are approvals, another field needs another format, and the core has to go on reading the old one: an entry it
+  cannot read makes a chain unusable, and entries are never removed.
 - Checking a box or correcting a typo in an approved Issue needs a new approval.
-- An Issue that was closed and reopened cannot automatically use again the approval it had before: it needs a new one (owner's decision, 2026-12-23, #38). Nothing enforces this yet. It goes into §7, in a new revision of the
-  spec, and into the core before the first ticket is taken for work.
+- An Issue closed by mistake and reopened at once needs a new approval too.
 - An Issue without the two sections is not a ticket. The Issues this repository has so far are not.
 - `schemas/v1` does not change: the contracts have no field for the approval of a ticket.
 
@@ -35,3 +37,4 @@ only its last text. So an approval has to name the exact text, and a change that
 - **A label or a comment.** Whoever can edit the Issue can make one.
 - **Tickets in the chain of their project.** One place less, but every ticket would then need a new number in the chain that decides about the project, and a damaged entry about one would stop all the others.
 - **Only the hash of the text.** An edit that is undone would not be seen.
+- **The mark `REOPENED` that GitHub gives an Issue, instead of the count.** It is not on every Issue that was reopened, and it does not tell a second time from the first.
