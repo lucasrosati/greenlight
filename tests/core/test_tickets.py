@@ -732,6 +732,12 @@ class Commit(Case):
         fd = os.open(self.repo, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         self.assertEqual(self.seen(commit), bootstrap.inspect(self.record(), fd, self.w.env()))
+        laid = self.w.tmp / "laid"
+        laid.mkdir()
+        bootstrap._lay_out(self.record(), commit, self.w.env(), laid)
+        there = os.open(laid, os.O_RDONLY)
+        self.addCleanup(os.close, there)
+        self.assertEqual(bootstrap.discover(there), bootstrap.discover(fd))  # and everything else that discovery says
         self.assertEqual([p.name for p in self.w.tmp.glob("greenlight-plan-*")], [])
 
     def test_what_discovery_could_not_read_is_no_proof(self):
