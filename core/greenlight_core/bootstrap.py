@@ -22,7 +22,7 @@ import stat
 import tomllib
 import typing
 
-from . import executables, gitio, identity, policy, strictjson
+from . import executables, gitio, identity, policy, registry, strictjson
 
 MAX_DEPTH = 2  # apps/web is a component; anything deeper is not looked at
 MAX_BYTES = 1 << 20
@@ -196,23 +196,22 @@ class _Scan:
             raise BootstrapError(f"the first levels of the repository have more than {MAX_ENTRIES} entries; discovery refuses to guess")
         return listed
 
-    def xcode(self, fd, path, native):
+    def foreign(self, fd, path) -> bool:
+        """Whether a directory is another repository, or may be. Asked before anything in it is listed or counted."""
         try:
             os.stat(".git", dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
-            self.marked(fd, path, "project.pbxproj", "xcode", native)
+            return False
         except OSError:
             self.unread.append(path)
             self.questions.append(f"{path}: cannot be inspected; not looked at")
         else:
             self.gaps.append(f"{path}: is another repository; not looked at")
+        return True
 
     def walk(self, fd, path=".", depth=0, native=False):
         """`native`: inside a platform folder of a mobile app, whose native projects are the app's own."""
         listed = self.list(fd)
-        if depth and ".git" in listed:
-            self.gaps.append(f"{path}: is another repository; not looked at")
-            return
         regular, dirs, links = set(), [], []
         for name in listed:
             try:
@@ -241,7 +240,7 @@ class _Scan:
             if not _safe(name):
                 self.questions.append(f"{path}: has a directory or link whose name cannot be shown safely; not looked at")
             elif bundle:
-                self.enter(fd, name, _at(path, name), lambda sub, at: self.xcode(sub, at, native))
+                self.enter(fd, name, _at(path, name), lambda sub, at: self.marked(sub, at, "project.pbxproj", "xcode", native))
             else:
                 inner = native or name in platforms
                 self.enter(fd, name, _at(path, name), lambda sub, at: self.walk(sub, at, depth + 1, inner))  # noqa: B023 — called now
@@ -255,7 +254,8 @@ class _Scan:
             self.questions.append(f"{at}: is a symlink or cannot be opened; not looked at")
             return
         try:
-            visit(sub, at)
+            if not self.foreign(sub, at):
+                visit(sub, at)
         finally:
             os.close(sub)
 
@@ -270,7 +270,7 @@ class _Scan:
                 self.unread.append(".github")
             return
         try:
-            if "workflows" in self.list(hidden):
+            if not self.foreign(hidden, ".github") and "workflows" in self.list(hidden):
                 self.enter(hidden, "workflows", ".github/workflows", names)
         finally:
             os.close(hidden)
@@ -755,8 +755,7 @@ def plan(rec, discovery, files, overrides, option) -> dict:
 
     return {
         "kind": "bootstrap-plan", "schema_version": 1,
-        "project": {"project_id": rec["project_id"], "alias": rec["alias"], "checkout_root": rec["checkout_root"],
-                    "base_branch": rec["base_branch"], "repo": rec["repo"]},
+        "project": registry.plan_identity(rec),
         "profile": option["profile"],
         "config": {"action": option["action"],
                    "current": {"policy_hash": rec["policy"]["policy_hash"], "effective_config_hash": rec["config"]["effective_config_hash"],

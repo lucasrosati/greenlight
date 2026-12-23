@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Hardened (#29, P5):** a stored bootstrap operation is accepted only if its plan names the project, checkout and repository of the
+  record it is stored under, and it can be finished only for that project. Until now its hash was checked, but not whose
+  it was. Three synthetic projects in one Registry now prove that operations, interruptions and failures of one do not reach
+  another. **Change:** `config apply` now checks, like `init`, that the checkout is still the registered repository, so it needs `gh` for a
+  project with a remote. A repository inside a checkout, `.github` included, is no longer listed or counted by discovery,
+  and a process that hangs while opening the Registry stops others for 15 seconds, not for ever. What the host shares on purpose is in
+  [docs/registry.md](docs/registry.md#several-projects-on-one-host). `schemas/v1` and the legacy runner are unchanged.
 - **Added (#24, P4):** `bin/greenlight init --apply --plan-hash sha256:…` carries out a reviewed Bootstrap Plan. The plan is
   computed again and any other hash is refused. Only `AGENTS.md` and `CLAUDE.md` are written, each replaced in one step with
   its permissions, ACLs and attributes, and an edit made meanwhile stops the operation instead of being lost. Every

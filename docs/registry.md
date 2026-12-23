@@ -197,6 +197,46 @@ the second in `unverified`. The remote is compared before GitHub is asked, so a 
   repository, and neither it nor its parents may be controlled by other users (a sticky `/tmp` is
   fine). The copy itself is in a new `0700` directory there; a killed plan can leave it behind.
 
+## Several projects on one host
+
+One host has one Registry (ADR-0003), and any number of projects in it. They are kept apart by `project_id` and by the identity
+of their repository, not by separate files. What is done to one project does not change another:
+
+| Of each project | How it is told apart |
+|---|---|
+| record, revisions, configurations, bootstrap operations and their steps | every row belongs to one `project_id`, directly or through its operation, and is read back only if it agrees with the record |
+| overrides | `overrides-<project_id>.json`, which also has to name that `project_id` inside |
+| effective configuration and plan | both contain the identity of the project, so equal projects have different hashes |
+| a stored bootstrap operation | its plan has to name the project, alias, checkout, base branch and repository of the record it is stored under |
+| files | written only through the open directory of the checkout whose identity was just checked |
+| mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time |
+
+- A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.
+- A plan hash, an unfinished operation or an overrides file of another project is refused, and nothing is written, except that the refused operation may leave the empty lock file of its own project.
+  One of them is more than a refusal: `init --verify` with overrides that are not the project's records that the project is not verified any more.
+- An operation that was interrupted concerns only its project. The others can be configured, onboarded and rolled back meanwhile.
+- A link in one checkout that leads to a file of another is skipped, like any link.
+
+**Shared by the host, on purpose:**
+
+- **The policy in force.** `policy/` belongs to Greenlight, not to a project. After a new global version each project keeps the configuration it has
+  until its own `config apply`, and its own `doctor` says that it differs. Once one project uses a version, no project can be given an older one, and `--verify` says so.
+- **The authorized roots.** While `config.json` is there and cannot be read, every command is refused ([above](#programs-greenlight-runs)). While it is missing, or names a
+  directory that does not exist, every command that checks a repository is refused, for every project; those that only read what is stored go on.
+- **The documents ever used.** A configuration is judged against every policy document used on the host. If the global policy or the profile stored in the
+  history of one project cannot be read back, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
+- **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
+- **The database file.** The first command of a newer Greenlight that opens it adds the tables that are missing, and changes no row. Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
+  the project and for each write, is of up to about 15 seconds; then the command fails, and never leaves half a write.
+
+**Projects without a remote** are weaker here. Their identity is `provisional` (spec §4): the path and the alias, and nothing in the repository itself. If you move one away
+and put another repository without a remote in its place, Greenlight takes it for the same project. A project with a remote is told apart by its GitHub node id.
+
+`register`, `doctor`, `config apply`, `bootstrap discover` and every form of `init` check the identity of the repository. `projects list`, `projects show`, `config show`, `config history`
+and `bootstrap status` only read what is stored about a project, chosen by its `project_id`.
+
+A program that runs as the same user can still write to the database or to any checkout (spec §12). This is separation between projects, not a defense against that.
+
 ## Contract validator
 
 - `core/greenlight_core/schema.py` implements exactly the JSON Schema 2020-12 subset that

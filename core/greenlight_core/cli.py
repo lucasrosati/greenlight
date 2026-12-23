@@ -201,18 +201,27 @@ def _read_overrides(home, validator, project_id):
     return policy.parse(validator, "overrides", data)
 
 
+def _same_project(rec, roots, home, env):
+    """For an operation that does not open the checkout: it is still there, and still the repository of the record."""
+    with bootstrap.checkout(rec, roots, home, env):
+        pass
+
+
 def cmd_config_apply(a, env, home, validator):
     db = home / "greenlight.db"
     if statefiles.check_database(db) is None:
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
+    roots = load_roots(home, env)
     shipped = policy.read(validator, POLICY, *a.profile)
     if a.plan:
         with registry.snapshot(db) as conn:
             rec, _ = registry.load_one(conn, validator, a.project)
+            _same_project(rec, roots, home, env)
             action, rec, inputs = registry.next_config(conn, validator, a.project, shipped, _read_overrides(home, validator, rec["project_id"]))
         fields = policy.record_fields(policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]))
     else:
-        with _operating(a, home, validator, wait=15) as (store, rec, _):
+        with _operating(a, home, validator, wait=registry.PATIENCE) as (store, rec, _):
+            _same_project(rec, roots, home, env)
             action, rec = store.apply_config(rec["project_id"], shipped, _read_overrides(home, validator, rec["project_id"]))
         action, fields = {"apply": "applied"}.get(action, action), rec
     out = {"action": action, "project_id": rec["project_id"], "alias": rec["alias"], "lifecycle": rec["lifecycle"], "approved": False,
@@ -446,6 +455,7 @@ def cmd_init_rollback(a, env, home, validator):
         target = next(o for o in ops if o["operation_id"] == resumed["undoes"]) if resumed else pending or (stack[-1] if stack else None)
         if target is None or target["plan_hash"] != a.plan_hash:
             if ops and ops[-1]["kind"] == "rollback" and ops[-1]["plan_hash"] == a.plan_hash:
+                _same_project(rec, roots, home, env)
                 return _report(a, rec, "unchanged", ops[-1], {}, note)
             raise bootstrap.BootstrapError("that is not the last plan applied to this project; nothing was written")
         with bootstrap.checkout(rec, roots, home, env) as fd:
