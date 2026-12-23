@@ -53,5 +53,6 @@ If the commit is not in the checkout, run `git fetch` there. Greenlight asks Git
 
 - One Issue at a time, by number. Choosing among Issues, taking the work and recording it are later phases.
 - Dependencies between repositories are refused. Two Issues that depend on each other just wait for each other: each says that the other is open.
+- It believes the history that GitHub gives when it is consistent. If GitHub gives a whole older state of an Issue, nothing in the answer shows it. That is one reason why a run will ask again before each effect.
 - It trusts the objects in the `.git` of the checkout, as git does. Their history is read without replaced objects, grafts, commit-graph files or fetches.
 - Nobody can yet give Greenlight a ledger, approvers, a proof of isolation, or what GitHub says about the protection of a branch.

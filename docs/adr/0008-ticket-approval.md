@@ -18,8 +18,8 @@ only its last text. So an approval has to name the exact text, and a change that
 5. **An Issue that is a ticket has a fixed form** for its criteria and dependencies, and what the page would hide is refused. The approver signs what Greenlight read, so a page that still looks different misleads nobody who reads the record.
 6. **A dependency is met by a merge, not by a closed Issue.** Anyone with write access can close one.
 7. **A GitHub review can be evidence of review, and never the approval.**
-8. **Closing and reopening the Issue ends it** (owner's decision on #38, 2026-12-23). The record names how many times GitHub says that the Issue had been reopened: more now is an end, fewer is missing evidence, and so is a history that does not
-   agree with the state of the Issue. Closing alone ends nothing, because a merged pull request closes its Issue while the run still has to finish. Resuming an interrupted run is not a reopening: it is the same claim, and keeps its approval.
+8. **Closing and reopening the Issue ends it** (owner's decision on #38, 2026-12-23). The record names how many times GitHub says that the Issue had been reopened, and the last of those events. More of them now is an end. Fewer, another last event, or a
+   history that does not agree with the state of the Issue, is missing evidence. Closing alone ends nothing, because a merged pull request closes its Issue while the run still has to finish. Resuming an interrupted run is not a reopening: it is the same claim, and keeps its approval.
 
 ## Consequences
 
@@ -38,3 +38,4 @@ only its last text. So an approval has to name the exact text, and a change that
 - **Tickets in the chain of their project.** One place less, but every ticket would then need a new number in the chain that decides about the project, and a damaged entry about one would stop all the others.
 - **Only the hash of the text.** An edit that is undone would not be seen.
 - **The mark `REOPENED` that GitHub gives an Issue, instead of the count.** It is not on every Issue that was reopened, and it does not tell a second time from the first.
+- **One reopening for each closing.** An Issue whose reason for being closed was changed has two closings and one reopening, and it is a good one.

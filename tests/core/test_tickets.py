@@ -31,17 +31,18 @@ def body(criteria="- AC1 One.", depends="- none", before="", after=""):
 
 def issue(number=12, **changes):
     out = {"__typename": "Issue", "id": f"I_{number}", "number": number, "title": "A ticket", "body": BODY, "state": "OPEN", "stateReason": None, "repository": {"id": NODE},
-           "userContentEdits": {"totalCount": 0}, "timelineItems": {"totalCount": 0}, "reopenings": {"totalCount": 0}, "lastChange": {"nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
+           "userContentEdits": {"totalCount": 0}, "timelineItems": {"totalCount": 0}, "reopenings": {"totalCount": 0, "nodes": []}, "lastChange": {"nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
            "closedByPullRequestsReferences": {"totalCount": 0, "nodes": []}}
     return {**out, **changes}
 
 
-CLOSED = {"state": "CLOSED", "stateReason": "COMPLETED", "lastChange": {"nodes": [{"__typename": "ClosedEvent"}]}}
+CLOSED = {"state": "CLOSED", "stateReason": "COMPLETED", "lastChange": {"nodes": [{"id": "CE_1"}]}}
 
 
-def reopened(times=1, **changes):
+def reopened(times=1, event=None, **changes):
     """What GitHub says of an Issue that is open again."""
-    return {"state": "OPEN", "stateReason": "REOPENED", "reopenings": {"totalCount": times}, "lastChange": {"nodes": [{"__typename": "ReopenedEvent"}]}, **changes}
+    nodes = [{"id": event or f"REE_{times}"}]
+    return {"state": "OPEN", "stateReason": "REOPENED", "reopenings": {"totalCount": times, "nodes": nodes}, "lastChange": {"nodes": nodes}, **changes}
 
 
 class Text(unittest.TestCase):
@@ -70,7 +71,7 @@ class Text(unittest.TestCase):
         self.assertEqual(problems, [])
         criteria = [{"id": "AC1", "text": "It lists\nevery project."}, {"id": "AC2", "text": "It refuses the others."}]
         self.assertEqual(facts, {"issue": {"number": 12, "node_id": "I_12"}, "repository": NODE, "depends_on": [],
-                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1}, "reopenings": 2,
+                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1}, "reopenings": {"count": 2, "last": "REE_2"},
                                  "acceptance_criteria": {"ids": ["AC1", "AC2"], "hash": policy.digest(criteria)}})
 
     def test_the_hash_is_of_exactly_what_github_gives(self):
@@ -306,7 +307,7 @@ class TicketApproval(Case):
             self.say(**changes)
             self.assertVerdict("ended", "closed and reopened since")
         self.say(**reopened(userContentEdits={"totalCount": 0}))
-        again = self.publish_ticket(self.ticket_draft(2, h, reopenings=0))  # signed again, but for the Issue as it was before
+        again = self.publish_ticket(self.ticket_draft(2, h, reopenings={"count": 0, "last": None}))  # signed again, but for the Issue as it was before
         self.assertVerdict("ended", "closed and reopened since")
         new = self.publish_ticket(self.ticket_draft(3, again))
         self.assertEqual(self.verdict(), ("usable", new))
@@ -317,10 +318,10 @@ class TicketApproval(Case):
         self.say(**reopened(2))
         record = self.ticket_draft()
         self.assertEqual(self.publish_ticket(record), self.verdict()[1])
-        for changes in (reopened(1), {"reopenings": {"totalCount": 0}}, reopened(1, body="older\n" + BODY)):
-            self.assertVerdict("unusable", "fewer edits or reopenings", facts=intake.facts(issue(**changes))[0])
+        for changes in (reopened(1), {}, reopened(1, body="older\n" + BODY), reopened(2, "REE_3"), reopened(1, "REE_3"), reopened(1, "REE_2")):  # the count can be late while the event is there
+            self.assertVerdict("unusable", "fewer edits or reopenings than were approved, or other ones", facts=intake.facts(issue(**changes))[0])
         self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(**reopened(1, userContentEdits={"totalCount": 1})))[0])
-        for wrong in ({k: v for k, v in record.items() if k != "reopenings"}, *({**record, "reopenings": n} for n in (None, True, "2", [2]))):  # an approval has to say it
+        for wrong in ({k: v for k, v in record.items() if k != "reopenings"}, *({**record, "reopenings": r} for r in (None, 2, {"count": 2}, {"count": True, "last": "REE_2"}, {"count": 2, "last": 3}))):  # an approval has to say it
             with self.subTest(wrong.get("reopenings")):
                 self.empty()
                 self.publish_ticket(wrong)
@@ -343,6 +344,8 @@ class TicketApproval(Case):
         self.assertVerdict("ended", "closed and reopened since")
         new = self.publish_ticket(self.ticket_draft(2, claimed))
         self.assertEqual((self.verdict(), goes_on()), (("usable", new), False))  # it is for a new claim, not for the run that stopped
+        self.say(**CLOSED)
+        self.assertEqual(self.verdict(), ("usable", new))  # and the run of that claim finishes too
 
     def test_revoked_replaced_and_keys_that_were_removed(self):
         h = self.approve()
@@ -435,7 +438,7 @@ class TicketApproval(Case):
         flat = " ".join(text.split())
         for words in ("namespace greenlight-ticket-approval", "tickets/<project_id>/<issue number>/000001.json", "Work needs both", "fields of the first row and `project_id`, `issue`, `approver`, `signed_at` and a `reason`",
                       "They are never this approval, whoever made them", "it was closed and reopened since, whoever did it and why", "Closing alone does not end it",
-                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved", "does not agree with its state"):
+                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved, or another last reopening", "does not agree with its state"):
             self.assertIn(words, flat)
         self.assertEqual(set(approvals.SHAPES["ticket-revocation"]), {"kind", "format", "ledger", "sequence", "previous", "project_id", "issue", "approver", "signed_at", "reason"})
 
@@ -591,32 +594,36 @@ class Eligible(Case):
         given = self.everything_approved()
         self.say(**reopened())
         rc, out = self.check(self.sources(), given["ready"])
-        self.assertEqual((rc, out["ticket"]["reopenings"]), (1, 1))
+        self.assertEqual((rc, out["ticket"]["reopenings"]), (1, {"count": 1, "last": "REE_1"}))
         self.assertStates(out, ticket_approval=("failed", "closed and reopened since"))
         new = self.publish_ticket(self.ticket_draft(2, given["ticket"]))
         rc, out = self.check(self.sources(), given["ready"])
         self.assertEqual((rc, out["approvals"]["ticket"]), (0, new))
+        self.say(stateReason=None)  # GitHub does not mark every Issue that was reopened
+        self.assertEqual(self.check(self.sources(), given["ready"])[0], 0)
 
     def test_a_history_that_does_not_agree_with_the_issue(self):
         """GitHub can lack events, or be late with them. An approval is not said to have ended, nor to be in force."""
         given = self.everything_approved()
-        event = {k: {"nodes": [{"__typename": k}]} for k in ("ClosedEvent", "ReopenedEvent")}
-        for what, changes in (("marked, and no history", {"stateReason": "REOPENED"}), ("counted, and no event", reopened(lastChange={"nodes": []})), ("an event, and not counted", {"lastChange": event["ReopenedEvent"]}),
-                              ("marked and an event, not counted", reopened(0)), ("open, and closed last", {"lastChange": event["ClosedEvent"]}), ("reopened once, and closed last", reopened(lastChange=event["ClosedEvent"])),
-                              ("another event", reopened(lastChange={"nodes": [{"__typename": "LabeledEvent"}]}))):
+        first, closing, none = {"nodes": [{"id": "REE_1"}]}, CLOSED["lastChange"], {"nodes": []}
+        for what, changes in (("marked, and no history", {"stateReason": "REOPENED"}), ("closed as completed, and open", {"stateReason": "COMPLETED"}), ("reopened, and closed as completed", reopened(stateReason="COMPLETED")),
+                              ("counted, and no event", reopened(reopenings={"totalCount": 1, **none}, lastChange=none)), ("an event, and not counted", reopened(reopenings={"totalCount": 0, **first})),
+                              ("reopened last, and no reopenings", {"lastChange": first}), ("reopenings, and nothing last", reopened(lastChange=none)), ("open, and closed last", {"lastChange": closing}),
+                              ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange={"nodes": [{"id": "REE_2"}]}))):
             with self.subTest(what):
                 self.say(issue(**changes))
                 rc, out = self.check(self.sources(), given["ready"])
                 self.assertEqual((rc, out["ticket"]), (2, None))
                 untold = ("unproved", "history")
                 self.assertStates(out, onboarding=untold, issue=untold, dependencies=untold, project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "could not be read"))
-        self.say(issue(state="CLOSED", stateReason="COMPLETED"))  # a closed one without the event, as old ones are: what is known is that it is closed
-        self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
+        for closed in (issue(**CLOSED), issue(state="CLOSED", stateReason="COMPLETED")):  # old ones can lack the event: what is known is that it is closed
+            self.say(closed)
+            self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
 
     def test_the_question_has_every_field_of_the_answer(self):
         for name in intake._ISSUE:
             self.assertRegex(intake._TICKET, rf"[ {{\n]{name}\b")
-        for events in ("reopenings:timelineItems(itemTypes:[REOPENED_EVENT],first:1){totalCount}", "lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{__typename}}"):
+        for events in ("reopenings:timelineItems(itemTypes:[REOPENED_EVENT],last:1){totalCount nodes{... on Node{id}}}", "lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{... on Node{id}}}"):
             self.assertIn(events, intake._TICKET)
 
     def test_an_answer_that_is_missing_or_incomplete(self):

@@ -62,7 +62,7 @@ SHAPES = {
                          "artifacts": {"commit": str, **dict.fromkeys(ARTIFACTS, str)}},
     "project-revocation": {**_ENTRY, "reason": str},
     "ticket-approval": {**_ENTRY, "repository": _REPOSITORY, "spec": _SPEC, "issue": _ISSUE, "specification": {"hash": str, "edits": int, "renames": int},
-                        "reopenings": int, "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
+                        "reopenings": {"count": int, "last": (str, type(None))}, "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
     "ticket-revocation": {**_ENTRY, "issue": _ISSUE, "reason": str},
 }
 
@@ -337,12 +337,12 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
                 if not same:
                     raise Ended(f"the {name} is not the approved one")
         compare(("repository", last["repository"] == {k: record["repo"][k] for k in _REPOSITORY} and last["repository"]["node_id"] == facts["repository"]), ("Issue", last["issue"] == facts["issue"]), ("revision of the spec", last["spec"] == host.spec))
-        if facts["reopenings"] > last["reopenings"]:
+        if facts["reopenings"]["count"] > last["reopenings"]["count"]:
             raise Ended("the Issue was closed and reopened since: it needs a new approval")
         if now["edits"] > then["edits"] or now["renames"] > then["renames"]:
             raise Ended("the Issue was edited since, even if it was changed back")
         if (now["edits"], now["renames"], facts["reopenings"]) != (then["edits"], then["renames"], last["reopenings"]):  # an older state of it: its text says nothing about now
-            raise Unusable("GitHub shows fewer edits or reopenings of the Issue than were approved")
+            raise Unusable("GitHub shows fewer edits or reopenings than were approved, or other ones")
         compare(("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
                 ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
