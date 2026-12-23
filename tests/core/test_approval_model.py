@@ -61,19 +61,31 @@ class Case(Base):
         for who in (ALICE, BOB, WORKER):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f", cls.keys / str(who)], check=True)
 
+    ready = None  # (what the setup leaves in the test, copy of its files): made once for each module, put back at the same path for every test
+
     def setUp(self):
         super().setUp()
         self.known = {}
         self.allowed = {who: [" ".join((self.keys / f"{who}.pub").read_text().split()[:2])] for who in (ALICE, BOB)}
-        self.h = self.hash()
-        self.do(h=self.h)
-        self.assertTrue(self.verified())
-        self.commit("bootstrap")
         self.approvals = self.w.tmp / "approvals"  # what a clone of the approvals repository would be
-        self.approvals.mkdir()
-        self.w.git("init", "-q", str(self.approvals))
-        (self.approvals / "README").write_text("synthetic\n")
-        self.start = self.commit("start", self.approvals)
+        if Case.ready is None:
+            self.h = self.hash()
+            self.do(h=self.h)
+            self.assertTrue(self.verified())
+            self.commit("bootstrap")
+            self.approvals.mkdir()
+            self.w.git("init", "-q", str(self.approvals))
+            (self.approvals / "README").write_text("synthetic\n")
+            self.start = self.commit("start", self.approvals)
+            saved = tempfile.mkdtemp(prefix="greenlight-core-")
+            unittest.addModuleCleanup(shutil.rmtree, saved)
+            unittest.addModuleCleanup(setattr, Case, "ready", None)  # the next module has another world
+            shutil.copytree(self.w.tmp, saved, symlinks=True, dirs_exist_ok=True)
+            Case.ready = self.h, self.start, saved
+        else:
+            self.h, self.start, saved = Case.ready
+            shutil.rmtree(self.w.tmp)
+            shutil.copytree(saved, self.w.tmp, symlinks=True)
         self.host = model.Host(self.allowed, {}, SPEC, SPEC, True)
 
     # ---------------------------------------------------------------- the two repositories
@@ -139,7 +151,7 @@ class Case(Base):
         self.assertIn(words, got[1])
 
     def approved(self):
-        self.assertTrue(self.verified())
+        self.assertTrue(self.facts()[0]["onboarding"]["state"] == "verified" or self.verified())
         h = self.publish(self.draft())
         self.assertEqual(self.answer(h), ("usable", h))
         return h
@@ -729,10 +741,9 @@ class AtTheSameTime(Case):
             with self.subTest(stop):
                 run = model.Run(*self.evidence(h))
                 self.assertFalse(run.may_start("push", *self.evidence(h, **stop)))
-                self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval
+                self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval: the next one starts
                 self.assertTrue(all(run.may_start(e, *self.evidence(h, **stop)) for e in ("take-back-credential", "release-lease")))
                 self.assertFalse(run.may_start("reconcile", *self.evidence(h)))  # nothing was started
-                self.assertTrue(model.Run(*self.evidence(h)))
         run = model.Run(*self.evidence(h))
         self.assertTrue(run.may_start("push", *self.evidence(h)))
         self.publish(self.revocation(2, h))

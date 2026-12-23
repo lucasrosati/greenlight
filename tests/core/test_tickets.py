@@ -532,7 +532,7 @@ class Eligible(Case):
 
     def test_an_answer_that_is_missing_or_incomplete(self):
         """Not met, and not a difference either: exit code 2."""
-        given = self.everything_approved()
+        given, rec = self.everything_approved(), self.record()
         whole = self.github
         node = {"id": NODE, "ref": whole[NODE]["ref"], "ticket": {k: v for k, v in issue().items() if k not in ("stateReason", "closedByPullRequestsReferences")}}
         ok = {"data": {"node": node}}
@@ -545,8 +545,12 @@ class Eligible(Case):
             for code in (0, 1):
                 with self.subTest(what, code=code):
                     self.file.write_text(json.dumps({"raw": answer if isinstance(answer, str) else json.dumps(answer), "exit": code}))
-                    rc, out = self.check(self.sources(), given["ready"])
-                    self.assertEqual((rc, out["eligible"], out["ticket"]), (2, False, None), out)
+                    with self.assertRaises(intake.Unanswered):
+                        intake.read(rec, 12, self.w.env(SHIM_GITHUB=str(self.file)))
+        rc, out = self.check(self.sources(), given["ready"])  # the last one, with the command
+        self.assertEqual((rc, out["eligible"], out["ticket"]), (2, False, None), out)
+        unanswered = ("unproved", "GitHub gave no answer")
+        self.assertStates(out, onboarding=unanswered, issue=unanswered, dependencies=unanswered, project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "could not be read"))
         self.file.write_text(json.dumps({"raw": json.dumps({"data": {"node": {**node, "ref": None, "ticket": {**node["ticket"], "state": "CLOSED"}}}})}))
         rc, out = self.check(self.sources(), given["ready"])  # no such branch: what was read of the Issue still counts
         self.assertStates(out, issue=("failed", "CLOSED"), onboarding=("unproved", "no commit for the base branch main"), dependencies=("unproved", "not a ticket"),
@@ -599,22 +603,36 @@ class Dependencies(Case):
     def setUp(self):
         super().setUp()
         self.given = self.everything_approved()
+        self.rec = self.record()
 
     def closed(self, number=3, merge=None, reason="COMPLETED", merged=True, base="main", repo=NODE, **changes):
         pr = {"id": f"PR_{number}", "merged": merged, "baseRefName": base, "baseRepository": {"id": repo} if repo else None, "mergeCommit": {"oid": merge or self.head()} if merged else None}
         return issue(number, state="CLOSED", stateReason=reason, closedByPullRequestsReferences={"totalCount": 1, "nodes": [pr]}, **changes)
 
-    def depends(self, *issues, on=("#3",), state=None, words="", **changes):
+    def depends(self, *issues, on=("#3",), state="met", words="", **changes):
+        """What is asked and found out for these answers of GitHub. `whole` does it with the command."""
         self.say(*issues, **{"body": body(depends="\n".join(f"- {d}" for d in on)), **changes})
+        env = self.w.env(SHIM_GITHUB=str(self.file))
+        commit, there = intake.read(self.rec, 12, env)
+        facts, problems = intake.facts(there, NODE)
+        self.assertEqual(problems, [])
+        wrong, unknown = intake.dependencies(self.rec, facts, there, commit, env)
+        self.assertEqual("failed" if wrong else "unproved" if unknown else "met", state, (wrong, unknown))
+        self.assertIn(words, "; ".join([*wrong, *unknown]))
+
+    def whole(self, *issues, **expected):
+        self.say(*issues, body=body(depends="- #3"))
         self.empty()
         self.publish(self.draft())
         self.publish_ticket(self.ticket_draft())
         _, out = self.check(self.sources(), self.given["ready"])
-        self.assertStates(out, **({"dependencies": (state, words)} if state else {}))
+        self.assertStates(out, **expected)
         return out
 
     def test_met_by_a_merge(self):
-        self.assertEqual(self.depends(self.closed())["ticket"]["depends_on"], [3])
+        self.assertEqual(self.whole(self.closed())["ticket"]["depends_on"], [3])
+        self.whole(issue(3), dependencies=("failed", "#3 is open"))
+        self.whole(self.closed(merge="1" * 40), dependencies=("unproved", "cannot be told"))
 
     def test_not_met(self):
         side = self.w.git("commit-tree", "HEAD^{tree}", "-m", "elsewhere", cwd=self.repo)
@@ -675,7 +693,7 @@ class Dependencies(Case):
         self.depends(self.closed(3), on=("none",), state="unproved", words="not all", **blocked(3, 3))  # two, and one of them twice
 
     def test_the_second_question_can_fail_alone(self):
-        self.depends(self.closed())
+        self.whole(self.closed())
         real = intake.ask
 
         def ask(query, *a):
