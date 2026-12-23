@@ -14,7 +14,7 @@ only its last text. So an approval has to name the exact text, and a change that
 1. **The same protected ledger, and a signed record**, by an approver whom the host accepts.
 2. **Independent of project approvals:** its own kinds (`ticket-approval`, `ticket-revocation`), its own chain of entries for each Issue, and its own signature namespace. Neither is ever accepted for the other. Work needs both.
 3. **What it names:** the project, the repository, the Issue, the hash of its title and body, the acceptance criteria and the dependencies as Greenlight read them, and the revision of the spec. A change of any of them ends it.
-4. **Changed back is changed.** GitHub counts the edits of a body and the changes of a title. The record names both counts. More of them now is a change, whatever the text says; fewer is missing evidence.
+4. **Changed back is changed.** GitHub counts the edits of a body and the changes of a title. The record names both counts. More of them now is a change, whatever the text says; fewer of one is missing evidence, whatever the other says.
 5. **An Issue that is a ticket has a fixed form** for its criteria and dependencies, and what the page would hide is refused. The approver signs what Greenlight read, so a page that still looks different misleads nobody who reads the record.
 6. **A dependency is met by a merge, not by a closed Issue.** Anyone with write access can close one.
 7. **A GitHub review can be evidence of review, and never the approval.**

@@ -295,7 +295,9 @@ class TicketApproval(Case):
         for counts in ((3, 1), (4, 0)):
             for text in ({}, {"body": "older\n" + BODY}):  # an older state of it says nothing about now
                 self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}, **text))[0])
-        self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 2}))[0])
+        for counts in ((3, 2), (5, 0)):  # one fell and another grew: the answer is not whole, so it proves no end
+            self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(userContentEdits={"totalCount": counts[0]}, timelineItems={"totalCount": counts[1]}))[0])
+        self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(**reopened(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1})))[0])
 
     def test_closing_and_reopening_ends_it(self):
         """#38: whoever closed it and why, and although nothing else of the Issue changed."""
@@ -320,12 +322,24 @@ class TicketApproval(Case):
         self.assertEqual(self.publish_ticket(record), self.verdict()[1])
         for changes in (reopened(1), {}, reopened(1, body="older\n" + BODY), reopened(2, "REE_3"), reopened(1, "REE_3"), reopened(1, "REE_2"), reopened(3, "REE_2")):  # the count and the event can be late each on its own
             self.assertVerdict("unusable", "fewer edits or reopenings than were approved, or other ones", facts=intake.facts(issue(**changes))[0])
-        self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(**reopened(1, userContentEdits={"totalCount": 1})))[0])
+        self.assertVerdict("unusable", "fewer edits", facts=intake.facts(issue(**reopened(1, userContentEdits={"totalCount": 1})))[0])  # edited too, but what fell shows that the answer is not whole
+        self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(**reopened(2, userContentEdits={"totalCount": 1})))[0])
         for wrong in ({k: v for k, v in record.items() if k != "reopenings"}, *({**record, "reopenings": r} for r in (None, 2, {"count": 2}, {"count": True, "last": "REE_2"}, {"count": 2, "last": 3}))):  # an approval has to say it
             with self.subTest(wrong.get("reopenings")):
                 self.empty()
                 self.publish_ticket(wrong)
                 self.assertVerdict("unusable", "not a canonical record")
+
+    def test_an_approval_that_names_an_impossible_history(self):
+        self.say(**reopened())
+        for changes in (*({"reopenings": {"count": n, "last": e}} for n, e in ((0, "REE_old"), (1, None), (1, " "), (-1, None))),
+                        *({"specification": {**self.ticket_facts()["specification"], k: -1}} for k in ("edits", "renames"))):
+            with self.subTest(changes):
+                self.empty()
+                wrong = self.publish_ticket(self.ticket_draft(**changes))
+                self.assertVerdict("unusable", "contradicts itself")
+        new = self.publish_ticket(self.ticket_draft(2, wrong))  # it stops only itself, not the chain
+        self.assertEqual(self.verdict(), ("usable", new))
 
     def test_resuming_an_interrupted_run_is_not_a_reopening(self):
         """A run asks for the approval of its claim before each effect, also when it goes on after a crash (spec §5, §9.4)."""
@@ -438,7 +452,7 @@ class TicketApproval(Case):
         flat = " ".join(text.split())
         for words in ("namespace greenlight-ticket-approval", "tickets/<project_id>/<issue number>/000001.json", "Work needs both", "fields of the first row and `project_id`, `issue`, `approver`, `signed_at` and a `reason`",
                       "They are never this approval, whoever made them", "it was closed and reopened since (GitHub shows more reopenings than were approved, and another last one), whoever did it and why", "Closing alone does not end it",
-                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved, or another last reopening", "does not agree with its state", "or the count and the event contradict each other"):
+                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved, or another last reopening", "does not agree with its state", "or the count and the event contradict each other", "Nothing is said to have ended on an answer that contradicts itself or what was approved"):
             self.assertIn(words, flat)
         self.assertEqual(set(approvals.SHAPES["ticket-revocation"]), {"kind", "format", "ledger", "sequence", "previous", "project_id", "issue", "approver", "signed_at", "reason"})
 
