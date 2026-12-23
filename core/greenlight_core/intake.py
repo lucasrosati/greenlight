@@ -69,6 +69,7 @@ _INNER_FENCE = re.compile(rf"{_INSIDE}+(?:`{{3}}|~{{3}})")  # it ends where the 
 _HEADING = re.compile(rf"({_INSIDE}*)#{{1,6}}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
 _UNDERLINE = re.compile(rf"{_INSIDE}*?(?:=+|-+)[ \t]*")
 _ITEM = re.compile(r" {0,3}(?:[*+-]|[0-9]+[.)]|>|#{1,6})[ \t]")
+# the start of a definition: a label and its colon, or one that goes on in the next line
 _LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:(?:\\.|[^\]\\])*$|.*\]:)")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
@@ -180,8 +181,8 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
         problems.append("it has invisible or control characters")
     if any(_HTML.search(line) for line in plain):
         problems.append("it has HTML outside of code, which the page may not show")
-    if any("]:" in line for line in plain) or any(map(_LABEL.match, text)):
-        problems.append("it has a link or footnote definition (]:), which the page does not show")
+    if any(map(_LABEL.match, text)):
+        problems.append("it has a line that begins a link or footnote definition ([name]:), which the page does not show")
     found = {}
     for name in ("Acceptance criteria", "Depends on"):
         same = sections.get(_name(name), [])

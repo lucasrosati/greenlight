@@ -129,7 +129,7 @@ class Text(unittest.TestCase):
                 self.refused("invisible", body=body(before=f"a{c}b\n"))
                 if not c.startswith("&"):  # a title has no entities
                     self.refused("invisible", title=f"a{c}b")
-        for text in ("`<name>`", "``a ` <b>``", "```\n<!-- shown as it is -->\n```", "<https://example.invalid>", "a < b, 1<2", "é ✓ 👩\u200d💻 ❤\ufe0f", "a\tb", "- [ ] a box", "- [ ] the `items[key]: x` of it", "write `&zwnj;`", "`items[key]:`", "&amp; &lt;b&gt;"):
+        for text in ("`<name>`", "``a ` <b>``", "```\n<!-- shown as it is -->\n```", "<https://example.invalid>", "a < b, 1<2", "é ✓ 👩\u200d💻 ❤\ufe0f", "a\tb", "- [ ] a box", "- [ ] the `items[key]: x` of it", "write `&zwnj;`", "`items[key]:`", "see [x]: y", "&amp; &lt;b&gt;"):
             with self.subTest(text):
                 self.assertEqual(self.facts(body=body(before=text + "\n\n"))[1], [])
 
