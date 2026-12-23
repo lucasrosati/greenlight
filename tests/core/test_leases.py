@@ -196,9 +196,10 @@ class Host(unittest.TestCase):
         return pid, json.loads(said) if said else None
 
     def end(self, pid):
-        with contextlib.suppress(ChildProcessError, ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+        with contextlib.suppress(ChildProcessError):  # it ended before, and the number can be of somebody else now
+            if os.waitpid(pid, os.WNOHANG) == (0, 0):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
 
 
 class Claim(Host):
@@ -501,6 +502,37 @@ class Lease(Host):
             self.assertEqual(self.reconcile(), {"web": "held"})
             with self.assertRaisesRegex(leases.Held, "at work on this project"), self.at("web"):
                 pass
+        self.end(pid)
+        self.assertEqual(self.reconcile(), {"web": "interrupted"})
+
+    def test_a_child_is_not_the_holder(self):
+        """It inherits everything, the lock too: that keeps the others out as long as it lives, and gives it no right to go on."""
+        run_id = ids.new_run_id()
+        with self.at("web") as h:
+            h.claim(run_id, 12)
+            out, says = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                said = []
+                try:
+                    for do in (h.beat, h.go_on, lambda r: h.release(r, "abandoned"), lambda r: h.claim(r, 12), lambda r: h.claim(ids.new_run_id(), 12), lambda _: h.reconcile()):
+                        try:
+                            do(run_id)
+                            said.append("done")
+                        except registry.RegistryError as e:
+                            said.append(str(e))
+                finally:
+                    os.write(says, json.dumps(said).encode())
+                    os.close(says)
+                    signal.pause()
+                    os._exit(0)
+            self.addCleanup(self.end, pid)
+            os.close(says)
+            with os.fdopen(out, "rb") as f:
+                said = json.loads(f.read())
+            self.assertEqual((len(said), {"the lock of this lease" in s for s in said}), (6, {True}), said)
+            self.assertEqual(h.go_on(run_id), LEDGER_COMMIT)
+        self.assertEqual(self.reconcile(), {"web": "held"})  # this process let go of it, and the child did not
         self.end(pid)
         self.assertEqual(self.reconcile(), {"web": "interrupted"})
 
@@ -986,6 +1018,18 @@ class Approvals(Host):
 class Ledger(Host):
     """AC6: what is stored is believed only if it tells one story."""
 
+    def test_a_lease_without_a_time(self):
+        run_id = self.claimed()
+        for column in ("heartbeat_at", "expires_at"):
+            for wrong in ("invalid", "", stamp(START) + "\n", "2027-01-15 08:00:00", 1_800_000_000):  # as text, some of them are never over
+                with self.subTest(column, wrong=wrong):
+                    (good,), = self.sql(f"SELECT {column} FROM leases")
+                    self.sql(f"UPDATE leases SET {column} = ?", wrong)
+                    with self.assertRaisesRegex(registry.InconsistentRecord, run_id):
+                        self.runs()
+                    self.sql(f"UPDATE leases SET {column} = ?", good)
+        self.assertEqual(self.runs()[0]["state"], "active")
+
     def test_every_order_of_events(self):
         """Exactly the stories that can happen are read, up to five events."""
         run_id = self.claimed()
@@ -1060,7 +1104,7 @@ class Ledger(Host):
         (a, b, c, d) = [r[0] for r in self.sql("SELECT seq FROM claim_events ORDER BY seq")]
         self.sql("DROP TRIGGER claim_events_no_update")
         self.sql("UPDATE claim_events SET status = 'interrupted' WHERE seq = ?", b)  # it never ended
-        self.sql("INSERT INTO leases VALUES (?, ?, 'R_web', NULL, NULL, NULL, '', '')", first, self.ids["web"])
+        self.sql("INSERT INTO leases VALUES (?, ?, 'R_web', NULL, NULL, NULL, ?, ?)", first, self.ids["web"], stamp(START), stamp(START + 1))
         with self.assertRaisesRegex(registry.InconsistentRecord, second):
             self.runs()
         self.sql("DELETE FROM leases")

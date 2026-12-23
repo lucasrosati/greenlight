@@ -28,6 +28,7 @@ _AFTER = {  # state -> {what can happen to the claim then: its state after it}
     "blocked": {"interrupted": "blocked", "abandoned": "abandoned"},  # whatever happens, it does not go on
 }
 _RUN_ID = re.compile(r"run_[0-9a-hjkmnp-tv-z]{26}")  # as in schemas/v1/common.schema.json
+_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")  # what ids.lasting() gives: only so can two of them be compared as text
 
 
 class Held(registry.Conflict):
@@ -78,7 +79,8 @@ def history(conn, project_id) -> list[dict]:
             run["state"] = _AFTER[run["state"]][e["status"]] if good else None
             held = {"interrupted": False, "resumed": True}.get(e["status"], held)
         lease = run["lease"]
-        fits = lease is None if run["state"] in CLOSED else lease is not None and lease["repository"] == run["repository"] and (lease["holder"] is not None) == held
+        fits = lease is None if run["state"] in CLOSED else lease is not None and lease["repository"] == run["repository"] and (lease["holder"] is not None) == held \
+            and all(_TIME.fullmatch(lease[t]) for t in ("heartbeat_at", "expires_at"))
         if not (run["state"] and fits and (run["repository"],) == owner and run["ticket_approval"] not in done and (not out or out[-1]["state"] in CLOSED and out[-1]["events"][-1]["seq"] < run["events"][0]["seq"])):  # one at a time
             raise registry.InconsistentRecord(f"the claims of {project_id} are inconsistent: {run['run_id']} does not add up")
         done |= {run["ticket_approval"]} if run["state"] == "finished" else set()
@@ -154,11 +156,19 @@ class Holder:
     def __init__(self, store, project_id, ask):
         self.store, self.project_id, self.ask = store, project_id, ask
         self.token = os.urandom(16).hex()  # a pid is used again, and one process can hold a lease twice
+        self.pid = os.getpid()
 
     # ---------------------------------------------------------------- what is there
+    def _here(self):
+        """Every operation begins with this."""
+        if self.token is None or os.getpid() != self.pid:  # a child inherits the lock, and is somebody else
+            raise registry.RegistryError("the lock of this lease was let go, or is of another process; nothing was written")
+
+    def _tx(self):
+        self._here()
+        return self.store.tx()
+
     def _runs(self) -> list[dict]:
-        if self.token is None:
-            raise registry.RegistryError("the lock of this lease was let go; nothing was written")
         return history(self.store.db, self.project_id)
 
     def _run(self, run_id) -> dict:
@@ -229,7 +239,7 @@ class Holder:
     @contextlib.contextmanager
     def _still(self, rec, reread):
         """A transaction in which the project is as it was when it was evaluated (spec §5). The files cannot be part of it: they are read once more when nobody else can write."""
-        with self.store.tx():
+        with self._tx():
             wrong, unknown = reread()
             if wrong or unknown:
                 raise registry.RegistryError(f"the configuration changed while it was evaluated ({'; '.join([*wrong, *unknown])}); nothing was written")
@@ -239,6 +249,7 @@ class Holder:
 
     def _alone(self):
         """No other operation on the project while it is evaluated."""
+        self._here()
         return registry.project_lock(self.store.path.parent, self.project_id, registry.PATIENCE)
 
     # ---------------------------------------------------------------- the operations
@@ -258,7 +269,7 @@ class Holder:
             self._runs()  # what is there has to add up
             mark = self._mark()
             rec, answer, reread = self.ask(self.project_id, issue, False)
-            with self.store.tx():
+            with self._tx():
                 self._remember(answer, mark)
             if not answer["eligible"]:
                 raise registry.RegistryError(f"#{issue} of '{rec['alias']}' is not eligible: " + "; ".join(
@@ -295,10 +306,10 @@ class Holder:
                 if why:  # also if the project or the clock went on meanwhile: what was found out does not depend on that
                     _UNRECORDED[run_id] = "; ".join(why), answer, mark
             unrecorded = _UNRECORDED.get(run_id)
-            with self.store.tx():
+            with self._tx():
                 self._remember(*(unrecorded[1:] if unrecorded else (answer, mark)))
             if unrecorded:
-                with self.store.tx():
+                with self._tx():
                     self._open(run_id)
                     self._event(run_id, "blocked", unrecorded[0])
                 del _UNRECORDED[run_id]
@@ -329,7 +340,7 @@ class Holder:
 
     def beat(self, run_id):
         """The sign of the holder. Only in time: whoever was late has to reconcile, and to ask again."""
-        with self.store.tx():
+        with self._tx():
             now, until = ids.lasting(SECONDS)
             self._in_time(self._open(run_id), now)
             self._renew(run_id, now, until)
@@ -340,10 +351,10 @@ class Holder:
             raise ValueError(f"a run is released as one of {', '.join(CLOSED)}")
         unrecorded = _UNRECORDED.get(run_id)
         if unrecorded:  # what it proves does not go with the run
-            with self.store.tx():
+            with self._tx():
                 self._run(run_id)
                 self._remember(*unrecorded[1:])
-        with self.store.tx():
+        with self._tx():
             if (run := self._run(run_id))["state"] == status:
                 return "unchanged", run
             run = self._open(run_id)
@@ -361,7 +372,7 @@ class Holder:
 
     def reconcile(self) -> dict | None:
         """The open run of this project, or None. If its holder is gone, or was late, that is recorded, and its place on the host is free. The repository stays its own."""
-        with self.store.tx():
+        with self._tx():
             run = next((r for r in self._runs() if r["lease"]), None)
             if run is None or run["lease"]["holder"] is None:
                 return run

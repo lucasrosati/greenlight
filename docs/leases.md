@@ -80,6 +80,7 @@ A process killed at any write leaves the state before that write or the one afte
 ## Limits
 
 - **The lock proves something about the process that has it, and about nobody else.** Whatever a later phase starts that can have effects, such as an agent, has to inherit the lock, or be proved to have ended, before a run goes on in another process.
+  A child that inherits it keeps the others out for as long as it lives, and cannot go on, renew or release anything itself.
 - **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run.
 - One heavy validation at a time on the host is for the phase that validates.
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
