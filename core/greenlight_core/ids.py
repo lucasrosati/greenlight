@@ -22,5 +22,10 @@ def new_operation_id() -> str:
     return "bop_" + _ulid_like()
 
 
-def now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def new_run_id() -> str:
+    return "run_" + _ulid_like()
+
+
+def now(after=0) -> str:
+    """This moment, or `after` seconds from it. As text, the later of two is also the greater."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=after)).strftime("%Y-%m-%dT%H:%M:%SZ")

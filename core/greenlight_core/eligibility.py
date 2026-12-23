@@ -66,4 +66,4 @@ def decide(rec, history, status, commit, ticket, found, given, env, tmp) -> dict
     }
     requirements = [{"requirement": r, "state": "met" if all_found[r].met else "failed" if all_found[r].wrong else "unproved", "reasons": [*all_found[r].wrong, *all_found[r].unknown]}
                     for r in REQUIREMENTS]
-    return {"eligible": all(r["state"] == "met" for r in requirements), "commit": commit, "ticket": ticket if found["issue"].met else None, "approvals": hashes, "requirements": requirements}
+    return {"eligible": all(r["state"] == "met" for r in requirements), "commit": commit, "ticket": ticket if found["issue"].met else None, "approvals": hashes, "ledger": given and given.ledger.head, "requirements": requirements}

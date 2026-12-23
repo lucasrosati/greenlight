@@ -91,7 +91,7 @@ jobs:
           - group: 2
             modules: test_approval_model test_executables test_integrity test_policy_verification
           - group: 3
-            modules: test_canon test_config_cli test_discover test_groups test_isolation test_paths test_policy test_registry_cli test_schema test_tickets
+            modules: test_canon test_config_cli test_discover test_groups test_isolation test_leases test_paths test_policy test_registry_cli test_schema test_tickets
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

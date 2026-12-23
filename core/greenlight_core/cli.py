@@ -1,5 +1,5 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1). None for leases.py (B2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import os
 import pathlib
 import re
@@ -19,7 +20,7 @@ import sqlite3
 import sys
 import tempfile
 
-from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, onboarding, paths, policy, registry, schema, statefiles, strictjson
+from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, leases, onboarding, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
 POLICY = SCHEMAS.parents[1] / "policy"
@@ -618,13 +619,15 @@ def _onboarded(rec, commit, env, tmp):
     return eligibility.Found(wrong, [*incomplete, *(f"{path} cannot be read" for path in unread)])
 
 
-def cmd_tickets_check(a, env, home, validator):
-    """Say whether work could be taken for one Issue now, and why not. Takes none, and writes nothing."""
-    roots = load_roots(home, env)
+def _evaluate(conn, home, validator, roots, env, ref, number):
+    """(record, whether work could be taken for one Issue now and why not, how to read the policy and the overrides once more).
+
+    What `tickets check` prints, and what leases.py asks before work is taken and before it goes on.
+    """
     unseen = eligibility.Found((), ["not looked at: the identity of the project is not proved"])
     found, commit, issue, ticket = dict.fromkeys(("onboarding", "issue", "dependencies"), unseen), None, None, None
-    with _snapshot(home, a.project) as conn, tempfile.TemporaryDirectory(prefix="greenlight-plan-", dir=registry.private_tmp(home)) as tmp:
-        rec, inputs = registry.load_one(conn, validator, a.project)
+    with tempfile.TemporaryDirectory(prefix="greenlight-plan-", dir=registry.private_tmp(home)) as tmp:
+        rec, inputs = registry.load_one(conn, validator, ref)
         ops, _, pending = registry.load_operations(conn, rec)
         history = registry.config_history(conn, validator, rec["project_id"])
         found["configuration"] = eligibility.Found(*_configuration(conn, home, validator, rec, inputs))
@@ -634,7 +637,7 @@ def cmd_tickets_check(a, env, home, validator):
         found["identity"] = eligibility.Found(reasons, [unverified] if unverified else [])
         if found["identity"].met:
             try:
-                commit, issue = intake.read(rec, a.issue, env)
+                commit, issue = intake.read(rec, number, env)
             except intake.Unanswered as e:
                 found.update(dict.fromkeys(("onboarding", "issue", "dependencies"), eligibility.Found((), [str(e)])))
             else:
@@ -642,7 +645,18 @@ def cmd_tickets_check(a, env, home, validator):
                 ticket, problems = intake.facts(issue, rec["repo"]["node_id"])
                 found["issue"] = eligibility.Found(problems)
                 found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems else eligibility.Found((), ["not looked at: it is not a ticket"])
-        out = eligibility.decide(rec, history, _status(rec, ops, pending), commit, ticket, found, eligibility.sources(), env, tmp)
+        given = eligibility.sources()
+        if given:  # an end that this host has seen is one, whatever is found now
+            given = given._replace(host=dataclasses.replace(given.host, ended=given.host.ended | leases.ended(conn, rec["project_id"])))
+        out = eligibility.decide(rec, history, _status(rec, ops, pending), commit, ticket, found, given, env, tmp)
+    return rec, out, lambda: _configuration(conn, home, validator, rec, inputs)
+
+
+def cmd_tickets_check(a, env, home, validator):
+    """Say whether work could be taken for one Issue now, and why not. Takes none, and writes nothing."""
+    roots = load_roots(home, env)
+    with _snapshot(home, a.project) as conn:
+        rec, out, _ = _evaluate(conn, home, validator, roots, env, a.project, a.issue)
     note = "this is about now: no work was taken, and the answer is stored nowhere"
     out = {**_summary(rec), "issue": a.issue, **out, "note": note, "writes": "none"}
     _print(out, a.json) if a.json else print("\n".join([
