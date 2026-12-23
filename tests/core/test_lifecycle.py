@@ -60,7 +60,9 @@ class Spec(unittest.TestCase):
         self.assertIn("All seven requirements hold, or the project is not eligible", " ".join(text.split()))
         self.assertIn("It is never stored", text)
         self.assertIn("one database transaction that finds the project's record and its approval at the revision that was evaluated", text)
-        self.assertIn("If either changed meanwhile", text)
+        rule = " ".join(text.split())
+        self.assertIn("If either changed meanwhile, also by a command that does not take the lock, such as `doctor`, there is no claim, and the evaluation starts again", rule)
+        self.assertIn("have to give the hashes that were evaluated; if they do not, or cannot be read, there is no claim either", rule)
 
     def test_every_adr_is_in_the_index(self):
         index = (ROOT / "docs/adr/README.md").read_text(encoding="utf-8")
