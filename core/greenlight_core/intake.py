@@ -17,13 +17,13 @@ MAX_DEPENDENCIES = 50
 _TICKET = """query($repo:ID!,$ref:String!,$n:Int!){node(id:$repo){... on Repository{id ref(qualifiedName:$ref){target{__typename oid}}
 ticket:issueOrPullRequest(number:$n){__typename ... on Issue{id number title body state stateReason repository{id} userContentEdits(first:1){totalCount}
 timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:1){totalCount} reopenings:timelineItems(itemTypes:[REOPENED_EVENT],last:1){totalCount nodes{... on Node{id}}}
-lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{... on Node{id}}} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
+lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{__typename ... on Node{id}}} blockedBy(first:50){totalCount nodes{number repository{id}}}}}}}}"""
 _DEPENDENCY = """i%d:issueOrPullRequest(number:%d){__typename ... on Issue{number state stateReason closedByPullRequestsReferences(first:50,includeClosedPrs:true)
 {totalCount nodes{id merged baseRefName baseRepository{id} mergeCommit{oid}}}}}"""
 
 _ID, _COUNT, _NONE = {"id": str}, {"totalCount": int}, type(None)
 _ISSUE = {"__typename": str, "id": str, "number": int, "title": str, "body": str, "state": str, "stateReason": (str, _NONE), "repository": _ID, "userContentEdits": _COUNT, "timelineItems": _COUNT,
-          "reopenings": {"totalCount": int, "nodes": [_ID]}, "lastChange": {"nodes": [_ID]}, "blockedBy": {"totalCount": int, "nodes": [{"number": int, "repository": _ID}]}}
+          "reopenings": {"totalCount": int, "nodes": [_ID]}, "lastChange": {"nodes": [{"__typename": str, "id": str}]}, "blockedBy": {"totalCount": int, "nodes": [{"number": int, "repository": _ID}]}}
 _CLOSED = {"__typename": str, "number": int, "state": str, "stateReason": (str, _NONE), "closedByPullRequestsReferences": {"totalCount": int, "nodes": list}}
 
 
@@ -65,10 +65,14 @@ def read(rec, number, env) -> tuple[str | None, dict | None]:
 
 
 def _whole_history(issue) -> bool:
-    """Whether the reopenings name their last one and, when the Issue is open, say how it came to be. GitHub can lack events, or be late with them."""
-    last = issue["reopenings"]["nodes"]
-    named = len(last) == min(issue["reopenings"]["totalCount"], 1) and all(e["id"].strip() for e in last)
-    return named and (issue["state"] != "OPEN" or issue["lastChange"]["nodes"] == last and issue["stateReason"] in ((None, "REOPENED") if last else (None,)))
+    """Whether the reopenings name their last one, and nothing says that there is another. GitHub can lack events, or be late with them."""
+    last, change = issue["reopenings"]["nodes"], issue["lastChange"]["nodes"]
+    if len(last) != min(issue["reopenings"]["totalCount"], 1) or not all(e["id"].strip() for e in last):
+        return False
+    reopened_last = change == [{"__typename": "ReopenedEvent", **e} for e in last]
+    if issue["state"] == "OPEN":
+        return reopened_last and issue["stateReason"] in ((None, "REOPENED") if last else (None,))
+    return reopened_last or [e["__typename"] for e in change] == ["ClosedEvent"]  # the closing itself can be missing
 
 
 # ------------------------------------------------------------------------------------------ the text

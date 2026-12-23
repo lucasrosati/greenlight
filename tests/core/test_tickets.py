@@ -36,13 +36,13 @@ def issue(number=12, **changes):
     return {**out, **changes}
 
 
-CLOSED = {"state": "CLOSED", "stateReason": "COMPLETED", "lastChange": {"nodes": [{"id": "CE_1"}]}}
+CLOSED = {"state": "CLOSED", "stateReason": "COMPLETED", "lastChange": {"nodes": [{"__typename": "ClosedEvent", "id": "CE_1"}]}}
 
 
 def reopened(times=1, event=None, **changes):
     """What GitHub says of an Issue that is open again."""
-    nodes = [{"id": event or f"REE_{times}"}]
-    return {"state": "OPEN", "stateReason": "REOPENED", "reopenings": {"totalCount": times, "nodes": nodes}, "lastChange": {"nodes": nodes}, **changes}
+    event = {"id": event or f"REE_{times}"}
+    return {"state": "OPEN", "stateReason": "REOPENED", "reopenings": {"totalCount": times, "nodes": [event]}, "lastChange": {"nodes": [{"__typename": "ReopenedEvent", **event}]}, **changes}
 
 
 class Text(unittest.TestCase):
@@ -601,17 +601,20 @@ class Eligible(Case):
         self.assertEqual((rc, out["approvals"]["ticket"]), (0, new))
         self.say(stateReason=None)  # GitHub does not mark every Issue that was reopened
         self.assertEqual(self.check(self.sources(), given["ready"])[0], 0)
+        self.say(state="CLOSED", stateReason="COMPLETED")  # the closing is not in the history yet: that is no reopening
+        self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
 
     def test_a_history_that_does_not_agree_with_the_issue(self):
         """GitHub can lack events, or be late with them. An approval is not said to have ended, nor to be in force."""
         given = self.everything_approved()
-        first, closing, none = {"nodes": [{"id": "REE_1"}]}, CLOSED["lastChange"], {"nodes": []}
+        first, last, closing, none = {"nodes": [{"id": "REE_1"}]}, reopened()["lastChange"], CLOSED["lastChange"], {"nodes": []}
         for what, changes in (("marked, and no history", {"stateReason": "REOPENED"}), ("closed as completed, and open", {"stateReason": "COMPLETED"}), ("reopened, and closed as completed", reopened(stateReason="COMPLETED")),
                               ("counted, and no event", reopened(reopenings={"totalCount": 1, **none}, lastChange=none)), ("an event, and not counted", reopened(reopenings={"totalCount": 0, **first})),
-                              ("reopened last, and no reopenings", {"lastChange": first}), ("reopenings, and nothing last", reopened(lastChange=none)), ("open, and closed last", {"lastChange": closing}),
-                              ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange={"nodes": [{"id": "REE_2"}]})),
+                              ("reopened last, and no reopenings", {"lastChange": last}), ("reopenings, and nothing last", reopened(lastChange=none)), ("open, and closed last", {"lastChange": closing}),
+                              ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange=reopened(2)["lastChange"])),
                               ("an event without a name", reopened(event=" ")), ("fewer than none", {"reopenings": {"totalCount": -1, **none}}),
-                              ("closed, counted, and no event", {**CLOSED, "reopenings": {"totalCount": 2, **none}}), ("closed, an event, and not counted", {**CLOSED, "reopenings": {"totalCount": 0, **first}}),
+                              ("closed, and reopened by another event last", {**CLOSED, "reopenings": reopened()["reopenings"], "lastChange": reopened(2)["lastChange"]}), ("closed, reopenings, and nothing last", {**CLOSED, "reopenings": reopened()["reopenings"], "lastChange": none}), ("closed, reopened last, and not counted", {**CLOSED, "lastChange": last}),
+                              ("closed, and an event of another kind", {**CLOSED, "lastChange": {"nodes": [{"__typename": "LabeledEvent", "id": "LE_1"}]}}), ("closed, counted, and no event", {**CLOSED, "reopenings": {"totalCount": 2, **none}}), ("closed, an event, and not counted", {**CLOSED, "reopenings": {"totalCount": 0, **first}}),
                               ("closed, and more events than asked for", {**CLOSED, "reopenings": {"totalCount": 1, "nodes": [{"id": "REE_1"}, {"id": "REE_2"}]}})):
             with self.subTest(what):
                 self.say(issue(**changes))
@@ -626,7 +629,7 @@ class Eligible(Case):
     def test_the_question_has_every_field_of_the_answer(self):
         for name in intake._ISSUE:
             self.assertRegex(intake._TICKET, rf"[ {{\n]{name}\b")
-        for events in ("reopenings:timelineItems(itemTypes:[REOPENED_EVENT],last:1){totalCount nodes{... on Node{id}}}", "lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{... on Node{id}}}"):
+        for events in ("reopenings:timelineItems(itemTypes:[REOPENED_EVENT],last:1){totalCount nodes{... on Node{id}}}", "lastChange:timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:1){nodes{__typename ... on Node{id}}}"):
             self.assertIn(events, intake._TICKET)
 
     def test_an_answer_that_is_missing_or_incomplete(self):
