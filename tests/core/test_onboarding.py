@@ -21,13 +21,11 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 import unittest
 import unittest.mock
-import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once here, not in every fork
 
 from greenlight_core import bootstrap, cli, executables, identity, onboarding, registry
-from support import CLI
+from support import CLI, forked
 from test_bootstrap_cli import Base as BootstrapBase
 from test_discover import GREENFIELD
 
@@ -45,33 +43,6 @@ BROWNFIELD = {
     "an older block in the middle": {"AGENTS.md": f"# Mine\n\n{OLD_BLOCK}\nafter\n".encode(), "CLAUDE.md": b"@AGENTS.md\n"},
     "an older block at the end, no newline": {"AGENTS.md": f"# Mine\n{OLD_BLOCK}".rstrip("\n").encode()},
 }
-
-
-def forked(world, argv, main=cli.main, **extra):
-    """What World.run() returns, without starting bash and Python again."""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        pid = os.fork()
-        if pid == 0:
-            rc = 99
-            try:
-                os.dup2(out.fileno(), 1)
-                os.dup2(err.fileno(), 2)
-                sys.stdout, sys.stderr = open(1, "w", closefd=False), open(2, "w", closefd=False)
-                os.environ.clear()
-                os.environ.update(world.env(**extra))
-                rc = main(argv)
-            except SystemExit as e:  # argparse
-                rc = e.code
-            except BaseException:  # noqa: BLE001 — the parent looks for a traceback
-                traceback.print_exc()
-            finally:
-                sys.stdout.flush()
-                sys.stderr.flush()
-                os._exit(rc)
-        _, status = os.waitpid(pid, 0)
-        out.seek(0)
-        err.seek(0)
-        return subprocess.CompletedProcess(argv, os.waitstatus_to_exitcode(status), out.read().decode(), err.read().decode())
 
 
 class Base(BootstrapBase):
@@ -93,15 +64,6 @@ class Base(BootstrapBase):
             self.addCleanup(self.w.close)
             shutil.copytree(saved, self.w.tmp, symlinks=True)
             self.db, self.repo = self.w.ghome / "greenlight.db", self.w.root / "a"
-        launched = self.w.run
-
-        def run(*args, check=False, **kw):
-            if self.w.cli != CLI or "cwd" in kw:
-                return launched(*args, check=check, **kw)
-            p = forked(self.w, list(args), **kw)
-            self.assertFalse(check and p.returncode, p.stdout + p.stderr)
-            return p
-        self.w.run = run
 
     def files(self, files):
         for name, data in files.items():

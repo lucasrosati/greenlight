@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import traceback
+import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once here, not in every fork
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PYTHON = os.path.realpath(sys.executable)  # of a virtual environment, the Python it was made from
@@ -57,7 +60,7 @@ GH_SHIM = textwrap.dedent('''\
                                                                                           "userContentEdits", "timelineItems", "blockedBy"])}
         else:
             node = {alias: issue(alias, number, ["number", "state", "stateReason", "closedByPullRequestsReferences"])
-                    for alias, number in re.findall(r"(\w+):issueOrPullRequest\(number:(\d+)\)", query)}
+                    for alias, number in re.findall(r"(\\w+):issueOrPullRequest\\(number:(\\d+)\\)", query)}
         print(json.dumps({"data": {"node": node}, **({"errors": errors} if errors else {})}))
         sys.exit(1 if errors else 0)
     if os.environ.get("SHIM_REFUSED"):
@@ -68,8 +71,40 @@ GH_SHIM = textwrap.dedent('''\
 ''')
 
 
+def forked(world, argv, main=None, **extra):
+    """What World.run() returns, without starting bash and Python again."""
+    from greenlight_core import cli  # noqa: PLC0415 — not needed by every user of this module
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        pid = os.fork()
+        if pid == 0:
+            rc = 99
+            try:
+                os.dup2(out.fileno(), 1)
+                os.dup2(err.fileno(), 2)
+                sys.stdout, sys.stderr = open(1, "w", closefd=False), open(2, "w", closefd=False)
+                os.environ.clear()
+                os.environ.update(world.env(**extra))
+                rc = (main or cli.main)(argv)
+            except SystemExit as e:  # argparse
+                rc = e.code
+            except BaseException:  # noqa: BLE001 — the parent looks for a traceback
+                traceback.print_exc()
+            finally:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(rc)
+        _, status = os.waitpid(pid, 0)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, os.waitstatus_to_exitcode(status), out.read().decode(), err.read().decode())
+
+
 class World:
-    """One isolated world. Call close() (tests use addCleanup)."""
+    """One isolated world. Call close() (tests use addCleanup).
+
+    `quick` runs `main()` in a fork instead of bin/greenlight. The modules about the Registry, doctor and the programs do not use it.
+    """
+    quick = False
 
     def __init__(self, node_ids=None, roots=("dev",)):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-")).resolve()
@@ -126,8 +161,12 @@ class World:
         self.cli = copy / "bin" / "greenlight"
         return copy
 
-    def run(self, *args, check=False, cwd=None, **extra):
-        p = subprocess.run([str(self.cli), *args], cwd=cwd, capture_output=True, text=True, env=self.env(**extra), timeout=60)
+    def run(self, *args, check=False, cwd=..., **extra):
+        # another Greenlight and a process with threads need the real launcher; so does whoever says `cwd`, also None: a process of its own
+        if self.quick and self.cli == CLI and cwd is ... and threading.active_count() == 1:
+            p = forked(self, list(args), **extra)
+        else:
+            p = subprocess.run([str(self.cli), *args], cwd=None if cwd is ... else cwd, capture_output=True, text=True, env=self.env(**extra), timeout=60)
         if check and p.returncode != 0:
             raise AssertionError(f"greenlight {' '.join(args)} -> {p.returncode}\n{p.stdout}\n{p.stderr}")
         return p
