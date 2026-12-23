@@ -10,7 +10,7 @@ import re
 import sqlite3
 import unittest
 
-from greenlight_core import registry
+from greenlight_core import bootstrap, registry
 from support import ROOT
 from test_integrity import VALIDATOR, example
 from test_onboarding import APPLY, HALFWAY, Base, Faults, forked
@@ -38,23 +38,31 @@ def states(text):
 class Spec(unittest.TestCase):
     def test_the_spec_explains_every_lifecycle_of_the_contract(self):
         lifecycle = section("### Lifecycle")
-        self.assertEqual([*states(lifecycle), "ONBOARDING"], [s for s in LIFECYCLES if s != "ONBOARDING"] + ["ONBOARDING"])
+        self.assertIn("ONBOARDING", LIFECYCLES)  # the contract stays as it is
+        self.assertEqual(states(lifecycle), [s for s in LIFECYCLES if s != "ONBOARDING"])
         self.assertIn("`ONBOARDING` is a value of the v1 contract that Greenlight never writes", " ".join(lifecycle.split()))
 
     def test_the_spec_explains_every_onboarding_state_of_the_contract(self):
         self.assertEqual(states(section("### Onboarding")), ONBOARDING)
 
     def test_the_spec_lists_what_eligibility_requires(self):
-        numbered = re.findall(r"^(\d)\. \*\*([^*]+)\*\*", section("### Eligibility for tickets"), re.M)
-        self.assertEqual([int(n) for n, _ in numbered], [1, 2, 3, 4, 5, 6, 7])
+        text = section("### Eligibility for tickets")
+        found = {int(n): " ".join(body.split()) for n, body in re.findall(r"^(\d)\. (.*?)(?=^\d\. |^- |\Z)", text, re.M | re.S)}
+        required = {1: ("identity is not `provisional`", "checked now"), 2: ("No apply and no rollback is unfinished",),
+                    3: ("is `verified`, and the same verification passes when it is made again now",), 4: ("give now",),
+                    5: ("`READY`", "`node_id`", "`effective_config_hash`", "`policy_hash`", "`onboarding.plan_hash`", "does not come back"),
+                    6: ("not `BLOCKED`, `PAUSED` or `ARCHIVED`", "nothing that was checked differs"), 7: ("an error", "could not be checked", "not eligible")}
+        self.assertEqual(set(found), set(required))
+        for n, phrases in required.items():
+            for phrase in phrases:
+                self.assertIn(phrase, found[n], n)
+        self.assertIn("All seven requirements hold, or the project is not eligible", " ".join(text.split()))
+        self.assertIn("It is never stored", text)
 
     def test_every_adr_is_in_the_index(self):
         index = (ROOT / "docs/adr/README.md").read_text(encoding="utf-8")
         for adr in (ROOT / "docs/adr").glob("0*.md"):
             self.assertIn(f"]({adr.name})", index)
-
-    def test_only_two_lifecycles_are_ever_stored(self):
-        self.assertEqual(set(registry.P1_STORABLE) - {"DISCOVERED"}, {"REGISTERED", "BLOCKED"})  # the first is only shown
 
 
 class Independent(Base):
@@ -113,10 +121,18 @@ class Independent(Base):
                 self.assertEqual(self.pair(), (lifecycle, "none"))
                 self.assertEqual({r["lifecycle"] for r in self.separate()}, {"REGISTERED", lifecycle})
 
-    def test_the_database_takes_no_other_lifecycle(self):
+    def test_no_other_lifecycle_can_be_stored(self):
         store = registry.Store(self.db, VALIDATOR, create=False)
         self.addCleanup(store.close)
-        for value in set(LIFECYCLES) - set(registry.P1_STORABLE):
+        with self.assertRaises(registry.LifecycleError):  # shown by `register --plan`, and the database alone would take it
+            store.register({**store.get("alpha"), "lifecycle": "DISCOVERED"})
+        with self.assertRaises(registry.LifecycleError):
+            store.set_lifecycle("alpha", "DISCOVERED", [])
+        with self.assertRaises(registry.LifecycleError):
+            store.update("alpha", lambda r: r.update(lifecycle="DISCOVERED"), "forged")
+        others = set(LIFECYCLES) - {"REGISTERED", "BLOCKED", "DISCOVERED"}
+        self.assertEqual(others, {"ONBOARDING", "READY", "PAUSED", "ARCHIVED"})
+        for value in others:
             with self.subTest(value):
                 with self.assertRaises(registry.LifecycleError):
                     store.set_lifecycle("alpha", value, [])
@@ -140,6 +156,34 @@ class Independent(Base):
         self.assertEqual((rec["project_id"], rec["repo"]["provisional"], rec["repo"]["node_id"]), (pid, True, None))
         self.assertEqual((rec["lifecycle"], rec["onboarding"]["state"], rec["config"]["approved_hash"]), ("REGISTERED", "verified", None))
         self.go("--rollback", "--plan-hash", h, ref="local", **offline)
+
+
+class VerifiedIsNotApproved(Base):
+    def test_a_verification_can_pass_on_files_that_are_not_those_of_the_plan(self):
+        """Why requirement 5 asks for the content of the approved plan, and not only for a verification that passes."""
+        h = self.hash()
+        self.do(h=h)
+        approved = {f["path"]: f["after_sha256"] for f in self.status()["operations"][-1]["files"]}
+        self.assertEqual({n: bootstrap.sha256((self.repo / n).read_bytes()) for n in approved}, approved)
+        self.write({"Makefile": "test:\n"})  # a new command, and the block that belongs to it, written by hand
+        agents = next(f for f in self.init()["plan"]["files"] if f["path"] == "AGENTS.md")
+        self.write({"AGENTS.md": agents["text"]})
+        self.assertEqual(self.go("--verify")["onboarding"], "verified")
+        self.assertEqual(self.onboarding(), ("verified", h))  # the plan it says is the old one
+        self.assertNotEqual(bootstrap.sha256((self.repo / "AGENTS.md").read_bytes()), approved["AGENTS.md"])
+
+    def test_the_same_hashes_can_come_back(self):
+        """Why an approval that ended does not return with them: only the operation is another one."""
+        self.apply(check=True)
+        h = self.hash()
+        first = self.do(h=h)["operation_id"]
+        before = self.record()
+        self.undo(h)
+        second = self.do(h=h)["operation_id"]
+        after = self.record()
+        for of in (lambda r: r["config"], lambda r: r["policy"]["policy_hash"], lambda r: r["onboarding"]["plan_hash"]):
+            self.assertEqual(of(before), of(after))
+        self.assertNotEqual(first, second)
 
 
 class ContractIsNotEnough(unittest.TestCase):
@@ -172,7 +216,8 @@ class ContractIsNotEnough(unittest.TestCase):
             "1, a provisional identity": {"repo": local},
             "2 and 3, a verification without the plan it was of": {"onboarding__plan_hash": None},
             "3, evidence of long ago": {"onboarding__doctor__observed_at": "2000-01-01T00:00:00Z"},
-            "5, an approval of another configuration": {"config__approved_hash": "sha256:" + "0" * 64},
+            "3, evidence of no date": {"onboarding__doctor__observed_at": None},
+            "5, an approval of nothing known": {"config__approved_hash": "sha256:" + "0" * 64},
         }.items():
             with self.subTest(requirement):
                 self.assertEqual(self.ready(**changes), [])

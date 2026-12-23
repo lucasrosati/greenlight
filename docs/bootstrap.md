@@ -134,8 +134,7 @@ operation stays **unfinished**: `onboarding.state` is `planned`, `bootstrap stat
 - the same `--apply --plan-hash` again finishes it, if the inputs of the plan are still the same;
 - `--rollback --plan-hash` undoes what was written.
 
-Until then the project is not eligible for anything: `planned` is not `verified`, `--verify` is refused, and the lifecycle is still `REGISTERED`,
-which is not runnable.
+Until then the project is not eligible for anything: `planned` is not `verified`, `--verify` is refused, and the lifecycle does not change.
 
 What to do is decided from the content on the disk, compared with the digests of the plan. A file you changed, removed or put
 back after Greenlight wrote it is not written again: the operation stops, and `--rollback` closes it. An interrupted rollback is
