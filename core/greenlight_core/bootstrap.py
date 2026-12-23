@@ -747,7 +747,8 @@ def inspect(rec, fd, env) -> tuple[list[str], list[Seen]]:
 def _lay_out(rec, commit, env, d):
     """The first levels of a commit as files in the empty directory `d`: names and types, and the content of what discovery reads.
 
-    No checkout: that would run the filters the repository configures, and trust what is in it now.
+    No checkout: that would run the filters the repository configures, and trust what is in it now. Every file and directory
+    exists before the first link is made, so nothing is written through one.
     """
     listing = gitio.read(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit], rec["checkout_root"], env)[1]
     content = []
@@ -770,8 +771,6 @@ def _lay_out(rec, commit, env, d):
                     f.truncate(MAX_BYTES + 1)  # to be found too large
                 elif _project_file(at.name) or at.name in ("AGENTS.md", "CLAUDE.md", "project.pbxproj"):
                     content.append((oid, at.write_bytes))
-    # links last: nothing is written through one
-    content.sort(key=lambda c: c[1].__name__ == "symlink_to")
     for (_, put), data in zip(content, gitio.objects([oid for oid, _ in content], rec["checkout_root"], env)):
         put(data if put.__name__ == "write_bytes" else os.fsdecode(data))
 

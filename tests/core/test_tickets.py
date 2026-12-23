@@ -393,6 +393,8 @@ class Eligible(Case):
         self.assertTrue(decide(rec)["eligible"])
         out = decide({**rec, "repo": {**rec["repo"], "provisional": True}})  # even if whoever proves the identity forgot it
         self.assertStates(out, project_approval=("unproved", "provisional"))
+        out = decide({**rec, "onboarding": {**rec["onboarding"], "state": "applied"}})  # the files are right, and nobody verified them since
+        self.assertStates(out, onboarding=("failed", "applied, not verified"), project_approval=("unproved", "not verified now"))
         local = self.w.repo("local", remote=None)
         self.write({"go.mod": (self.repo / "go.mod").read_text()}, local)
         offline = {"SHIM_NODE_IDS": "{}"}
@@ -490,7 +492,7 @@ class Eligible(Case):
         self.doctor()
         self.w.git("remote", "set-url", "origin", "https://github.com/synthetic/fixture-a.git", cwd=self.repo)
         _, out = self.check(self.sources())
-        self.assertStates(out, project_state=("failed", "BLOCKED"), project_approval=("unproved", "in use"))
+        self.assertStates(out, project_state=("failed", "it is blocked: identity"), project_approval=("unproved", "in use"))
 
     def test_an_answer_that_is_missing_or_incomplete(self):
         """Not met, and not a difference either: exit code 2."""
@@ -498,7 +500,7 @@ class Eligible(Case):
         whole = self.github
         node = {"id": NODE, "ref": whole[NODE]["ref"], "ticket": {k: v for k, v in issue().items() if k not in ("stateReason", "closedByPullRequestsReferences")}}
         ok = {"data": {"node": node}}
-        for what, answer in (("not JSON", "<html>"), ("nothing", ""), ("an error beside it", {**ok, "errors": [{"type": "FORBIDDEN", "path": ["node", "ticket"]}]}), ("no data", {"errors": [{"type": "RATE_LIMITED"}]}),
+        for what, answer in (("not JSON", "<html>"), ("nothing", ""), ("an error beside it", {**ok, "errors": [{"type": "FORBIDDEN", "path": ["node", "ticket"]}]}), ("forbidden, and null", {"data": {"node": {**node, "ticket": None}}, "errors": [{"type": "FORBIDDEN", "path": ["node", "ticket"]}]}), ("no data", {"errors": [{"type": "RATE_LIMITED"}]}),
                              ("not found, but elsewhere", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ref"]}]}), ("not found, and there", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ticket"]}]}),
                              ("a field less", {"data": {"node": {**node, "ticket": {k: v for k, v in node["ticket"].items() if k != "userContentEdits"}}}}),
                              ("no edit count", {"data": {"node": {**node, "ticket": {**node["ticket"], "userContentEdits": None}}}}), ("another Issue", {"data": {"node": {**node, "ticket": {**node["ticket"], "number": 13}}}}),
@@ -509,6 +511,8 @@ class Eligible(Case):
                     self.file.write_text(json.dumps({"raw": answer if isinstance(answer, str) else json.dumps(answer), "exit": code}))
                     rc, out = self.check(self.sources(), given["ready"])
                     self.assertEqual((rc, out["eligible"], out["ticket"]), (2, False, None), out)
+        self.file.write_text(json.dumps({"raw": json.dumps(ok), "exit": 1}))  # whole, and gh says that something failed
+        self.assertEqual(self.check(self.sources(), given["ready"])[0], 2)
         self.file.write_text(json.dumps({"raw": json.dumps(ok)}))
         self.assertEqual(self.check(self.sources(), given["ready"])[0], 0)  # the same answer, whole
         for gh in ("#!/bin/sh\nexit 4\n", "#!/bin/sh\nkill -9 $$\n"):
@@ -569,7 +573,9 @@ class Dependencies(Case):
 
     def test_not_met(self):
         side = self.w.git("commit-tree", "HEAD^{tree}", "-m", "elsewhere", cwd=self.repo)
-        for words, dep in (("#3 is open", issue(3)), ("not as completed", self.closed(reason="NOT_PLANNED")), ("no pull request", self.closed(merged=False)), ("no pull request", self.closed(base="develop")),
+        test_merge = self.closed(merged=False)
+        test_merge["closedByPullRequestsReferences"]["nodes"][0]["mergeCommit"] = {"oid": self.head()}
+        for words, dep in (("#3 is open", issue(3)), ("not as completed", self.closed(reason="NOT_PLANNED")), ("no pull request", self.closed(merged=False)), ("no pull request", test_merge), ("no pull request", self.closed(base="develop")),
                            ("no pull request", self.closed(repo="R_fork")), ("no pull request", self.closed(repo=None)), ("not in the commit", self.closed(merge=side)),
                            ("no pull request", issue(3, state="CLOSED", stateReason="COMPLETED")), ("pull request, not an Issue", {"__typename": "PullRequest", "number": 3})):
             with self.subTest(words):
@@ -628,13 +634,20 @@ class Commit(Case):
         return bootstrap.inspect_commit(self.record(), commit, self.w.env(), str(self.w.tmp))
 
     def test_the_same_as_the_checkout(self):
-        self.write({"web/package.json": "{}", "deep/a/b/c/package.json": "{", ".github/workflows/ci.yml": "x", "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 1;"})
+        self.write({"web/package.json": "{}", "deep/a/b/c/package.json": "{", ".github/workflows/ci.yml": "x", "ios/app/App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 1;"})
         os.symlink("AGENTS.md", self.repo / "LINK.md")
         commit = self.commit("more")
         fd = os.open(self.repo, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         self.assertEqual(self.seen(commit), bootstrap.inspect(self.record(), fd, self.w.env()))
         self.assertEqual([p.name for p in self.w.tmp.glob("greenlight-plan-*")], [])
+
+    def test_what_discovery_could_not_read_is_no_proof(self):
+        commit, rec = self.head(), self.record()
+        self.assertTrue(cli._onboarded(rec, commit, self.w.env(), str(self.w.tmp)).met)
+        real = bootstrap.discover
+        with unittest.mock.patch.object(bootstrap, "discover", lambda fd, gaps, unread: (unread.append("web"), real(fd, gaps, unread))[1]):
+            self.assertEqual(cli._onboarded(rec, commit, self.w.env(), str(self.w.tmp)), ([], ["web cannot be read"]))
 
     def test_hostile_trees(self):
         outside = self.w.tmp / "outside"
@@ -661,18 +674,19 @@ class Commit(Case):
         self.write({".gitattributes": "* filter=evil diff=evil\n", "main.go": "package main\n"})
         commit = self.commit("attributes")
         for k, v in {"filter.evil.smudge": script, "filter.evil.process": script, "diff.evil.textconv": script, "diff.evil.command": script, "diff.external": script, "log.showSignature": "true",
-                     "gpg.program": script, "gpg.ssh.program": script, "core.fsmonitor": script, "core.sshCommand": script, "remote.origin.uploadpack": script, "remote.origin.promisor": "true",
-                     "extensions.partialClone": "origin", "core.repositoryFormatVersion": "1", "core.pager": script}.items():
+                     "gpg.program": script, "gpg.ssh.program": script, "core.fsmonitor": script, "core.sshCommand": script, "remote.evil.url": self.approvals, "remote.evil.uploadpack": f"echo ran >> {planted}; false", "remote.evil.promisor": "true",
+                     "extensions.partialClone": "evil", "core.repositoryFormatVersion": "1", "core.pager": script}.items():
             self.w.git("config", k, str(v), cwd=self.repo)
         planted.unlink(missing_ok=True)
         self.say(commit=commit)
         self.check()
-        missing = self.w.git("rev-parse", "HEAD:main.go", cwd=self.repo)
+        missing = self.w.git("rev-parse", "HEAD:AGENTS.md", cwd=self.repo)
         (self.repo / ".git/objects" / missing[:2] / missing[2:]).unlink()
-        self.check()
-        with self.assertRaises(gitio.GitError):
-            gitio.objects(["2" * 40], self.repo, self.w.env())
+        _, out = self.check()
+        self.assertIn("could not be looked at", out["requirements"][2]["reasons"][0])
         self.assertFalse(planted.exists())
+        subprocess.run(["git", "cat-file", "-e", missing], cwd=self.repo, env=self.w.env(), capture_output=True, timeout=30)
+        self.assertTrue(planted.exists())  # git alone does ask the remote, and so runs what the repository says
 
 
 class Tools(Case):
@@ -690,11 +704,19 @@ class Tools(Case):
 
     def test_a_commit_graph_that_lies_is_not_asked(self):
         """The file is a cache in the clone. Whoever can write there could leave a commit out of the history."""
+        head, before = self.head(), self.w.git("rev-parse", "HEAD~1", cwd=self.repo)
         self.w.git("commit-graph", "write", "--reachable", cwd=self.repo)
         graph = self.repo / ".git/objects/info/commit-graph"
+        data = bytearray(graph.read_bytes())
+        at = {bytes(data[i:i + 4]): int.from_bytes(data[i + 4:i + 12], "big") for i in range(8, 8 + 12 * data[6], 12)}  # its table of chunks
+        names = [bytes(data[i:i + 20]).hex() for i in range(at[b"OIDL"], at[b"CDAT"], 20)]
+        parent = at[b"CDAT"] + 36 * names.index(head) + 20
+        data[parent:parent + 4] = (0x70000000).to_bytes(4, "big")  # no parent
         graph.chmod(0o644)
-        graph.write_bytes(b"CGPH" + b"\0" * 40)
-        self.assertTrue(approvals.descends(self.repo, self.head(), self.w.git("rev-parse", "HEAD~1", cwd=self.repo), self.w.env()))
+        graph.write_bytes(data)
+        lied = subprocess.run(["git", "merge-base", "--is-ancestor", before, head], cwd=self.repo, env=self.w.env(), capture_output=True)
+        self.assertNotEqual(lied.returncode, 0)
+        self.assertTrue(approvals.descends(self.repo, head, before, self.w.env()))
 
     def test_shapes_are_closed(self):
         shape = {"a": int, "b": [str], "c": {"d": (str, type(None))}, "e": bool}

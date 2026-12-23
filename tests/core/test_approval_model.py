@@ -607,6 +607,21 @@ class Unusable(Case):
         self.w.git("replace", "--graft", "HEAD", "HEAD^1", cwd=self.approvals)  # nor another parent for the merge
         self.assertAnswer("unusable", "changed or deleted once", h)
 
+    def test_a_pull_request_with_corrections_has_to_be_squashed(self):
+        """Merged as it is, its commits are commits of the branch, although the result only adds an entry."""
+        h = self.approved()
+        start = self.head(self.approvals)
+        self.w.git("checkout", "-q", "-b", "request", cwd=self.approvals)
+        self.publish(self.draft(2, h, signed_at="2026-12-24T00:00:00Z"))
+        second = self.publish(self.draft(2, h))
+        self.w.git("checkout", "-q", "main", cwd=self.approvals)
+        self.w.git("merge", "-q", "--no-ff", "-m", "as it is", "request", cwd=self.approvals)
+        self.assertAnswer("unusable", "changed or deleted once", second)
+        self.empty(start)
+        self.w.git("merge", "-q", "--squash", "request", cwd=self.approvals)
+        self.commit("squashed", self.approvals)
+        self.assertEqual(self.answer(second), ("usable", second))
+
     def test_a_revocation_cannot_be_deleted_by_a_pull_request(self):
         """Every rule of the branch is kept, the entry is gone, and this host never saw it."""
         h = self.approved()
