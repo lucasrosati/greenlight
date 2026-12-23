@@ -708,7 +708,7 @@ def _read_committed(path):
         return main, wal
 
 
-def _private_tmp(home) -> pathlib.Path:
+def private_tmp(home) -> pathlib.Path:
     """TMPDIR (or /tmp), refused where a copy left by a killed plan would be exposed or out of place.
 
     Not tempfile.gettempdir(): it writes a probe file in its candidates, the last being the working directory.
@@ -740,7 +740,7 @@ def snapshot(path, attempts=40, pause=0.05):
     home = pathlib.Path(os.path.realpath(path.parent))
 
     try:
-        tmp_root = _private_tmp(home)
+        tmp_root = private_tmp(home)
         for _ in range(attempts):
             try:
                 with _ONE_READER:

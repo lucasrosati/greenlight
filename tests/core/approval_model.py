@@ -10,6 +10,7 @@ the one of the approvals and the base branch of the project; and what the host k
 import dataclasses
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 
@@ -136,7 +137,7 @@ def _descends(branch, commit) -> bool:
 
 def _keeps_history(branch, what, needed):
     p = branch.protection
-    proved = isinstance(p, dict) and isinstance(p.get("rules"), list) and needed <= set(p["rules"]) and p.get("bypass") == []
+    proved = isinstance(p, dict) and isinstance(p.get("rules"), list) and all(isinstance(r, str) for r in p["rules"]) and needed <= set(p["rules"]) and p.get("bypass") == []
     if not proved:
         raise Unusable(f"the {what} is not proved to be protected")
     if branch.head is None:
@@ -221,8 +222,12 @@ def _still_true(approval, project, history, status, base, host):
     }.items():
         if not same:
             raise Ended(f"the {what} is not the approved one")
+    if base.node_id != project["repo"]["node_id"]:
+        raise Unusable("what is known of the base branch is of another repository")
     _keeps_history(base, "base branch", KEEPS_HISTORY)
     since = approval["artifacts"]["commit"]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", since):  # a name could be of another commit tomorrow
+        raise Unusable("the approved commit is not named by its whole hash")
     if not _descends(base, since):
         raise Ended("the approved commit is not in the history of the base branch")
     if not _always_the_same(base, since):

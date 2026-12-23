@@ -218,6 +218,7 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/adr/](docs/adr/README.md) — architecture decision records.
 - [docs/bootstrap.md](docs/bootstrap.md) — Bootstrap (P3, P4): read-only discovery, profile recommendation, the hashed plan, and applying, verifying or undoing it.
 - [docs/policy.md](docs/policy.md) — effective configuration (P2): restrict-only layers, hashes, revisions, drift.
+- [docs/tickets.md](docs/tickets.md) — Tickets (B1): whether work could be taken for a GitHub Issue, requirement by requirement. Read-only; nothing is eligible yet.
 - [docs/registry.md](docs/registry.md) — Project Registry (P1): `bin/greenlight register/projects/doctor`, setup, what is checked, several projects on one host (P5), limits.
 
 ## License

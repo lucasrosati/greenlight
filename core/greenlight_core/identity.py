@@ -19,12 +19,15 @@ class IdentityError(ValueError):
     pass
 
 
+def gh_env(env) -> dict:
+    """Pinned to github.com: GH_HOST or an enterprise token must not redirect a question."""
+    return {k: v for k, v in env.items() if k not in _GH_REDIRECTS}
+
+
 def github_node_id(owner, name, env) -> str:
     """The repository's GitHub node id through `gh api` (read-only). Fails closed."""
-    # pinned to github.com: GH_HOST or an enterprise token must not redirect the identity lookup
-    gh_env = {k: v for k, v in env.items() if k not in _GH_REDIRECTS}
     try:
-        p = executables.run("gh", ["api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"], gh_env,
+        p = executables.run("gh", ["api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq", ".node_id"], gh_env(env),
                             capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     except subprocess.TimeoutExpired:
         p = None

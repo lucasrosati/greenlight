@@ -18,7 +18,7 @@ import sys
 DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin", "/bin")
 HOMEBREW = "/opt/homebrew"  # on Apple Silicon the prefix is itself Homebrew's git clone
 PYTHON = sys.executable  # the launcher sets the path it chose: sys.executable can already be past its links
-_VARIABLES = {"git": "GREENLIGHT_GIT", "gh": "GH_BIN"}
+_VARIABLES = {"git": "GREENLIGHT_GIT", "gh": "GH_BIN", "ssh-keygen": "GREENLIGHT_SSH_KEYGEN"}
 # groups that may write: root's, this user's private one (Linux), and on macOS the administrators, who own Homebrew
 _GROUPS = {0, os.geteuid()} | ({80} if sys.platform == "darwin" else set())
 
@@ -70,7 +70,7 @@ def why_not(path) -> str | None:
 
 
 def find(name, env) -> str:
-    """The absolute path of git or gh. An explicit one that cannot be trusted is refused, never replaced."""
+    """The absolute path of one of the programs. An explicit one that cannot be trusted is refused, never replaced."""
     variable = _VARIABLES[name]
     explicit = env.get(variable)
     if explicit:
@@ -107,7 +107,7 @@ def refuse_inside(roots, env):
 
 
 def run(name, args, env, input="", **options) -> subprocess.CompletedProcess:
-    """Run git or gh. Whatever they start in turn comes from the operating system's own directories."""
+    """Run git, gh or ssh-keygen. Whatever they start in turn comes from the operating system's own directories."""
     program = find(name, env)
     try:
         return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)

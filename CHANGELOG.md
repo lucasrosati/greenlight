@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Added (#35, B1):** `bin/greenlight tickets check --project REF --issue N` reads a GitHub Issue as a ticket and says whether work could be taken for it now: identity, bootstrap, onboarding on
+  the commit GitHub gives, configuration, approvals, the form of the Issue and its dependencies, each met, failed or unproved with its reasons. It is read-only and takes no work. **Nothing is eligible yet**:
+  approvals are verified, and there is nowhere to read them from until the owner sets it up. The core may now start `ssh-keygen`, to verify a signature. See [docs/tickets.md](docs/tickets.md).
+- **Decided (#35, ADR-0008):** a ticket is approved by its own signed record in the same ledger, with its own kind, chain and signature namespace, bound to the project, repository, Issue, text, acceptance
+  criteria and spec revision. Revision 4 of the [spec](docs/spec/v1.md#approval-of-a-ticket) also defines the form of an Issue that is a ticket and when a dependency is met. A GitHub review is never that approval.
 - **Decided (#33, ADR-0007):** how a human will approve a project: a signed record in a protected ledger on GitHub, bound to the project, repository, bootstrap operation, configuration, policy,
   artifacts and spec revision. `config.approved_hash` will be the hash of that record. Revision 3 of the [spec](docs/spec/v1.md#approval-of-a-project) defines how it ends, how it is revoked, what
   a run does about it, and what happens at the same time. Documentation and tests only: nothing writes, reads or uses an approval, and nothing becomes `READY`.

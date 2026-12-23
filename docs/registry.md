@@ -42,7 +42,7 @@ identity or a policy that [could not be verified](#what-doctor-records)).
 
 ## Programs Greenlight runs
 
-`bin/greenlight` starts Python, and the core starts only `git` and `gh`. None of them is looked up in the caller's
+`bin/greenlight` starts Python, and the core starts only `git`, `gh` and, to verify the signature of an approval, `ssh-keygen`. None of them is looked up in the caller's
 `PATH` or working directory, so a file of a repository cannot run in their place.
 
 | Program | Default | Explicit choice |
@@ -50,6 +50,7 @@ identity or a policy that [could not be verified](#what-doctor-records)).
 | Python ≥ 3.11 | the first in the places below | `GREENLIGHT_PYTHON` |
 | git | same | `GREENLIGHT_GIT` |
 | gh | same | `GH_BIN` |
+| ssh-keygen | same | `GREENLIGHT_SSH_KEYGEN` |
 
 Places, in order: `/opt/homebrew/bin`, `/usr/local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/bin`, `/bin`. For
 Python, `python3` is tried in all of them first, then `python3.14` down to `python3.11`. An explicit choice must be an
@@ -62,7 +63,7 @@ by another program.
 - cannot be written by others. Group write is accepted for group 0, for a group with your own user number (Linux
   private groups) and, on macOS, for `admin`, which owns Homebrew. A sticky directory such as `/tmp` is accepted;
 - is not inside a git repository. The one exception is `/opt/homebrew` itself, which is Homebrew's own clone;
-- is not inside an authorized root. The launcher checks its Python; the core checks all three, in the
+- is not inside an authorized root. The launcher checks its Python; the core checks all of them, in the
   commands that work on a repository.
 
 Nothing is run before it passes, not even to ask its version. The launcher uses `/bin/bash -p`, which ignores

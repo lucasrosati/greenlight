@@ -19,6 +19,7 @@ class Base(unittest.TestCase):
         self.w = World()
         self.addCleanup(self.w.close)
         self.w.configure()
+        self.w.quick = True
         self.db = self.w.ghome / "greenlight.db"
         self.a = self.register("a", "alpha")
 

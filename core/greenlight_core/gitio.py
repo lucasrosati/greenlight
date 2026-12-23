@@ -8,7 +8,9 @@ Untrusted inputs are neutralized:
 - tracing is disabled through the environment: git reads trace2.* only from the system/global config
   and the environment, never from `-c`, and the environment wins (a Trace2 target with configParams
   would record remote.origin.url and its token);
-- git's stderr is never passed through: it can echo a remote URL.
+- git's stderr is never passed through: it can echo a remote URL;
+- the history is the one in the commits: no replaced object, graft or commit-graph file says otherwise, and an object
+  that is missing (partial clone) is an error, never a question to a remote.
 """
 from __future__ import annotations
 
@@ -18,16 +20,18 @@ import subprocess
 
 from . import canon, executables
 
-_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false"]
 _NO_TRACE = {"GIT_TRACE": "0", "GIT_TRACE2": "0", "GIT_TRACE2_EVENT": "0", "GIT_TRACE2_PERF": "0",
              "GIT_TRACE2_CONFIG_PARAMS": "", "GIT_TRACE2_ENV_VARS": "", "GIT_TRACE_PACKET": "0",
              "GIT_TRACE_CURL": "0", "GIT_TRACE_PERFORMANCE": "0", "GIT_TRACE_SETUP": "0"}
+_AS_IT_IS = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def clean_env(env) -> dict:
     """The caller's environment without any GIT_* variable; tracing off, non-interactive, lock-free."""
     e = {k: v for k, v in env.items() if not k.startswith("GIT_")}
     e.update(_NO_TRACE)
+    e.update(_AS_IT_IS)
     e.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     return e
 
@@ -41,10 +45,10 @@ class GitUnavailable(GitError):
 
 
 def run(args, cwd, env, timeout=20, input=""):
-    """(returncode, stdout) of a sanitized git command; stderr is discarded."""
+    """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly."""
+    text = {} if isinstance(input, bytes) else {"encoding": "utf-8", "errors": "surrogateescape"}  # as Python decodes paths
     try:
-        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout, input=input,
-                            encoding="utf-8", errors="surrogateescape")  # as Python decodes paths
+        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout, input=input, **text)
     except subprocess.TimeoutExpired as e:
         raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
     if p.returncode < 0:
@@ -56,6 +60,27 @@ def git(args, cwd, env, timeout=20) -> str:
     rc, out = run(args, cwd, env, timeout)
     if rc != 0:
         raise GitError(f"git {args[0]} failed (exit {rc})")
+    return out
+
+
+def read(args, repo, env, input=b"", ok=(0,)) -> tuple[int, bytes]:
+    """run() in the repository whose .git is in `repo`, and in no other above it."""
+    rc, out = run([f"--git-dir={repo}/.git", *args], repo, env, input=input)
+    if rc not in ok:
+        raise GitError(f"git {args[0]} failed")
+    return rc, out
+
+
+def objects(names, repo, env) -> list[bytes]:
+    """The content of each object, in the order of `names`."""
+    data, out = read(["cat-file", "--batch"], repo, env, "".join(f"{n}\n" for n in names).encode("utf-8", "surrogateescape"))[1], []
+    for _ in names:
+        header, _, data = data.partition(b"\n")
+        size = header.rpartition(b" ")[2]
+        if not size.isdigit():  # "<name> missing"
+            raise GitError("git cat-file failed")
+        out.append(data[:int(size)])
+        data = data[int(size) + 1:]
     return out
 
 

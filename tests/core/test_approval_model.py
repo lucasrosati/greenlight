@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -16,17 +17,35 @@ import unittest
 import unittest.mock
 
 import approval_model as model
-from greenlight_core import strictjson
+from greenlight_core import approvals, strictjson
 from support import ROOT
 from test_integrity import VALIDATOR
 from test_onboarding import APPLY, HALFWAY, Base, Faults, forked
 
-SPEC = {"version": 1, "revision": 3}
+SPEC = {"version": 1, "revision": 4}
 SPEC_TEXT = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 ALICE, BOB, WORKER = 1001, 1002, 9001  # GitHub user ids, all made up
 PROTECTED = {"rules": ["pull_request", "non_fast_forward", "deletion"], "bypass": []}
 LEDGER = "R_synthetic_approvals"
 BASE = {"rules": ["non_fast_forward", "deletion"], "bypass": []}
+_model_answer = model.answer
+
+
+def _same_answer(*given, **kw):
+    """What the model says, only if the core says the same for the same reason (B1). Every case of this module asks through here."""
+    said = _model_answer(*given, **kw)
+    core = approvals.project(*given, **kw, env=dict(os.environ), tmp=tempfile.gettempdir())
+    assert core == said or core[0] == said[0] == "unusable" and core[1].startswith("git ") and said[1].startswith("git "), f"the core says {core}, the model {said}"
+    _same_answer.count += 1
+    return said
+
+
+_same_answer.count = 0
+
+
+def setUpModule():
+    model.answer = _same_answer  # also for the runs of the model
+    unittest.addModuleCleanup(setattr, model, "answer", _model_answer)
 
 
 class Case(Base):
@@ -42,19 +61,31 @@ class Case(Base):
         for who in (ALICE, BOB, WORKER):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f", cls.keys / str(who)], check=True)
 
+    ready = None  # (what the setup leaves in the test, copy of its files): made once for each module, put back at the same path for every test
+
     def setUp(self):
         super().setUp()
         self.known = {}
         self.allowed = {who: [" ".join((self.keys / f"{who}.pub").read_text().split()[:2])] for who in (ALICE, BOB)}
-        self.h = self.hash()
-        self.do(h=self.h)
-        self.assertTrue(self.verified())
-        self.commit("bootstrap")
         self.approvals = self.w.tmp / "approvals"  # what a clone of the approvals repository would be
-        self.approvals.mkdir()
-        self.w.git("init", "-q", str(self.approvals))
-        (self.approvals / "README").write_text("synthetic\n")
-        self.start = self.commit("start", self.approvals)
+        if Case.ready is None:
+            self.h = self.hash()
+            self.do(h=self.h)
+            self.assertTrue(self.verified())
+            self.commit("bootstrap")
+            self.approvals.mkdir()
+            self.w.git("init", "-q", str(self.approvals))
+            (self.approvals / "README").write_text("synthetic\n")
+            self.start = self.commit("start", self.approvals)
+            saved = tempfile.mkdtemp(prefix="greenlight-core-")
+            unittest.addModuleCleanup(shutil.rmtree, saved)
+            unittest.addModuleCleanup(setattr, Case, "ready", None)  # the next module has another world
+            shutil.copytree(self.w.tmp, saved, symlinks=True, dirs_exist_ok=True)
+            Case.ready = self.h, self.start, saved
+        else:
+            self.h, self.start, saved = Case.ready
+            shutil.rmtree(self.w.tmp)
+            shutil.copytree(saved, self.w.tmp, symlinks=True)
         self.host = model.Host(self.allowed, {}, SPEC, SPEC, True)
 
     # ---------------------------------------------------------------- the two repositories
@@ -120,7 +151,7 @@ class Case(Base):
         self.assertIn(words, got[1])
 
     def approved(self):
-        self.assertTrue(self.verified())
+        self.assertTrue(self.facts()[0]["onboarding"]["state"] == "verified" or self.verified())
         h = self.publish(self.draft())
         self.assertEqual(self.answer(h), ("usable", h))
         return h
@@ -190,6 +221,14 @@ class Record(Case):
         self.assertAnswer("unusable", "there is no approval")
         self.publish({**record, "project_id": other})
         self.assertAnswer("unusable", "does not follow")
+
+    def test_the_commit_is_named_by_its_whole_hash(self):
+        record = self.draft()
+        for name in ("HEAD", "main", record["artifacts"]["commit"][:12], record["artifacts"]["commit"] + "\n"):
+            with self.subTest(name):
+                self.empty()
+                self.publish({**record, "artifacts": {**record["artifacts"], "commit": name}})
+                self.assertAnswer("unusable", "not named by its whole hash")
 
     def test_its_name_is_its_number(self):
         self.publish(self.draft(), name="1.json")
@@ -396,8 +435,8 @@ class Ends(Case):
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
         self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
-        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 4}, "highest_spec": {**SPEC, "revision": 4}})
-        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 4}})  # going back to 3 does not lower it
+        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 5}, "highest_spec": {**SPEC, "revision": 5}})
+        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 5}})  # going back to 4 does not lower it
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
 
@@ -449,10 +488,14 @@ class Unusable(Case):
     def test_the_protection_of_both_branches_has_to_be_proved(self):
         h = self.approved()
         for branch, what, whole in (("ledger", "the ledger is not proved", PROTECTED), ("base", "the base branch is not proved", BASE)):
-            for protection in (None, {}, [], {"rules": None, "bypass": []}, {"rules": whole["rules"]}, {"rules": [], "bypass": []},
+            for protection in (None, {}, [], {"rules": None, "bypass": []}, {"rules": [{}], "bypass": []}, {"rules": [*whole["rules"], {}], "bypass": []}, {"rules": whole["rules"]}, {"rules": [], "bypass": []},
                                *({**whole, "rules": [r for r in whole["rules"] if r != gone]} for gone in whole["rules"]), {**whole, "bypass": ["someone"]}, {**whole, "bypass": None}):
                 with self.subTest(branch=branch, protection=protection):
                     self.assertAnswer("unusable", what, h, **{branch: {"protection": protection}})
+
+    def test_the_protection_is_of_the_repository_of_the_project(self):
+        h = self.approved()
+        self.assertAnswer("unusable", "of another repository", h, base={"node_id": "R_other"})
 
     def test_workers_have_to_be_kept_away(self):
         h = self.approved()
@@ -485,8 +528,9 @@ class Unusable(Case):
 
     def test_a_signature_that_was_damaged_is_not_an_end(self):
         h = self.approved()
-        real = model._signed_by
-        with unittest.mock.patch.object(model, "_signed_by", lambda data, signature, *a: real(data, signature[:-40], *a)):
+        def damaged(of):
+            return unittest.mock.patch.object(of, "_signed_by", lambda data, signature, *a, real=of._signed_by: real(data, signature[:-40], *a))
+        with damaged(model), damaged(approvals):
             self.assertAnswer("unusable", "not signed by an approver", h)
         self.assertEqual(self.answer(h), ("usable", h))
 
@@ -578,6 +622,21 @@ class Unusable(Case):
         self.w.git("config", "--unset", "log.diffMerges", cwd=self.approvals)
         self.w.git("replace", "--graft", "HEAD", "HEAD^1", cwd=self.approvals)  # nor another parent for the merge
         self.assertAnswer("unusable", "changed or deleted once", h)
+
+    def test_a_pull_request_with_corrections_has_to_be_squashed(self):
+        """Merged as it is, its commits are commits of the branch, although the result only adds an entry."""
+        h = self.approved()
+        start = self.head(self.approvals)
+        self.w.git("checkout", "-q", "-b", "request", cwd=self.approvals)
+        self.publish(self.draft(2, h, signed_at="2026-12-24T00:00:00Z"))
+        second = self.publish(self.draft(2, h))
+        self.w.git("checkout", "-q", "main", cwd=self.approvals)
+        self.w.git("merge", "-q", "--no-ff", "-m", "as it is", "request", cwd=self.approvals)
+        self.assertAnswer("unusable", "changed or deleted once", second)
+        self.empty(start)
+        self.w.git("merge", "-q", "--squash", "request", cwd=self.approvals)
+        self.commit("squashed", self.approvals)
+        self.assertEqual(self.answer(second), ("usable", second))
 
     def test_a_revocation_cannot_be_deleted_by_a_pull_request(self):
         """Every rule of the branch is kept, the entry is gone, and this host never saw it."""
@@ -682,10 +741,9 @@ class AtTheSameTime(Case):
             with self.subTest(stop):
                 run = model.Run(*self.evidence(h))
                 self.assertFalse(run.may_start("push", *self.evidence(h, **stop)))
-                self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval
+                self.assertFalse(run.may_start("push", *self.evidence(h)))  # one refusal is the end of the run, not of the approval: the next one starts
                 self.assertTrue(all(run.may_start(e, *self.evidence(h, **stop)) for e in ("take-back-credential", "release-lease")))
                 self.assertFalse(run.may_start("reconcile", *self.evidence(h)))  # nothing was started
-                self.assertTrue(model.Run(*self.evidence(h)))
         run = model.Run(*self.evidence(h))
         self.assertTrue(run.may_start("push", *self.evidence(h)))
         self.publish(self.revocation(2, h))
@@ -738,14 +796,20 @@ class Document(unittest.TestCase):
             self.assertIn(rule, flat)
 
 
-class NotImplemented(Case):
-    """Nothing of this is in Greenlight."""
+class OnlyVerified(Case):
+    """Greenlight verifies approvals. It makes none, and takes none into use."""
 
-    def test_the_core_knows_nothing_of_it(self):
+    def test_the_core_is_not_the_model_and_never_signs(self):
         for f in (ROOT / "core").rglob("*.py"):
             text = f.read_text(encoding="utf-8")
-            for word in ("approval_model", model.NAMESPACE, "project-approval", "ssh-keygen"):
+            for word in ("import approval_model", '"sign"', "PRIVATE KEY"):
                 self.assertNotIn(word, text, f.name)
+        self.assertEqual((approvals.SPEC, approvals.record_hash(self.draft())), (SPEC, model.record_hash(self.draft())))
+
+    def test_the_cases_ask_the_core_too(self):
+        before = _same_answer.count
+        self.approved()
+        self.assertEqual(_same_answer.count, before + 1)
 
     def test_a_usable_approval_changes_nothing_here(self):
         self.approved()
