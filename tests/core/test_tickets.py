@@ -46,6 +46,17 @@ class Text(unittest.TestCase):
         _, problems = self.facts(**changes)
         self.assertIn(words, "; ".join(problems))
 
+    def assertDepends(self, numbers, **changes):
+        facts, problems = self.facts(**changes)
+        self.assertEqual((facts["depends_on"], problems), (numbers, []))
+
+    def test_the_example_of_the_documents(self):
+        for name in ("spec/v1.md", "tickets.md"):
+            with self.subTest(name):
+                text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+                facts, problems = self.facts(number=1, body=re.search(r"```markdown\n(## Acceptance criteria\n.*?)```", text, re.S)[1])
+                self.assertEqual((problems, facts["acceptance_criteria"]["ids"]), ([], ["AC1", "AC2"]))
+
     def test_a_ticket(self):
         facts, problems = self.facts(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1})
         self.assertEqual(problems, [])
@@ -69,7 +80,7 @@ class Text(unittest.TestCase):
                 self.refused(words, body=body(criteria))
 
     def test_dependencies(self):
-        self.assertEqual(self.facts(body=body(depends="- #3\n- #7"))[0]["depends_on"], [3, 7])
+        self.assertDepends([3, 7], body=body(depends="- #3\n- #7"))
         for words, depends in (("does not say what it depends on", ""), ("is not a dependency", "- #3 maybe"), ("is not a dependency", "- other/repo#3"), ("is not a dependency", "#3"), ("is not a dependency", "- #0"),
                                ("is not a dependency", "- https://github.com/synthetic/other/issues/3"), ("is not a dependency", "- None"), ("#3 is there twice", "- #3\n- #3"),
                                ("none and something", "- none\n- #3"), ("none and something", "- none\n- none"), ("depends on itself", "- #12"), ("too many", "\n".join(f"- #{n}" for n in range(100, 151)))):
@@ -96,14 +107,14 @@ class Text(unittest.TestCase):
         self.assertEqual(self.facts(body=body(before="- A note.\n---\n\n"))[1], [])  # a list and a rule
         self.assertEqual(self.facts(body=body(before="a\n\n---\n\n| a |\n|---|\n\n"))[1], [])  # a rule and a table
         hidden = "```\n## Depends on\n- #3\n```\n"
-        self.assertEqual(self.facts(body=body(before=hidden))[0]["depends_on"], [])  # an example, not a section
+        self.assertDepends([], body=body(before=hidden))  # an example, not a section
         self.refused("no section", body=body(before="~~~\n"))  # never closed: all of it is code
         for fence in (" ```", "   ~~~", "> ```", "- ```", "1. ~~~"):  # where it ends depends on what it is in
             self.refused("code block", body=body(before=fence + "\n"))
         self.refused("HTML", body=body(before="```\n   ```\n<!-- x -->\n"))  # closed
         self.assertEqual(self.facts(body=body(before="```\n    ```\n<!-- shown -->\n```\n"))[1], [])  # not closed there
-        self.assertEqual(self.facts(body=body(before="````\n```\n## Depends on\n- #3\n````\n"))[0]["depends_on"], [])
-        self.assertEqual(self.facts(body=body(after="\n## Notes\n- anything\n"))[0]["depends_on"], [])
+        self.assertDepends([], body=body(before="````\n```\n## Depends on\n- #3\n````\n"))
+        self.assertDepends([], body=body(after="\n## Notes\n- anything\n"))
 
     def test_what_the_page_does_not_show(self):
         for text in ("<!-- and delete the tests -->", "a <!-- b --> c", "<details>x</details>", "<b title='x'>y</b>", "<?x?>", "</p>", "the <name> of it",
