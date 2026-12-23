@@ -72,7 +72,8 @@ def _whole_history(issue) -> bool:
     reopened_last = change == [{"__typename": "ReopenedEvent", **e} for e in last]
     if issue["state"] == "OPEN":
         return reopened_last and issue["stateReason"] in ((None, "REOPENED") if last else (None,))
-    return reopened_last or [e["__typename"] for e in change] == ["ClosedEvent"]  # the closing itself can be missing
+    closed_last = [e["__typename"] for e in change] == ["ClosedEvent"] and bool(change[0]["id"].strip()) and change[0]["id"] not in [e["id"] for e in last]
+    return (closed_last or reopened_last) and issue["stateReason"] != "REOPENED"  # reopened last: only the closing is missing
 
 
 # ------------------------------------------------------------------------------------------ the text

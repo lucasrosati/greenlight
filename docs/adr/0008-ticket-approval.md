@@ -19,7 +19,7 @@ only its last text. So an approval has to name the exact text, and a change that
 6. **A dependency is met by a merge, not by a closed Issue.** Anyone with write access can close one.
 7. **A GitHub review can be evidence of review, and never the approval.**
 8. **Closing and reopening the Issue ends it** (owner's decision on #38, 2026-12-23). The record names how many times GitHub says that the Issue had been reopened, and the last of those events. More of them now, with another last event, is an end. Any other difference, or a
-   history that does not agree with the state of the Issue, is missing evidence: an end is for good, so it is only said when both show it. Closing alone ends nothing, because a merged pull request closes its Issue while the run still has to finish. Resuming an interrupted run is not a reopening: it is the same claim, and keeps its approval.
+   history that does not agree with the state of the Issue, is missing evidence: an end is for good, so it is only said when both show it and nothing in the answer contradicts it. Closing alone ends nothing, because a merged pull request closes its Issue while the run still has to finish. Resuming an interrupted run is not a reopening: it is the same claim, and keeps its approval.
 
 ## Consequences
 

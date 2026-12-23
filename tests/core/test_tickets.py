@@ -601,8 +601,9 @@ class Eligible(Case):
         self.assertEqual((rc, out["approvals"]["ticket"]), (0, new))
         self.say(stateReason=None)  # GitHub does not mark every Issue that was reopened
         self.assertEqual(self.check(self.sources(), given["ready"])[0], 0)
-        self.say(state="CLOSED", stateReason="COMPLETED")  # the closing is not in the history yet: that is no reopening
-        self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
+        for closed in ({"state": "CLOSED", "stateReason": "COMPLETED"}, CLOSED):  # the closing can be missing: that is no reopening, and contradicts nothing
+            self.say(**closed)
+            self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
 
     def test_a_history_that_does_not_agree_with_the_issue(self):
         """GitHub can lack events, or be late with them. An approval is not said to have ended, nor to be in force."""
@@ -614,7 +615,10 @@ class Eligible(Case):
                               ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange=reopened(2)["lastChange"])),
                               ("an event without a name", reopened(event=" ")), ("fewer than none", {"reopenings": {"totalCount": -1, **none}}),
                               ("closed, and reopened by another event last", {**CLOSED, "reopenings": reopened()["reopenings"], "lastChange": reopened(2)["lastChange"]}), ("closed, reopenings, and nothing last", {**CLOSED, "reopenings": reopened()["reopenings"], "lastChange": none}), ("closed, reopened last, and not counted", {**CLOSED, "lastChange": last}),
-                              ("closed, and an event of another kind", {**CLOSED, "lastChange": {"nodes": [{"__typename": "LabeledEvent", "id": "LE_1"}]}}), ("closed, counted, and no event", {**CLOSED, "reopenings": {"totalCount": 2, **none}}), ("closed, an event, and not counted", {**CLOSED, "reopenings": {"totalCount": 0, **first}}),
+                              ("closed, and an event of another kind", {**CLOSED, "lastChange": {"nodes": [{"__typename": "LabeledEvent", "id": "LE_1"}]}}), ("closed by the event that reopened it", {**reopened(), **CLOSED, "lastChange": {"nodes": [{"__typename": "ClosedEvent", "id": "REE_1"}]}}),
+                              ("closed by an event without a name", {**reopened(), **CLOSED, "lastChange": {"nodes": [{"__typename": "ClosedEvent", "id": " "}]}}),
+                              ("closed, and marked as reopened", {**reopened(), **CLOSED, "stateReason": "REOPENED"}), ("closed and marked as reopened, without the closing", reopened(state="CLOSED")),
+                              ("closed, never reopened, and marked as it", {**CLOSED, "stateReason": "REOPENED"}), ("closed, counted, and no event", {**CLOSED, "reopenings": {"totalCount": 2, **none}}), ("closed, an event, and not counted", {**CLOSED, "reopenings": {"totalCount": 0, **first}}),
                               ("closed, and more events than asked for", {**CLOSED, "reopenings": {"totalCount": 1, "nodes": [{"id": "REE_1"}, {"id": "REE_2"}]}})):
             with self.subTest(what):
                 self.say(issue(**changes))
@@ -622,7 +626,7 @@ class Eligible(Case):
                 self.assertEqual((rc, out["ticket"]), (2, None))
                 untold = ("unproved", "history")
                 self.assertStates(out, onboarding=untold, issue=untold, dependencies=untold, project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "could not be read"))
-        for closed in (issue(**CLOSED), issue(state="CLOSED", stateReason="COMPLETED")):  # old ones can lack the closing: what is known is that it is closed
+        for closed in (issue(**CLOSED), issue(state="CLOSED", stateReason="COMPLETED"), issue(state="CLOSED")):  # old ones can lack the closing: what is known is that it is closed
             self.say(closed)
             self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
 
