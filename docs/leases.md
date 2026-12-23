@@ -37,11 +37,11 @@ the project, the approval of the ticket and the commit of the ledger they were f
 | `finished` | `finished`: the run did its work. It does not say that the ticket is `DONE` | set by later phases | nothing |
 | `abandoned` | `abandoned`: the run was closed and its work is not done | can be claimed again | nothing |
 
-A history that does not add up is refused as inconsistent: another order of events, an open run without its lease, a row of another project or repository. This is not the [Event Journal](spec/v1.md#8-event-journal) (B5), and it writes no events of `schemas/v1`.
+A history that does not add up is refused as inconsistent: another order of events, two claims at the same time, an open run without its lease, a row of another project or repository. This is not the [Event Journal](spec/v1.md#8-event-journal) (B5), and it writes no events of `schemas/v1`.
 
 ## Operations
 
-All of them need the lock of the lease. Repeating one, also after a failure that hid whether it had worked, writes nothing a second time.
+All of them need the lock of the lease. Repeating one, also after a failure that hid whether it had worked, makes no second claim and records nothing twice. A heartbeat is new each time.
 
 | Operation | What it does | Repeated |
 |---|---|---|
@@ -65,7 +65,7 @@ answer, such as GitHub not being reachable. That is the rule of the spec for a r
 **What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
 
 - **Ends.** An approval that a claim or a run **found** to have ended is over on this host, whatever GitHub shows later.
-- **Commits.** The ledger and the base branch have to descend from the last commit of them that a claim or a run was given, when GitHub protected the branch and its whole history was there, whatever the answer was. An older state of one of them, also a
+- **Commits.** The ledger and the base branch have to descend from the last commit of them that a claim or a run was given, when GitHub protected the branch and its whole history was there, whatever the answer was and whatever came of it. An older state of one of them, also a
   good one, is refused. The ledger is of the whole host: what a run of one project has seen of it counts for all.
 
 A closed Issue does not stop a run (its own pull request closes it), and a reopened one does.
@@ -84,6 +84,7 @@ A process killed at any write leaves the state before that write or the one afte
 - One heavy validation at a time on the host is for the phase that validates.
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
 - **One host has one Registry** ([ADR-0003](adr/0003-storage-sqlite-per-host.md)), and that is what "the host" means here. Two `GREENLIGHT_HOME` on one computer do not see each other's leases: nothing notices it, and it must not be done.
+- An answer of GitHub that contradicts itself says nothing, so it does not say how far the base branch is either.
 - A base branch whose history was rewritten is refused from then on. No command makes the host forget what it has seen.
 - `GREENLIGHT_HOME` has to be on a local disk, as for the Registry. Whoever deletes a lock file while it is in use takes its proof away; the row still allows only one holder.
 - A clock that is set back makes a lease last longer. That lets nobody else in, and keeps nobody out who has the lock.

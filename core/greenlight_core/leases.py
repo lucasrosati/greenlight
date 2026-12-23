@@ -79,7 +79,7 @@ def history(conn, project_id) -> list[dict]:
             held = {"interrupted": False, "resumed": True}.get(e["status"], held)
         lease = run["lease"]
         fits = lease is None if run["state"] in CLOSED else lease is not None and lease["repository"] == run["repository"] and (lease["holder"] is not None) == held
-        if not (run["state"] and fits and (run["repository"],) == owner):
+        if not (run["state"] and fits and (run["repository"],) == owner and (not out or out[-1]["state"] in CLOSED and out[-1]["events"][-1]["seq"] < run["events"][0]["seq"])):  # one at a time
             raise registry.InconsistentRecord(f"the claims of {project_id} are inconsistent: {run['run_id']} does not add up")
         out.append(run)
     if held_by or events:
@@ -101,7 +101,7 @@ def seen(conn, project_id, ledger) -> tuple[list, list]:
     return sorted({c for _, branch, its, c, _ in last if (branch, its) == ("ledger", ledger)}), [c for its, branch, _, c, _ in last if (branch, its) == ("base branch", project_id)]
 
 
-_UNRECORDED = {}  # run_id -> (why it is blocked, the answer, what was seen until then), when that could not be recorded yet: this process does not go on, whoever asks
+_UNRECORDED = {}  # run_id -> (why it is blocked, the answer, _marks() before it), when that could not be recorded yet: this process does not go on, whoever asks
 
 
 # ------------------------------------------------------------------------------------------ the lease
@@ -196,15 +196,18 @@ class Holder:
     def _renew(self, run_id, now, until):
         self.store.db.execute("UPDATE leases SET slot = 1, holder = ?, pid = ?, heartbeat_at = ?, expires_at = ? WHERE run_id = ?", (self.token, os.getpid(), now, until, run_id))
 
-    def _remember(self, answer):
-        """What the answer proves besides, good or not: the approvals that have ended, and how far the two branches are. Only what is new."""
+    def _remember(self, answer, marks):
+        """What was found out besides, whatever is made of the answer: the approvals that have ended, and how far the two branches are. Only what is new.
+
+        `marks` is what _marks() gave before the question. Of a branch that another process has seen since, this answer says nothing new.
+        """
         db, mine = self.store.db, self.project_id
         for h, why in answer["ended"].items():
             if h not in ended(db, mine):
                 db.execute("INSERT INTO approval_ends VALUES (NULL, ?, ?, ?, ?)", (mine, h, why, ids.now()))
         for branch, (repository, commit) in answer["seen"].items():
-            last = db.execute("SELECT commit_id FROM seen_commits WHERE (project_id, branch, repository) = (?, ?, ?) ORDER BY seq DESC LIMIT 1", (mine, branch, repository)).fetchone()
-            if last != (commit,):
+            last = db.execute("SELECT commit_id, seq FROM seen_commits WHERE (project_id, branch, repository) = (?, ?, ?) ORDER BY seq DESC LIMIT 1", (mine, branch, repository)).fetchone()
+            if last is None or last[0] != commit and last[1] <= marks[0]:
                 db.execute("INSERT INTO seen_commits VALUES (NULL, ?, ?, ?, ?, ?)", (mine, branch, repository, commit, ids.now()))
 
     def _free(self, repository=None):
@@ -214,16 +217,17 @@ class Holder:
                        "another run is at work on this host, and only one can be: wait for it, or reconcile the leases of the host if its process is gone")
 
     def _block(self, run_id):
-        why, answer, mine = _UNRECORDED[run_id]
-        self._remember(answer if self._last_seen("project_id", self.project_id) == mine else {**answer, "seen": {}})  # another process may have seen more since
+        why, answer, marks = _UNRECORDED[run_id]
+        self._remember(answer, marks)
         self._event(run_id, "blocked", why)
 
-    def _last_seen(self, column="branch", of="ledger"):
-        return self.store.db.execute(f"SELECT max(seq) FROM seen_commits WHERE {column} = ?", (of,)).fetchone()
+    def _marks(self) -> tuple[int, int]:
+        """The last thing seen of any branch, and the last that another project has seen of the ledger."""
+        return self.store.db.execute("SELECT coalesce(max(seq), 0), coalesce(max(seq) FILTER (WHERE branch = 'ledger' AND project_id <> ?), 0) FROM seen_commits", (self.project_id,)).fetchone()
 
-    def _nothing_new(self, last_seen):
+    def _nothing_new(self, marks):
         """Refuse an answer that was not compared with what another project has seen of the ledger meanwhile."""
-        if self._last_seen() != last_seen:
+        if self._marks()[1] != marks[1]:
             raise registry.RegistryError("what this host has seen of the ledger changed while it was evaluated; nothing was written")
 
     @contextlib.contextmanager
@@ -256,18 +260,18 @@ class Holder:
             if before:
                 raise registry.Conflict(f"{run_id} is another claim")
             self._runs()  # what is there has to add up
-            last_seen = self._last_seen()
+            marks = self._marks()
             rec, answer, reread = self.ask(self.project_id, issue)
+            with self.store.tx():
+                self._remember(answer, marks)
             if not answer["eligible"]:
-                with self.store.tx():
-                    self._remember(answer)
                 raise registry.RegistryError(f"#{issue} of '{rec['alias']}' is not eligible: " + "; ".join(
                     f"{r['requirement']}: {', '.join(r['reasons'])}" for r in answer["requirements"] if r["state"] != "met"))
             its, db = answer["approvals"], self.store.db
             with self._still(rec, reread):
                 now, until = ids.lasting(SECONDS)
                 self._free(rec["repo"]["node_id"])
-                self._nothing_new(last_seen)
+                self._nothing_new(marks)
                 done = db.execute("SELECT run_id FROM claims JOIN claim_events USING (run_id, project_id) WHERE project_id = ? AND ticket_approval = ? AND status = 'finished'", (self.project_id, its["ticket"])).fetchone()
                 if done:
                     raise registry.Conflict(f"{done[0]} finished the work of this approval: to do it again, it has to be approved again")
@@ -276,7 +280,6 @@ class Holder:
                             rec["policy"]["policy_hash"], its["project"], its["ticket"], answer["ledger"]["node_id"], answer["ledger"]["commit"], registry._actor(), now))
                 db.execute("INSERT INTO leases VALUES (?, ?, ?, 1, ?, ?, ?, ?)", (run_id, self.project_id, rec["repo"]["node_id"], self.token, os.getpid(), now, until))
                 self._event(run_id, "claimed")
-                self._remember(answer)
             return "claimed", self._run(run_id)
 
     def go_on(self, run_id) -> str:
@@ -285,7 +288,7 @@ class Holder:
         Returns the commit of the ledger they were found in. If they, and no others, cannot be used now, the run is Blocked for good.
         """
         with self._alone():
-            run, last_seen, mine = self._able(run_id, ids.now()), self._last_seen(), self._last_seen("project_id", self.project_id)
+            run, marks = self._able(run_id, ids.now()), self._marks()
             if run_id not in _UNRECORDED:
                 try:
                     rec, answer, reread = self.ask(self.project_id, run["issue"])
@@ -294,21 +297,22 @@ class Holder:
                 else:
                     why = self._refusal(run, answer)
                 if why:  # also if the project or the clock went on meanwhile: what was found out does not depend on that
-                    _UNRECORDED[run_id] = "; ".join(why), answer, mine
+                    _UNRECORDED[run_id] = "; ".join(why), answer, marks
             if run_id in _UNRECORDED:
                 with self.store.tx():
                     self._open(run_id)
                     self._block(run_id)
                 raise Blocked(f"{run_id} is blocked: {_UNRECORDED.pop(run_id)[0]}")
+            with self.store.tx():
+                self._remember(answer, marks)
             with self._still(rec, reread):
                 now, until = ids.lasting(SECONDS)
                 resumed = self._able(run_id, now)["state"] == "interrupted"
                 if resumed:
                     self._free()
-                self._nothing_new(last_seen)
+                self._nothing_new(marks)
                 if resumed:
                     self._event(run_id, "resumed")
-                self._remember(answer)
                 self._renew(run_id, now, until)
             return answer["ledger"]["commit"]
 
