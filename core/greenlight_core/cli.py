@@ -646,8 +646,10 @@ def _evaluate(conn, home, validator, roots, env, ref, number):
                 found["issue"] = eligibility.Found(problems)
                 found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems else eligibility.Found((), ["not looked at: it is not a ticket"])
         given = eligibility.sources()
-        if given:  # an end that this host has seen is one, whatever is found now
-            given = given._replace(host=dataclasses.replace(given.host, ended=given.host.ended | leases.ended(conn, rec["project_id"])))
+        if given:  # what this host has seen before
+            ledger, base = leases.seen(conn, rec["project_id"], given.ledger.node_id)
+            given = eligibility.Sources(dataclasses.replace(given.ledger, seen=(*given.ledger.seen, *ledger)), dataclasses.replace(given.base, seen=(*given.base.seen, *base)),
+                                        dataclasses.replace(given.host, ended=given.host.ended | leases.ended(conn, rec["project_id"])))
         out = eligibility.decide(rec, history, _status(rec, ops, pending), commit, ticket, found, given, env, tmp)
     return rec, out, lambda: _configuration(conn, home, validator, rec, inputs)
 

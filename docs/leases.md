@@ -26,12 +26,13 @@ named in the lease is gone. The pid is only information, because pids are used a
 
 ## A claim and its history
 
-A claim is only added, never changed. It records the project and the revision of its record, the `node_id` of the repository, the Issue, the commit the work starts from, the hash of the text, of the configuration and of the policy, **the approval of the
-project, the approval of the ticket and the commit of the ledger they were found in**. What happens to it is added as events, and its state is read from them:
+A claim is only added, never changed. It records the project and the revision of its record, the `node_id` of the repository, the Issue, the hash of the text, of the configuration and of the policy, and **the approval of the project and the one of the
+ticket**. What happens to it is added as events, and its state is read from them. The first event, and each one that says that the approvals can be used, names the ledger, the commit of it they were found in and the commit of the base branch; the one of
+the first is where the work starts from.
 
 | State | Reached by | The ticket ([spec §7](spec/v1.md#7-ticket-state-machine)) | What can happen then |
 |---|---|---|---|
-| `active` | `claimed`, `resumed` | `CLAIMED`, and what later phases do from there | `interrupted`, `blocked`, `finished`, `abandoned` |
+| `active` | `claimed`, `resumed`, `confirmed` | `CLAIMED`, and what later phases do from there | `confirmed`, `interrupted`, `blocked`, `finished`, `abandoned` |
 | `interrupted` | `interrupted`: its holder is gone, or was late | the same | `resumed`, `blocked`, `abandoned` |
 | `blocked` | `blocked`: an approval could not be used | `BLOCKED` | `interrupted` (it stays `blocked`), `abandoned` |
 | `finished` | `finished`: the run did its work. It does not say that the ticket is `DONE` | set by later phases | nothing |
@@ -46,7 +47,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 | Operation | What it does | Repeated |
 |---|---|---|
 | `claim(run_id, issue)` | under the lock of the project, evaluates everything that [`tickets check`](tickets.md) evaluates. Then reads the policy and the overrides once more and, in one transaction, finds the project's record as it was evaluated and takes the lease | the caller chooses the `run_id`; the same one gives the same claim, and nobody is asked |
-| `go_on(run_id)` | asks for the approvals of the claim again. Before each effect, and to go on after an interruption | asks again; `resumed` is recorded once |
+| `go_on(run_id)` | asks for the approvals of the claim again. Before each effect, and to go on after an interruption | asks again. `resumed` is recorded once, and `confirmed` when the approvals were found in newer commits than before |
 | `beat(run_id)` | the heartbeat | renews it again |
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |
 | `reconcile()` | records that the holder is gone or was late, and frees the place on the host | nothing |
@@ -57,9 +58,15 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 ### Approvals during a run
 
 `go_on` accepts the approvals the claim recorded, and no others. A newer one is for the next claim. Any other answer blocks the run for good, also if it is good again later: an approval that ended or was replaced, one that cannot be used now, or no
-answer, such as GitHub not being reachable. That is the rule of the spec for a run. It does not end the approval: only one that was **found** to have ended is recorded as such, and from then on it is over on this host, whatever GitHub shows later.
+answer, such as GitHub not being reachable. That is the rule of the spec for a run. Nothing is said about the approval then: a new claim can use it, if it can be used.
 
-Two things are not an answer, so they block nothing and it can be asked again: another operation holds the project, or the project or its files changed while they were being evaluated.
+- An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not: nothing is recorded, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
+- If an answer that blocks cannot be recorded, this process does not go on, whatever it is told later. If the process ends before it is recorded, nobody knows that answer: no effect was started after it, and whoever goes on with the run asks again.
+
+**What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
+
+- **Ends.** An approval that a claim or a run **found** to have ended is over on this host, whatever GitHub shows later.
+- **Commits.** The ledger and the base branch have to descend from the last commits in which a claim or a run found its approvals. An older state of one of them, also a good one, is refused.
 
 A closed Issue does not stop a run (its own pull request closes it), and a reopened one does.
 
@@ -76,6 +83,6 @@ A process killed at any write leaves the state before that write or the one afte
 - **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run.
 - One heavy validation at a time on the host is for the phase that validates.
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
-- An end that is seen when a claim is refused is not recorded, only one that a run sees.
+- What the ledger looked like when an answer was not good is not remembered, only the ends that it proved.
 - `GREENLIGHT_HOME` has to be on a local disk, as for the Registry. Whoever deletes a lock file while it is in use takes its proof away; the row still allows only one holder.
 - A clock that is set back makes a lease last longer. That lets nobody else in, and keeps nobody out who has the lock.

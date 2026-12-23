@@ -28,7 +28,11 @@ class Unusable(Exception):
 
 
 class Ended(Exception):
-    """It is over for good."""
+    """It is over for good. `approval` is the hash of the one that is, when it is not the one that is being judged."""
+
+    def __init__(self, why, approval=None):
+        super().__init__(why)
+        self.approval = approval
 
 
 @dataclasses.dataclass(frozen=True)
@@ -196,7 +200,7 @@ def _entries(ledger, what, where, about, host, env, tmp) -> list[dict]:
         gone = {_key(k) for keys in host.removed.values() for k in keys}
         if not _signed_by(*signed, {who: [k for k in keys if _key(k) not in gone] for who, keys in host.accepted.items()}, NAMESPACES[what], env, tmp):
             if last["kind"].endswith("-approval") and _signed_by(*signed, host.removed, NAMESPACES[what], env, tmp):
-                raise Ended("it was signed with a key that this host accepts no more")
+                raise Ended("it was signed with a key that this host accepts no more", previous)
             raise Unusable("the last entry is not signed by an approver this host accepts")
     return chain
 
@@ -204,7 +208,7 @@ def _entries(ledger, what, where, about, host, env, tmp) -> list[dict]:
 def _in_force(chain) -> tuple[dict, str]:
     """(the last entry, its hash), only if it approves."""
     if chain[-1]["kind"].endswith("-revocation"):
-        raise Ended("the approval was revoked")
+        raise Ended("the approval was revoked", next((record_hash(e) for e in reversed(chain) if e["kind"].endswith("-approval")), None))
     return chain[-1], record_hash(chain[-1])
 
 
@@ -223,10 +227,12 @@ def _kept_apart(host):
         raise Unusable("workers are not proved to be kept from what approves")
 
 
-def _verdict(judge) -> tuple[str, str]:
+def _verdict(judge, ended) -> tuple[str, str]:
+    judged = []  # the hash of the approval in force, once it is known
     try:
-        return "usable", judge()
+        return "usable", judge(judged)
     except Ended as e:
+        ended.update((h, str(e)) for h in ([e.approval] if e.approval else judged))
         return "ended", str(e)
     except (Unusable, OSError, gitio.GitError, executables.ProgramError) as e:
         return "unusable", str(e)
@@ -283,13 +289,14 @@ def _same_project(approval, project, history, status, base, host, env):
             raise Ended(f"{path} is not what the approved plan gives")
 
 
-def project(record, history, status, ledger, base, host, verified_now, taking_work=False, *, env, tmp) -> tuple[str, str]:
+def project(record, history, status, ledger, base, host, verified_now, taking_work=False, *, env, tmp, ended=None) -> tuple[str, str]:
     """("usable", its hash), ("ended", why) or ("unusable", why) for the approval of a project.
 
     `history` and `status` are what `config history` and `bootstrap status` print. `taking_work` asks about the approval in use
     on this host (`config.approved_hash`) and no other; without it, whether the one in force could be taken into use.
+    `ended` is a dict that gets the hash of the approval that has ended, and why.
     """
-    def judge():
+    def judge(judged):
         if record["repo"]["provisional"]:
             raise Unusable("a provisional identity cannot be approved")
         _kept_apart(host)
@@ -301,7 +308,8 @@ def project(record, history, status, ledger, base, host, verified_now, taking_wo
             raise Unusable("no approval of the ledger is in use on this host")
         last, h = _in_force(chain)
         if taking_work and in_use != h:
-            raise Ended("a newer approval replaced the one in use")
+            raise Ended("a newer approval replaced the one in use", in_use)
+        judged.append(h)
         _not_over(h, host)
         _same_project(last, record, history, status, base, host, env)
         if status["pending"] or record["onboarding"]["state"] != "verified" or verified_now is not True:
@@ -309,14 +317,14 @@ def project(record, history, status, ledger, base, host, verified_now, taking_wo
         if record["blocked_reasons"] or record["lifecycle"] not in (("READY",) if taking_work else ("REGISTERED", "READY")):
             raise Unusable(f"the project is {record['lifecycle']}")
         return h
-    return _verdict(judge)
+    return _verdict(judge, {} if ended is None else ended)
 
 
 # ------------------------------------------------------------------------------------------ a ticket
-def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
+def ticket(record, facts, ledger, host, *, env, tmp, ended=None) -> tuple[str, str]:
     """The same for the approval of a ticket. `facts` is what intake.facts() read of the Issue now, also when it is no ticket any more;
     None: there is no Issue, or it could not be read."""
-    def judge():
+    def judge(judged):
         _kept_apart(host)
         if facts is None:
             raise Unusable("the Issue could not be read")
@@ -328,6 +336,7 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
         if not chain:
             raise Unusable("there is no approval")
         last, h = _in_force(chain)
+        judged.append(h)
         _not_over(h, host)
         _spec_in_use(host)
         then, now = last["specification"], facts["specification"]
@@ -351,4 +360,4 @@ def ticket(record, facts, ledger, host, *, env, tmp) -> tuple[str, str]:
         compare(("repository", last["repository"]["node_id"] == facts["repository"]), ("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
                 ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
-    return _verdict(judge)
+    return _verdict(judge, {} if ended is None else ended)

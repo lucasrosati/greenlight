@@ -26,6 +26,11 @@ def new_run_id() -> str:
     return "run_" + _ulid_like()
 
 
-def now(after=0) -> str:
-    """This moment, or `after` seconds from it. As text, the later of two is also the greater."""
-    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=after)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def now() -> str:
+    return lasting(0)[0]
+
+
+def lasting(seconds) -> tuple[str, str]:
+    """(this moment, that many seconds later), of one look at the clock. As text, the later of two is also the greater."""
+    t = datetime.datetime.now(datetime.timezone.utc)
+    return tuple(x.strftime("%Y-%m-%dT%H:%M:%SZ") for x in (t, t + datetime.timedelta(seconds=seconds)))

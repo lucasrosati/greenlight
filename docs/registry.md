@@ -229,6 +229,8 @@ of their repository, not by separate files. What is done to one project does not
   history of one project cannot be read back, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
 - **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
 - **The place for an implementation.** One run at a time is at work on the host, whatever its project. One that was interrupted gives it back as soon as it is [reconciled](leases.md#after-an-interruption).
+  A claim that has to wait says only that another run is at work, not whose it is.
+- **How far the ledger of approvals has been seen.** A commit of it in which a run of one project found its approvals is a commit that this host has seen, for all of them.
 - **The database file.** The first command of a newer Greenlight that opens it adds the tables that are missing, and changes no row. Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
   the project and for each write, is of up to about 15 seconds; then the command fails, and never leaves half a write.
 
