@@ -124,7 +124,9 @@ def _always_the_same(branch, since) -> bool:
 
 def _not_only_added(branch, where) -> bool:
     """Whether any commit, compared with each of its parents, did something else than adding files there."""
-    return bool(git(branch.repo, "log", "--format=%H", "--full-history", "-m", "--no-renames", "--diff-filter=a", branch.head, "--", where).stdout.strip())
+    # --raw and no --diff-filter: git 2.39 compares nothing here, and says nothing, when it is not asked to print the differences
+    changes = git(branch.repo, "log", "--format=", "--root", "--full-history", "-m", "--no-renames", "--raw", branch.head, "--", where).stdout.splitlines()
+    return any(line.split(b"\t")[0].split()[-1] != b"A" for line in changes if line)
 
 
 def _descends(branch, commit) -> bool:
