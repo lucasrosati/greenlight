@@ -605,6 +605,8 @@ def cmd_bootstrap_status(a, env, home, validator):
 
 def _onboarded(rec, commit, env, tmp):
     """What `init --verify` asks of the files, asked of a commit."""
+    if commit is None:
+        return eligibility.Found((), [f"GitHub has no commit for the base branch {rec['base_branch']}"])
     try:
         gitio.read(["cat-file", "-e", f"{commit}^{{commit}}"], rec["checkout_root"], env)
     except (gitio.GitError, executables.ProgramError) as e:

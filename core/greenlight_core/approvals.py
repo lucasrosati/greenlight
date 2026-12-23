@@ -103,10 +103,15 @@ def _proved(branch, what, rules, env):
     if branch.head is None:
         raise Unusable(f"GitHub was not asked now about the {what}")
     gitio.read(["cat-file", "-e", f"{branch.head}^{{commit}}"], branch.repo, env)
-    if gitio.read(["rev-parse", "--is-shallow-repository"], branch.repo, env)[1].strip() != b"false":
+    if shallow(branch.repo, env):
         raise Unusable(f"the clone of the {what} does not have the whole history")
     if not all(descends(branch.repo, branch.head, c, env) for c in branch.seen):
         raise Unusable(f"the {what} no longer has a commit this host has seen")
+
+
+def shallow(repo, env) -> bool:
+    """Whether the clone may lack some of the history: then what is not found in it proves nothing."""
+    return gitio.read(["rev-parse", "--is-shallow-repository"], repo, env)[1].strip() != b"false"
 
 
 def descends(repo, head, commit, env) -> bool:

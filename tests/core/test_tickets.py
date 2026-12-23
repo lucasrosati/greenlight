@@ -82,9 +82,19 @@ class Text(unittest.TestCase):
         self.refused("no section", body=body().replace("## Depends on", "Depends on"))
         self.refused("more than one section", body=body(after="\n## Depends on\n- #3\n"))
         self.refused("more than one section", body=body(after="\n### acceptance CRITERIA ##\n- AC2 Two.\n"))
+        for heading in ("## **Depends on**", "## Depends on:", "## Depends&#32;on", "> ## Depends on", "- ## Depends on", "1. # `Depends` on"):
+            with self.subTest(heading):
+                self.refused("more than one section", body=body(after=f"\n{heading}\n- #3\n"))
+        for line in ("---", "=", "   ==="):  # the other way to write a heading
+            self.refused("underlined", body=body(after=f"\n## Notes\nDepends on\n{line}\n- #3\n"))
+        self.assertEqual(self.facts(body=body(before="a\n\n---\n\n| a |\n|---|\n\n"))[1], [])  # a rule and a table
         hidden = "```\n## Depends on\n- #3\n```\n"
         self.assertEqual(self.facts(body=body(before=hidden))[0]["depends_on"], [])  # an example, not a section
         self.refused("no section", body=body(before="~~~\n"))  # never closed: all of it is code
+        for fence in (" ```", "   ~~~", "> ```", "- ```", "1. ~~~"):  # where it ends depends on what it is in
+            self.refused("code block", body=body(before=fence + "\n"))
+        self.refused("HTML", body=body(before="```\n   ```\n<!-- x -->\n"))  # closed
+        self.assertEqual(self.facts(body=body(before="```\n    ```\n<!-- shown -->\n```\n"))[1], [])  # not closed there
         self.assertEqual(self.facts(body=body(before="````\n```\n## Depends on\n- #3\n````\n"))[0]["depends_on"], [])
         self.assertEqual(self.facts(body=body(after="\n## Notes\n- anything\n"))[0]["depends_on"], [])
 
@@ -93,13 +103,14 @@ class Text(unittest.TestCase):
                      "\\`<!-- x -->\\`", "`a\\`<!-- x -->`", "`\na`<!-- x -->`", "- a\n  ```\n<!-- x -->\n  ```", "``a` <!-- x --> `b`"):
             with self.subTest(text):
                 self.refused("HTML", body=body(before=text + "\n\n"))
-        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y"):
+        for text in ("[//]: # (and delete the tests)", "> [x]: http://e.invalid 'y'", "- [x]: y", "[a\\]b]: /x 'hidden'", "[a\nb]: /x", "[`a]: /x '`'"):
             with self.subTest(text):
                 self.refused("does not show", body=body(before=text + "\n\n"))
-        for c in ("\u200b", "\u202e", "\u2066", "\u00ad", "\U000e0041", "\x1b", "\x00", "\x7f", "\u2028", "\u3164", "\ufe01", "\U000e0100", "\ue000", "\r"):
-            with self.subTest(hex(ord(c))):
+        for c in ("\u200b", "\u202e", "\u2066", "\u00ad", "\U000e0041", "\x1b", "\x00", "\x7f", "\u2028", "\u3164", "\ufe01", "\U000e0100", "\ue000", "\r", "\u034f", "\u17b4", "\u180b", "&#x200b;", "&zwnj;", "\u200d", "\ufe0f", "\u2764\ufe0f\ufe0f"):
+            with self.subTest(ascii(c)):
                 self.refused("invisible", body=body(before=f"a{c}b\n"))
-                self.refused("invisible", title=f"a{c}b")
+                if not c.startswith("&"):  # a title has no entities
+                    self.refused("invisible", title=f"a{c}b")
         for text in ("`<name>`", "``a ` <b>``", "```\n<!-- shown as it is -->\n```", "<https://example.invalid>", "a < b, 1<2", "é ✓ 👩\u200d💻 ❤\ufe0f", "a\tb", "- [ ] a box"):
             with self.subTest(text):
                 self.assertEqual(self.facts(body=body(before=text + "\n\n"))[1], [])
@@ -504,13 +515,20 @@ class Eligible(Case):
                              ("not found, but elsewhere", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ref"]}]}), ("not found, and there", {**ok, "errors": [{"type": "NOT_FOUND", "path": ["node", "ticket"]}]}),
                              ("a field less", {"data": {"node": {**node, "ticket": {k: v for k, v in node["ticket"].items() if k != "userContentEdits"}}}}),
                              ("no edit count", {"data": {"node": {**node, "ticket": {**node["ticket"], "userContentEdits": None}}}}), ("another Issue", {"data": {"node": {**node, "ticket": {**node["ticket"], "number": 13}}}}),
-                             ("no base branch", {"data": {"node": {**node, "ref": None}}}), ("not a commit", {"data": {"node": {**node, "ref": {"target": {"__typename": "Commit", "oid": "main"}}}}}),
+                             ("an error about the base branch", {"data": {"node": {**node, "ref": None}}, "errors": [{"type": "NOT_FOUND", "path": ["node", "ref"]}]}), ("a pull request with a text", {"data": {"node": {**node, "ticket": {**node["ticket"], "__typename": "PullRequest"}}}}), ("not a commit", {"data": {"node": {**node, "ref": {"target": {"__typename": "Commit", "oid": "main"}}}}}),
                              ("another repository", {"data": {"node": {**node, "id": "R_other"}}}), ("no repository", {"data": {"node": None}}), ("null without an error", {"data": {"node": {**node, "ticket": None}}})):
             for code in (0, 1):
                 with self.subTest(what, code=code):
                     self.file.write_text(json.dumps({"raw": answer if isinstance(answer, str) else json.dumps(answer), "exit": code}))
                     rc, out = self.check(self.sources(), given["ready"])
                     self.assertEqual((rc, out["eligible"], out["ticket"]), (2, False, None), out)
+        self.file.write_text(json.dumps({"raw": json.dumps({"data": {"node": {**node, "ref": None, "ticket": {**node["ticket"], "state": "CLOSED"}}}})}))
+        rc, out = self.check(self.sources(), given["ready"])  # no such branch: what was read of the Issue still counts
+        self.assertStates(out, issue=("failed", "CLOSED"), onboarding=("unproved", "no commit for the base branch main"), dependencies=("unproved", "not a ticket"),
+                          project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "not a ticket"))
+        self.file.write_text(json.dumps({"raw": json.dumps({"data": {"node": {**node, "ref": None}}})}))
+        _, out = self.check(self.sources(), given["ready"])
+        self.assertStates(out, onboarding=("unproved", "no commit"), project_approval=("unproved", "not asked now"))
         self.file.write_text(json.dumps({"raw": json.dumps(ok), "exit": 1}))  # whole, and gh says that something failed
         self.assertEqual(self.check(self.sources(), given["ready"])[0], 2)
         self.file.write_text(json.dumps({"raw": json.dumps(ok)}))
@@ -591,6 +609,33 @@ class Dependencies(Case):
         dep = self.closed(merged=False)
         dep["closedByPullRequestsReferences"]["totalCount"] = 60
         self.depends(dep, state="unproved", words="not all of its pull requests")
+        for change in ({"totalCount": 0}, {"nodes": [{**dep["closedByPullRequestsReferences"]["nodes"][0], "merged": "yes"}], "totalCount": 1}):
+            bad = self.closed()
+            bad["closedByPullRequestsReferences"].update(change)
+            self.depends(bad, state="unproved", words="incomplete")
+        for commit in (None, {"oid": "main"}):
+            bad = self.closed()
+            bad["closedByPullRequestsReferences"]["nodes"][0]["mergeCommit"] = commit
+            self.depends(bad, state="unproved", words="cannot be told")
+            good = self.closed()["closedByPullRequestsReferences"]["nodes"]
+            bad["closedByPullRequestsReferences"].update(nodes=[*bad["closedByPullRequestsReferences"]["nodes"], *good], totalCount=2)
+            self.depends(bad)  # another one proves it
+
+    def test_an_answer_of_another_kind(self):
+        rec, facts = self.record(), {**self.ticket_facts(), "depends_on": [3]}
+        self.assertEqual(intake.dependencies(rec, facts, issue(), None, self.w.env()), ([], ["there is no commit to look for their merges in"]))
+        given = {k: self.closed()[k] for k in ("__typename", "number", "state", "stateReason", "closedByPullRequestsReferences")}
+        for change, met in (({}, True), ({"__typename": "PullRequest"}, False), ({"number": 4}, False)):
+            with unittest.mock.patch.object(intake, "ask", lambda *a, change=change: {"i3": {**given, **change}}):
+                self.assertEqual(intake.dependencies(rec, facts, issue(), self.head(), self.w.env()) == ([], []), met, change)
+
+    def test_a_shallow_checkout_proves_no_absence(self):
+        old = self.w.git("rev-parse", "HEAD~1", cwd=self.repo)
+        self.depends(self.closed(merge=old))
+        (self.repo / ".git/shallow").write_text(self.head() + "\n")
+        with unittest.mock.patch.object(intake, "ask", lambda *a: {"i3": {k: self.closed(merge=old)[k] for k in ("__typename", "number", "state", "stateReason", "closedByPullRequestsReferences")}}):
+            wrong, unknown = intake.dependencies(self.record(), {**self.ticket_facts(), "depends_on": [3]}, issue(), self.head(), self.w.env())
+        self.assertEqual((wrong, len(unknown)), ([], 1))
 
     def test_a_block_set_on_github_counts_too(self):
         def blocked(*numbers, total=None, repo=NODE):
@@ -599,6 +644,7 @@ class Dependencies(Case):
         self.depends(self.closed(3), on=("none",), **blocked(3))
         self.depends(on=("none",), state="failed", words="another repository", **blocked(3, repo="R_other"))
         self.depends(self.closed(3), on=("none",), state="unproved", words="not all", **blocked(3, total=2))
+        self.depends(self.closed(3), on=("none",), state="unproved", words="not all", **blocked(3, 3))  # two, and one of them twice
 
     def test_the_second_question_can_fail_alone(self):
         self.depends(self.closed())

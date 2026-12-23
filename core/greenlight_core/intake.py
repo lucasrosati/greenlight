@@ -5,6 +5,7 @@ untrusted: it says what the work is and what has to come first, and nothing here
 """
 from __future__ import annotations
 
+import html
 import re
 import subprocess
 import unicodedata
@@ -38,7 +39,8 @@ def ask(query, variables, env) -> dict:
         answer = strictjson.loads(p.stdout)
         node, errors = answer["data"]["node"], answer.get("errors", [])
         missing = {e["path"][1] for e in errors if e["type"] == "NOT_FOUND" and len(e["path"]) == 2 and e["path"][0] == "node"}
-        whole = isinstance(node, dict) and len(missing) == len(errors) and missing == {k for k, v in node.items() if v is None} and (p.returncode == 0 or errors)
+        # a branch that does not exist is null without an error
+        whole = isinstance(node, dict) and len(missing) == len(errors) and missing == {k for k, v in node.items() if v is None and k != "ref"} and (p.returncode == 0 or errors)
     except executables.ProgramError as e:
         raise Unanswered(str(e)) from None
     except (subprocess.TimeoutExpired, ValueError, LookupError, TypeError, AttributeError):
@@ -48,49 +50,64 @@ def ask(query, variables, env) -> dict:
     return node
 
 
-def read(rec, number, env) -> tuple[str, dict | None]:
-    """(the commit of the base branch, the Issue or None when there is none) as GitHub has them now."""
+def read(rec, number, env) -> tuple[str | None, dict | None]:
+    """(the commit of the base branch, the Issue) as GitHub has them now. None: there is no such branch, or no such Issue."""
     node = ask(_TICKET, {"repo": rec["repo"]["node_id"], "ref": f"refs/heads/{rec['base_branch']}", "n": number}, env)
-    issue = node.get("ticket")
-    if not (approvals.fits(node, {"id": str, "ref": {"target": {"__typename": str, "oid": str}}, "ticket": (dict, _NONE)}) and node["id"] == rec["repo"]["node_id"]
-            and node["ref"]["target"]["__typename"] == "Commit" and approvals.COMMIT.fullmatch(node["ref"]["target"]["oid"])
+    issue, ref = node.get("ticket"), node.get("ref")
+    if not (approvals.fits(node, {"id": str, "ref": (dict, _NONE), "ticket": (dict, _NONE)}) and node["id"] == rec["repo"]["node_id"]
+            and (ref is None or approvals.fits(ref, {"target": {"__typename": str, "oid": str}}) and ref["target"]["__typename"] == "Commit" and approvals.COMMIT.fullmatch(ref["target"]["oid"]))
             and (issue is None or issue == {"__typename": "PullRequest"} or approvals.fits(issue, _ISSUE) and (issue["__typename"], issue["number"]) == ("Issue", number))):
         raise Unanswered("GitHub gave no answer, or an incomplete one")
-    return node["ref"]["target"]["oid"], issue
+    return ref and ref["target"]["oid"], issue
 
 
 # ------------------------------------------------------------------------------------------ the text
-_FENCE = re.compile(r"(`{3,})[^`]*|(~{3,}).*")  # only at the start of a line: one inside a list ends where the list does
-_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+# What cannot be told apart without all of Markdown is refused, not guessed: the page could show something else
+_FENCE = re.compile(r"(`{3,})[^`]*|(~{3,}).*")
+_INNER_FENCE = re.compile(r"[\s>*+\-0-9.)]+(?:`{3}|~{3})")  # it ends where the list or the quotation ends
+_HEADING = re.compile(r"([\s>*+\-0-9.)]*)#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
-_DEFINITION = re.compile(r"[\s>*+\-0-9.)]*\[[^\]]+\]:")  # of a link or a footnote; often used as a comment
 _CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
 _DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
-_SHOWN = {"\n", "\t", "\u200d", "\ufe0f"}  # the last two join and colour emoji
+_EMOJI = re.compile("(?<=[\u2190-\u2bff\U0001f000-\U0001faff])\ufe0f|(?<=[\u2190-\u2bff\U0001f000-\U0001faff\ufe0f])\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
+_IGNORED = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")  # shown as nothing, whatever their category
 
 
-def _invisible(c) -> bool:
-    return c not in _SHOWN and (unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp") or c in "\u115f\u1160\u2800\u3164\uffa0" or "\ufe00" <= c <= "\ufe0e"
-                                or "\U000e0100" <= c <= "\U000e01ef")
+def _invisible(text) -> bool:
+    text = _EMOJI.sub("", text)
+    return bool(_IGNORED.search(text)) or any(c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp") for c in text)
 
 
-def _split(body):
-    """(lines that are not code, {heading in lower case: the content of each section with that name})."""
-    text, sections, content, fence = [], {}, [], None
+def _name(heading) -> str:
+    """A heading without its markup, for whoever reads the page."""
+    return " ".join(re.findall(r"[^\W_]+", html.unescape(heading))).casefold()
+
+
+def _split(body, problems):
+    """(lines that are not code, {name of a heading: the content of each section with that name})."""
+    text, sections, content, fence, before = [], {}, [], None, ""
     for line in body.split("\n"):
         mark = _FENCE.fullmatch(line)
         if fence is None and mark:
             fence = mark[1] or mark[2]
         elif fence is not None:
-            if re.fullmatch(rf"{fence[0]}{{{len(fence)},}}[ \t]*", line):
+            if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", line):
                 fence = None
         else:
             text.append(line)
+            if _INNER_FENCE.match(line):
+                problems.append("it has a code block that does not begin at the start of a line")
+            if _UNDERLINE.fullmatch(line) and before.strip():
+                problems.append("it has an underlined heading; write it with #")
+            before = line
             if heading := _HEADING.fullmatch(line):
-                content = []
-                sections.setdefault(heading[1].casefold(), []).append(content)
-                continue
+                here = []
+                sections.setdefault(_name(heading[2]), []).append(here)
+                if not heading[1].strip():
+                    content = here
+                    continue
         content.append(line)
     return text, sections
 
@@ -150,16 +167,16 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
     if not issue["title"].strip():
         problems.append("it has no title")
     body = issue["body"].replace("\r\n", "\n")
-    if any(map(_invisible, issue["title"] + body)):
+    if any(map(_invisible, (issue["title"], body, html.unescape(body)))):
         problems.append("it has invisible or control characters")
-    text, sections = _split(body)
+    text, sections = _split(body, problems)
     if any(_HTML.search(line) for line in _without_code(text)):
         problems.append("it has HTML outside of code, which the page may not show")
-    if any(_DEFINITION.match(line) for line in text):
-        problems.append("it has a link or footnote definition, which the page does not show")
+    if any("]:" in line for line in text):
+        problems.append("it has a link or footnote definition (]:), which the page does not show")
     found = {}
     for name in ("Acceptance criteria", "Depends on"):
-        same = sections.get(name.casefold(), [])
+        same = sections.get(_name(name), [])
         if len(same) != 1:
             problems.append(f"it has {'more than one' if same else 'no'} section {name}")
         found[name] = same[0] if len(same) == 1 else None
@@ -178,13 +195,15 @@ def dependencies(rec, ticket, issue, commit, env) -> tuple[list[str], list[str]]
     """(why a dependency is not met, what could not be told) for a ticket whose work would start from `commit`."""
     wrong, unknown, own = [], [], rec["repo"]["node_id"]
     blocks = issue["blockedBy"]
-    if len(blocks["nodes"]) < blocks["totalCount"]:
+    if len({(b["repository"]["id"], b["number"]) for b in blocks["nodes"]}) != blocks["totalCount"]:
         unknown.append("not all of the Issues that block it were read")
     if any(b["repository"]["id"] != own for b in blocks["nodes"]):
         wrong.append("an Issue of another repository blocks it")
     numbers = sorted({*ticket["depends_on"], *(b["number"] for b in blocks["nodes"] if b["repository"]["id"] == own)})
     if not numbers:
         return wrong, unknown
+    if commit is None:
+        return wrong, [*unknown, "there is no commit to look for their merges in"]
     try:
         found = ask("query($repo:ID!){node(id:$repo){... on Repository{%s}}}" % " ".join(_DEPENDENCY % (n, n) for n in numbers), {"repo": own}, env)
         if found.keys() != {f"i{n}" for n in numbers}:
@@ -205,20 +224,24 @@ def _unmet(rec, dep, number, commit, env) -> tuple[str | None, str | None]:
     if dep == {"__typename": "PullRequest"}:
         return "is a pull request, not an Issue", None
     pull = {"merged": bool, "baseRefName": str, "baseRepository": (dict, _NONE), "mergeCommit": (dict, _NONE)}
-    if not approvals.fits(dep, _CLOSED) or dep["number"] != number or not approvals.fits(dep["closedByPullRequestsReferences"]["nodes"], [pull]):
+    if not approvals.fits(dep, _CLOSED) or (dep["__typename"], dep["number"]) != ("Issue", number) or not approvals.fits(dep["closedByPullRequestsReferences"]["nodes"], [pull]) \
+            or len(dep["closedByPullRequestsReferences"]["nodes"]) > dep["closedByPullRequestsReferences"]["totalCount"]:
         return None, "GitHub gave an incomplete answer"
     if dep["state"] != "CLOSED":
         return "is open", None
     if dep["stateReason"] != "COMPLETED":
         return "was closed, but not as completed", None
     pulls = dep["closedByPullRequestsReferences"]
-    merges = [p["mergeCommit"]["oid"] for p in pulls["nodes"] if p["merged"] and p["baseRefName"] == rec["base_branch"] and p["baseRepository"] == {"id": rec["repo"]["node_id"]}
-              and approvals.fits(p["mergeCommit"], {"oid": str}) and approvals.COMMIT.fullmatch(p["mergeCommit"]["oid"])]
+    merges = [p["mergeCommit"] for p in pulls["nodes"] if p["merged"] and p["baseRefName"] == rec["base_branch"] and p["baseRepository"] == {"id": rec["repo"]["node_id"]}]
+    untold = "whether its merge is in the commit the work would start from cannot be told"
+    named = [m["oid"] for m in merges if approvals.fits(m, {"oid": str}) and approvals.COMMIT.fullmatch(m["oid"])]
     try:
-        if any(approvals.descends(rec["checkout_root"], commit, m, env) for m in merges):
+        if any(approvals.descends(rec["checkout_root"], commit, m, env) for m in named):
             return None, None
+        if merges and (len(named) < len(merges) or approvals.shallow(rec["checkout_root"], env)):
+            return None, untold
     except (gitio.GitError, executables.ProgramError):
-        return None, "whether its merge is in the commit the work would start from cannot be told"
+        return None, untold
     if len(pulls["nodes"]) < pulls["totalCount"]:
         return None, "not all of its pull requests were read"
     return ("was merged, but that is not in the commit the work would start from" if merges else f"was closed by no pull request merged into {rec['base_branch']}"), None
