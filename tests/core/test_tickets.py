@@ -318,7 +318,7 @@ class TicketApproval(Case):
         self.say(**reopened(2))
         record = self.ticket_draft()
         self.assertEqual(self.publish_ticket(record), self.verdict()[1])
-        for changes in (reopened(1), {}, reopened(1, body="older\n" + BODY), reopened(2, "REE_3"), reopened(1, "REE_3"), reopened(1, "REE_2")):  # the count can be late while the event is there
+        for changes in (reopened(1), {}, reopened(1, body="older\n" + BODY), reopened(2, "REE_3"), reopened(1, "REE_3"), reopened(1, "REE_2"), reopened(3, "REE_2")):  # the count and the event can be late each on its own
             self.assertVerdict("unusable", "fewer edits or reopenings than were approved, or other ones", facts=intake.facts(issue(**changes))[0])
         self.assertVerdict("ended", "was edited since", facts=intake.facts(issue(**reopened(1, userContentEdits={"totalCount": 1})))[0])
         for wrong in ({k: v for k, v in record.items() if k != "reopenings"}, *({**record, "reopenings": r} for r in (None, 2, {"count": 2}, {"count": True, "last": "REE_2"}, {"count": 2, "last": 3}))):  # an approval has to say it
@@ -437,8 +437,8 @@ class TicketApproval(Case):
                 self.assertIn(f"`{name}`", said)
         flat = " ".join(text.split())
         for words in ("namespace greenlight-ticket-approval", "tickets/<project_id>/<issue number>/000001.json", "Work needs both", "fields of the first row and `project_id`, `issue`, `approver`, `signed_at` and a `reason`",
-                      "They are never this approval, whoever made them", "it was closed and reopened since, whoever did it and why", "Closing alone does not end it",
-                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved, or another last reopening", "does not agree with its state"):
+                      "They are never this approval, whoever made them", "it was closed and reopened since (GitHub shows more reopenings than were approved, and another last one), whoever did it and why", "Closing alone does not end it",
+                      "is the same claim under the same approval, and needs no new one", "shows fewer edits or reopenings than were approved, or another last reopening", "does not agree with its state", "or the count and the event contradict each other"):
             self.assertIn(words, flat)
         self.assertEqual(set(approvals.SHAPES["ticket-revocation"]), {"kind", "format", "ledger", "sequence", "previous", "project_id", "issue", "approver", "signed_at", "reason"})
 
@@ -609,14 +609,17 @@ class Eligible(Case):
         for what, changes in (("marked, and no history", {"stateReason": "REOPENED"}), ("closed as completed, and open", {"stateReason": "COMPLETED"}), ("reopened, and closed as completed", reopened(stateReason="COMPLETED")),
                               ("counted, and no event", reopened(reopenings={"totalCount": 1, **none}, lastChange=none)), ("an event, and not counted", reopened(reopenings={"totalCount": 0, **first})),
                               ("reopened last, and no reopenings", {"lastChange": first}), ("reopenings, and nothing last", reopened(lastChange=none)), ("open, and closed last", {"lastChange": closing}),
-                              ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange={"nodes": [{"id": "REE_2"}]}))):
+                              ("reopened once, and closed last", reopened(lastChange=closing)), ("a second reopening that is not counted yet", reopened(lastChange={"nodes": [{"id": "REE_2"}]})),
+                              ("an event without a name", reopened(event=" ")), ("fewer than none", {"reopenings": {"totalCount": -1, **none}}),
+                              ("closed, counted, and no event", {**CLOSED, "reopenings": {"totalCount": 2, **none}}), ("closed, an event, and not counted", {**CLOSED, "reopenings": {"totalCount": 0, **first}}),
+                              ("closed, and more events than asked for", {**CLOSED, "reopenings": {"totalCount": 1, "nodes": [{"id": "REE_1"}, {"id": "REE_2"}]}})):
             with self.subTest(what):
                 self.say(issue(**changes))
                 rc, out = self.check(self.sources(), given["ready"])
                 self.assertEqual((rc, out["ticket"]), (2, None))
                 untold = ("unproved", "history")
                 self.assertStates(out, onboarding=untold, issue=untold, dependencies=untold, project_approval=("unproved", "not asked now"), ticket_approval=("unproved", "could not be read"))
-        for closed in (issue(**CLOSED), issue(state="CLOSED", stateReason="COMPLETED")):  # old ones can lack the event: what is known is that it is closed
+        for closed in (issue(**CLOSED), issue(state="CLOSED", stateReason="COMPLETED")):  # old ones can lack the closing: what is known is that it is closed
             self.say(closed)
             self.assertStates(self.check(self.sources(), given["ready"])[1], issue=("failed", "CLOSED"), dependencies=("unproved", "not a ticket"))
 

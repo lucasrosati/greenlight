@@ -59,15 +59,16 @@ def read(rec, number, env) -> tuple[str | None, dict | None]:
             and (ref is None or approvals.fits(ref, {"target": {"__typename": str, "oid": str}}) and ref["target"]["__typename"] == "Commit" and approvals.COMMIT.fullmatch(ref["target"]["oid"]))
             and (issue is None or issue == {"__typename": "PullRequest"} or approvals.fits(issue, _ISSUE) and (issue["__typename"], issue["number"]) == ("Issue", number))):
         raise Unanswered("GitHub gave no answer, or an incomplete one")
-    if issue and issue.get("state") == "OPEN" and not _whole_history(issue):
-        raise Unanswered("the history GitHub gives of the Issue does not agree with its state: whether it was reopened cannot be told")
+    if issue and "state" in issue and not _whole_history(issue):
+        raise Unanswered("the history GitHub gives of the Issue contradicts itself or its state: whether it was reopened cannot be told")
     return ref and ref["target"]["oid"], issue
 
 
 def _whole_history(issue) -> bool:
-    """Whether the events of an open Issue say how it came to be open. GitHub can lack some, or be late with them."""
+    """Whether the reopenings name their last one and, when the Issue is open, say how it came to be. GitHub can lack events, or be late with them."""
     last = issue["reopenings"]["nodes"]
-    return issue["lastChange"]["nodes"] == last and len(last) == min(issue["reopenings"]["totalCount"], 1) and issue["stateReason"] in ((None, "REOPENED") if last else (None,))
+    named = len(last) == min(issue["reopenings"]["totalCount"], 1) and all(e["id"].strip() for e in last)
+    return named and (issue["state"] != "OPEN" or issue["lastChange"]["nodes"] == last and issue["stateReason"] in ((None, "REOPENED") if last else (None,)))
 
 
 # ------------------------------------------------------------------------------------------ the text

@@ -9,7 +9,7 @@
 | [0005](0005-separation-of-powers-and-autonomy-gate.md) | Separation of powers, threat model, autonomy gate | Accepted 2026-12-20 (D5) |
 | [0006](0006-lifecycle-and-onboarding-are-independent.md) | Lifecycle and onboarding are independent; eligibility is decided, not stored | Accepted 2026-12-22 (#26) |
 | [0007](0007-project-approval-model.md) | Approval of a project: a signed record in a protected ledger on GitHub | Accepted 2026-12-23 (#33) |
-| [0008](0008-ticket-approval.md) | Approval of a ticket: its own signed record in the same ledger | Accepted 2026-12-23 (#35) |
+| [0008](0008-ticket-approval.md) | Approval of a ticket: its own signed record in the same ledger | Accepted 2026-12-23 (#35, #38) |
 
 "Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
 when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.
