@@ -15,7 +15,7 @@ owner sets it up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), and 
 
 | Requirement | Met when |
 |---|---|
-| `identity` | the checkout is the registered repository, checked now with GitHub, and the identity is not provisional ([#31](https://github.com/lucasrosati/greenlight/issues/31)) |
+| `identity` | the checkout is the registered repository, checked now with GitHub, and the identity is not provisional (#31) |
 | `bootstrap` | no apply or rollback is unfinished |
 | `onboarding` | it is `verified`, and the same check passes on the commit that GitHub gives for the base branch. The files of the checkout do not count |
 | `configuration` | the applied configuration is the one the policy, the profile and the overrides give now |
