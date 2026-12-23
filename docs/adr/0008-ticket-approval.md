@@ -24,7 +24,8 @@ only its last text. So an approval has to name the exact text, and a change that
 - Nothing can be approved yet, as in ADR-0007. B1 verifies approvals with synthetic ledgers and keys only.
 - The new revision of the spec ends every approval; there are none.
 - Checking a box or correcting a typo in an approved Issue needs a new approval.
-- Whether an approval can serve again for an Issue that was closed and reopened is for the phase that takes work: it records the approval of each claim.
+- An Issue that was closed and reopened cannot automatically use again the approval it had before: it needs a new one (owner's decision, 2026-12-23, #38). Nothing enforces this yet. It goes into §7, in a new revision of the
+  spec, and into the core before the first ticket is taken for work.
 - An Issue without the two sections is not a ticket. The Issues this repository has so far are not.
 - `schemas/v1` does not change: the contracts have no field for the approval of a ticket.
 
