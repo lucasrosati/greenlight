@@ -37,7 +37,7 @@ the project, the approval of the ticket and the commit of the ledger they were f
 | `finished` | `finished`: the run did its work. It does not say that the ticket is `DONE` | set by later phases | nothing |
 | `abandoned` | `abandoned`: the run was closed and its work is not done | can be claimed again | nothing |
 
-A history that does not add up is refused as inconsistent: another order of events, two claims at the same time, an open run without its lease, a row of another project or repository. This is not the [Event Journal](spec/v1.md#8-event-journal) (B5), and it writes no events of `schemas/v1`.
+A history that does not add up is refused as inconsistent: another order of events, two claims at the same time, work that was taken again after it was finished under the same approval, an open run without its lease, a row of another project or repository. This is not the [Event Journal](spec/v1.md#8-event-journal) (B5), and it writes no events of `schemas/v1`.
 
 ## Operations
 
@@ -59,7 +59,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 `go_on` accepts the approvals the claim recorded, and no others. A newer one is for the next claim. Any other answer blocks the run for good, also if it is good again later: an approval that ended or was replaced, one that cannot be used now, or no
 answer, such as GitHub not being reachable. That is the rule of the spec for a run. If the approval only could not be used, nothing is said about it: a new claim can use it when that is over.
 
-- An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not, nor if a run of another project saw a newer commit of the ledger meanwhile: nothing is recorded, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
+- An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not, nor if a run of another project saw another commit of the ledger meanwhile: the run stays as it was, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
 - If an answer that blocks cannot be recorded, this process does not go on, whatever it is told later. If the process ends before it is recorded, nobody knows that answer: no effect was started after it, and whoever goes on with the run asks again.
 
 **What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
@@ -68,7 +68,7 @@ answer, such as GitHub not being reachable. That is the rule of the spec for a r
 - **Commits.** The ledger and the base branch have to descend from the last commit of them that a claim or a run was given, when GitHub protected the branch and its whole history was there, whatever the answer was and whatever came of it. An older state of one of them, also a
   good one, is refused. The ledger is of the whole host: what a run of one project has seen of it counts for all.
 
-A closed Issue does not stop a run (its own pull request closes it), and a reopened one does.
+A closed Issue does not stop a run (its own pull request closes it), and a reopened one does. The dependencies are not asked for again: they decided whether the work began.
 
 ## After an interruption
 

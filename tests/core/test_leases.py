@@ -20,11 +20,11 @@ import unittest
 import unittest.mock
 import pathlib
 
-from greenlight_core import approvals, cli, eligibility, identity, ids, leases, policy, registry
+from greenlight_core import approvals, cli, eligibility, identity, ids, intake, leases, policy, registry
 from support import ROOT
 from test_integrity import VALIDATOR
 from test_approval_model import BASE, LEDGER as LEDGER_NODE
-from test_tickets import CLOSED, NODE, Case as TicketCase, reopened
+from test_tickets import CLOSED, NODE, Case as TicketCase, body, issue, reopened
 
 ALIASES = ("api", "tool", "web")
 START = 1_800_000_000
@@ -74,10 +74,10 @@ class Host(unittest.TestCase):
         return policy.digest([kind, alias, issue])
 
     def asking(self, store):
-        def ask(project_id, issue):
+        def ask(project_id, issue, going_on=False):
             rec = store.get(project_id)
             alias = rec["alias"]
-            self.asked.append((alias, issue))
+            self.asked.append((alias, issue, going_on))
             wrong = self.wrong.get(alias, {})
             if isinstance(wrong, Exception):
                 raise wrong
@@ -300,7 +300,7 @@ class Claim(Host):
     def test_the_ledger_is_append_only(self):
         self.claimed()
         with self.at("web") as h, h.store.tx():
-            h._remember({"ended": {OTHER: "synthetic"}, "seen": {}}, h._marks())
+            h._remember({"ended": {OTHER: "synthetic"}, "seen": {}}, h._mark())
         for t in ("claims", "claim_events", "approval_ends", "seen_commits"):
             for change in (f"UPDATE {t} SET project_id = 'x'", f"DELETE FROM {t}", f"INSERT OR REPLACE INTO {t} SELECT * FROM {t}"):
                 with self.subTest(change), self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
@@ -398,6 +398,10 @@ class Claim(Host):
             self.wrong = {"web": {"ticket": OTHER}}  # signed again
             self.assertEqual(h.claim(ids.new_run_id(), 12)[0], "claimed")
         self.assertEqual([r["state"] for r in self.runs()], ["finished", "abandoned", "abandoned", "active"])
+        self.sql("DROP TRIGGER claims_no_update")
+        self.sql("UPDATE claims SET ticket_approval = ? WHERE ticket_approval = ?", self.approval("ticket", "web", 12), OTHER)
+        with self.assertRaisesRegex(registry.InconsistentRecord, "does not add up"):  # nor is a ledger believed in which it was
+            self.runs()
 
 
 class OnePlace(Host):
@@ -668,6 +672,7 @@ class Approvals(Host):
             with self.only("web"):
                 self.assertEqual(h.go_on(run_id), LEDGER_COMMIT)
             self.assertEqual((self.story(run_id), self.run_(run_id)["lease"]["heartbeat_at"]), (["claimed"], stamp(self.clock)))  # and it is a sign of life
+            self.assertEqual(self.asked, [("web", 12, False), ("web", 12, True)])
 
     def test_any_other_answer_blocks_it_for_good(self):
         """Also one that is good again later, a newer approval, and no answer at all (spec §5, "During a run")."""
@@ -735,9 +740,10 @@ class Approvals(Host):
         with self.at("web") as h:
             h.claim(run_id, 12)
             self.wrong = {"web": {"ticket": ("failed", None)}}
-            with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.nothing(), self.assertRaises(sqlite3.OperationalError):
+            with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.assertRaises(sqlite3.OperationalError):
                 h.go_on(run_id)
             self.assertEqual(self.run_(run_id)["state"], "active")
+            self.assertEqual(leases.ended(h.store.db, self.ids["web"]), {self.approval("ticket", "web", 12)})  # what it proved does not wait for that
             self.wrong = {}
             self.asked.clear()
             with self.refused("cannot be finished", leases.Blocked):
@@ -753,7 +759,7 @@ class Approvals(Host):
         """What it proved is not lost with the run. Nor does it take back what another process has seen since."""
         def fail(h, run_id):
             self.wrong, self.heads = {"web": {"ticket": ("failed", None)}}, (str(issue + 1) * 40, "d" * 40)
-            with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.assertRaises(sqlite3.OperationalError):
+            with unittest.mock.patch.object(leases.Holder, "_remember", side_effect=sqlite3.OperationalError("disk I/O error")), self.nothing(), self.assertRaises(sqlite3.OperationalError):
                 h.go_on(run_id)
             self.wrong = {}
 
@@ -767,9 +773,13 @@ class Approvals(Host):
                 fail(h, run_id)
                 if meanwhile:
                     with h.store.tx():
-                        h._remember({"ended": {}, "seen": {"base branch": ["R_web", "e" * 40]}}, h._marks())
-                with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.nothing(), self.assertRaises(sqlite3.OperationalError):
+                        h._remember({"ended": {}, "seen": {"base branch": ["R_web", "e" * 40]}}, h._mark())
+                with self.at("api") as other, self.refused("no run", registry.NotFound):  # it is nobody else's
+                    other.release(run_id, "abandoned")
+                self.assertEqual(leases.ended(h.store.db, self.ids["api"]), frozenset())
+                with unittest.mock.patch.object(leases.Holder, "_event", side_effect=sqlite3.OperationalError("disk I/O error")), self.assertRaises(sqlite3.OperationalError):
                     h.release(run_id, "abandoned")
+                self.assertIn(self.approval("ticket", "web", issue), leases.ended(h.store.db, self.ids["web"]))
                 self.assertIn(run_id, leases._UNRECORDED)
                 self.assertEqual(h.release(run_id, "abandoned")[0], "released")
                 self.assertEqual((self.story(run_id), seen()), (["claimed", "blocked", "abandoned"], ([str(issue + 1) * 40], [("e" if meanwhile else "d") * 40])))  # of the other branch it still counts
@@ -783,7 +793,8 @@ class Approvals(Host):
         def tx(store):
             with real(store):
                 yield
-            raise sqlite3.OperationalError("disk I/O error")
+            if self.story(run_id)[-1] == "blocked":
+                raise sqlite3.OperationalError("disk I/O error")
         with self.at("web") as h:
             h.claim(run_id, 12)
             self.wrong = {"web": {"ticket": ("failed", None)}}
@@ -827,9 +838,9 @@ class Approvals(Host):
             h.claim(ids.new_run_id(), 12)
         self.assertEqual((seen("web"), seen("api")), ((["4" * 40, "5" * 40], ["e" * 40]), (["4" * 40, "5" * 40], ["a" * 40])))
         with self.at("web") as h, h.store.tx():
-            h._remember({"ended": {}, "seen": {"ledger": ["R_another_ledger", "6" * 40]}}, h._marks())
+            h._remember({"ended": {}, "seen": {"ledger": ["R_another_ledger", "6" * 40]}}, h._mark())
             rows = len(self.sql("SELECT * FROM seen_commits"))
-            h._remember({"ended": {}, "seen": {"ledger": [LEDGER, "4" * 40]}}, h._marks())  # back to the first one, that is where it was
+            h._remember({"ended": {}, "seen": {"ledger": [LEDGER, "4" * 40]}}, h._mark())  # back to the first one, that is where it was
             self.assertEqual(len(h.store.db.execute("SELECT * FROM seen_commits").fetchall()), rows + 1)
         self.assertEqual((seen("web", "R_another_ledger"), seen("web")), ((["6" * 40], ["e" * 40]), (["4" * 40, "5" * 40], ["e" * 40])))
 
@@ -892,10 +903,24 @@ class Approvals(Host):
                 h.claim(ids.new_run_id(), 12)
             self.assertEqual(len(self.runs()), 1)
 
+            def the_same():
+                with self.at("api") as h:
+                    self.during = lambda: None
+                    self.assertRaises(registry.RegistryError, h.claim, ids.new_run_id(), 12)
+
+            def another_ledger():
+                with self.store() as s, leases.holding(s, "api", None) as api, s.tx():
+                    api._remember({"ended": {}, "seen": {"ledger": ["R_another_ledger", "9" * 40]}}, api._mark())
+            for self.during in (the_same, another_ledger):  # it was compared with the first one, and the other is none of its own
+                self.heads, self.wrong = ("7" * 40, COMMIT), {"api": {"issue": "failed"}}
+                run_id = ids.new_run_id()
+                self.assertEqual(h.claim(run_id, 14)[0], "claimed")
+                h.release(run_id, "abandoned")
+
             def its_own_branch():
                 with self.store() as s, leases.holding(s, "api", None) as api, s.tx():
-                    api._remember({"ended": {}, "seen": {"base branch": ["R_api", "d" * 40]}}, api._marks())
-            self.during = its_own_branch  # that is nobody else's
+                    api._remember({"ended": {}, "seen": {"base branch": [LEDGER, "d" * 40]}}, api._mark())
+            self.during = its_own_branch  # that is nobody else's, not even if it is another branch of the repository of the ledger
             self.assertEqual(h.claim(ids.new_run_id(), 12)[0], "claimed")
 
     def test_a_run_that_goes_on(self):
@@ -1154,7 +1179,7 @@ class Interrupted(Host):
                     others = {a: self.rows(self.ids[a]) for a in ("api", "tool")}
                     said = self.child(name, action, n, again)
                     if said is not None and said[0] is None:
-                        self.assertEqual(said[1:], [n - 1, 2 if name in ("claim", "ask", "resume") else 1])  # every point was one round; what was found out is written before the rest
+                        self.assertEqual(said[1:], [n - 1, 2 if name in ("claim", "ask", "resume", "block") else 1])  # every point was one round; what was found out is written before the rest
                         break
                     with self.subTest(name, action=action, n=n, again=again):
                         self.assertEqual(said and said[0], None if action == "kill" else "disk I/O error")
@@ -1163,7 +1188,7 @@ class Interrupted(Host):
                         with self.at("api") as h:  # and the host has its place again
                             self.assertEqual(h.claim(ids.new_run_id(), 1)[0], "claimed")
                 points[name] = n - 1
-        self.assertEqual(points, {"claim": 9, "beat": 3, "ask": 6, "resume": 7, "block": 5, "reconcile": 4, "finish": 4, "abandon": 4})  # after each statement, before and after the commit
+        self.assertEqual(points, {"claim": 9, "beat": 3, "ask": 6, "resume": 7, "block": 7, "reconcile": 4, "finish": 4, "abandon": 4})  # after each statement, before and after the commit
 
     def recover(self, story, again):
         """What is there is the state before the operation or the one after it, and it can be brought to its end from both."""
@@ -1245,6 +1270,21 @@ class Whole(TicketCase):
             with leases.holding(s, "alpha", functools.partial(cli._evaluate, s.db, self.home, VALIDATOR, cli.load_roots(self.home, env), env)) as h, self.assertRaisesRegex(registry.RegistryError, "REGISTERED, not READY"):
                 h.claim(ids.new_run_id(), 12)
         self.assertEqual(self.runs(), [])
+
+    def test_a_run_does_not_ask_for_its_dependencies_again(self):
+        """They decide whether work begins (#41 is about what changes later). A question that is not needed cannot fail either."""
+        merged = {"id": "PR_3", "merged": True, "baseRefName": "main", "baseRepository": {"id": NODE}, "mergeCommit": {"oid": self.head()}}
+        self.say(issue(3, **{**CLOSED, "closedByPullRequestsReferences": {"totalCount": 1, "nodes": [merged]}}), body=body(depends="- #3"), userContentEdits={"totalCount": 1})
+        self.publish_ticket(self.ticket_draft(2, self.given["ticket"]))
+        run_id = ids.new_run_id()
+        with self.at() as h:
+            h.claim(run_id, 12)
+            self.say(issue(3))  # open again
+            with unittest.mock.patch.object(intake, "dependencies", side_effect=OSError("no more processes")):
+                h.go_on(run_id)
+            h.release(run_id, "abandoned")
+            with self.assertRaisesRegex(registry.RegistryError, "#3 is open"):
+                h.claim(ids.new_run_id(), 12)
 
     def test_an_issue_reopened_while_the_run_was_interrupted(self):
         """#38: what ended the approval is the reopening, and a new one is for a new claim."""

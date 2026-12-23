@@ -619,10 +619,10 @@ def _onboarded(rec, commit, env, tmp):
     return eligibility.Found(wrong, [*incomplete, *(f"{path} cannot be read" for path in unread)])
 
 
-def _evaluate(conn, home, validator, roots, env, ref, number):
+def _evaluate(conn, home, validator, roots, env, ref, number, going_on=False):
     """(record, whether work could be taken for one Issue now and why not, how to read the policy and the overrides once more).
 
-    What `tickets check` prints, and what leases.py asks before work is taken and before it goes on.
+    What `tickets check` prints, and what leases.py asks before work is taken and, `going_on`, during a run: its dependencies decided whether it began.
     """
     unseen = eligibility.Found((), ["not looked at: the identity of the project is not proved"])
     found, commit, issue, ticket = dict.fromkeys(("onboarding", "issue", "dependencies"), unseen), None, None, None
@@ -644,7 +644,7 @@ def _evaluate(conn, home, validator, roots, env, ref, number):
                 found["onboarding"] = _onboarded(rec, commit, env, tmp)
                 ticket, problems = intake.facts(issue, rec["repo"]["node_id"])
                 found["issue"] = eligibility.Found(problems)
-                found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems else eligibility.Found((), ["not looked at: it is not a ticket"])
+                found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems and not going_on else eligibility.Found((), ["not looked at: " + ("it is not a ticket" if problems else "the work has begun")])
         given = eligibility.sources()
         if given:  # what this host has seen before
             ledger, base = leases.seen(conn, rec["project_id"], given.ledger.node_id)
