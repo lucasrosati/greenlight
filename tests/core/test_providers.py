@@ -278,6 +278,7 @@ class Attempt(Sessions):
                 for wrong in (0, 3, -1):
                     with self.assertRaisesRegex(ValueError, "is number 2"):
                         self.do(h, run_id, wrong)
+            shutil.rmtree(self.artifacts(run_id))  # what was proved and settled is not asked for again
             h.release(run_id, "finished")
             self.assertEqual(self.do(h, run_id, 1, prompt)[0], "unchanged")
 
@@ -702,9 +703,9 @@ class Limits(Sessions):
     def test_a_large_file(self):
         """The kernel keeps every file of a session small, whoever writes it."""
         with self.working() as (h, run_id, where), unittest.mock.patch.object(attempts, "FILE", 50_000):
-            a = self.do(h, run_id, 1, self.says(claude(), "bash -c 'head -c 3000000 /dev/zero > code/big'; echo $? > $HOME/how", "ulimit -f unlimited || echo no > $HOME/more", "ulimit -Hc > $HOME/core"))[1]
+            a = self.do(h, run_id, 1, self.says(claude(), "bash -c 'head -c 3000000 /dev/zero > code/big'; echo $? > $HOME/how", "ulimit -Hf > $HOME/most", "ulimit -Hc > $HOME/core"))[1]
             self.assertEqual((a["end"]["outcome"], (where / "code/big").stat().st_size), ("done", 50_000))
-            self.assertEqual([(self.worker_home / n).read_text().strip() for n in ("how", "more", "core")], [str(128 + signal.SIGXFSZ), "no", "0"])
+            self.assertEqual([(self.worker_home / n).read_text().strip() for n in ("how", "most", "core")], [str(128 + signal.SIGXFSZ), str(50_000 // 1024), "0"])  # and nobody can raise it
 
     def test_no_room_on_the_disk(self):
         """It is asked for before anything begins. Nothing is recorded, so it can be tried again."""
@@ -1019,6 +1020,13 @@ supervisor.follow = follow
                 self.do(h, run_id, 2, self.says(claude(), f"{AWAY} $HOME/pid"))
             self.finish(self.pid())
             self.assertEqual(h.confirm(run_id, "I looked"), ["2"])
+            attempts.settle(h, run_id, self.env)
+            h.release(run_id, "abandoned")
+            self.new_approval()
+        with self.working() as (h, run_id, _):
+            with self.supervised_with(BLIND), self.assertRaises(leases.Alive):  # nor does it say anything of the first one of another run
+                self.do(h, run_id, 1, self.says(claude(), f"{AWAY} $HOME/pid"))
+            self.finish(self.pid())
         for change in ("UPDATE confirmations SET reason = 'x'", "DELETE FROM confirmations", "INSERT OR REPLACE INTO confirmations SELECT * FROM confirmations", "INSERT OR REPLACE INTO confirmations SELECT NULL, run_id, project_id, session, 'x', actor, recorded_at FROM confirmations"):
             with self.subTest(change), self.nothing(), self.assertRaisesRegex(registry.sqlite3.IntegrityError, "append-only"):
                 self.sql(change)
@@ -1068,6 +1076,7 @@ supervisor.follow = follow
         self.watcher = watcher
         return run_id
 
+    new_approval = Attempt.new_approval
     WORK = "echo mine > code/a.txt; echo $$ > $HOME/pid; exec sleep 60"
 
     def test_greenlight_is_gone(self):

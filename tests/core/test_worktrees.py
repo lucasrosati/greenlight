@@ -297,7 +297,8 @@ class Create(Repositories):
         """It is asked for before anything is copied: the history and the files, twice, and what always stays free."""
         with self.working(made=False) as (h, run_id, where):
             need = worktrees._needs(h, self.tmp / "dev/web", self.bases["web"], self.env)
-            self.assertGreaterEqual(need, len("web 2\n") + len("#!/bin/sh\n") + len("*.log\n") + len("*.txt text filter=evil diff=evil\n"))
+            files = len("web 2\n") + len("#!/bin/sh\n") + len("*.log\n") + len("*.txt text filter=evil diff=evil\n") + len("code/a.txt")  # and the link
+            self.assertEqual(need, int(self.git("rev-list", "--disk-usage", "--objects", self.bases["web"], cwd=self.tmp / "dev/web")) + files)
             free = statefiles.SPARE + 2 * need
             with unittest.mock.patch.object(statefiles, "free", lambda _: free - 1), self.refused("no room on the disk", worktrees.WorktreeError):
                 worktrees.create(h, run_id, self.env)
