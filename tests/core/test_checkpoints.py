@@ -616,17 +616,42 @@ class Resume(Runs):
 
     program = test_providers.Limits.program
 
-    def test_another_configuration_right_before_the_session(self):
-        """The approvals were found, and the configuration is changed before the attempt is recorded."""
-        with self.working() as (h, run_id, _):
-            def going_on(*a, real=checkpoints.going_on):
-                commit = real(*a)
-                self.limit(max_attempts=2)
-                return commit
-            with unittest.mock.patch.object(checkpoints, "going_on", going_on), self.assertRaisesRegex(registry.RegistryError, "not the one of the claim"):
-                self.implement(h, run_id)
-            self.assertEqual(attempts.of(h.store.db, run_id), [])
-        self.assertFalse((self.worker_home / "argv").exists())
+    def test_what_changes_right_before_the_session(self):
+        """AC5: the approvals were found, the worktree is looked at once more, and only then the attempt is recorded. What is asked for again finds what is so now."""
+        def another_ledger():
+            before, self.heads = self.heads, ("5" * 40, self.heads[1])
+            with self.at("api") as h, self.assertRaises(leases.Held):  # what it has seen counts, also if it gets no place
+                h.claim(ids.new_run_id(), 12)
+            self.heads = before
+
+        def doctor():
+            with self.store() as s:
+                s.record_doctor(s.get("web"), ["synthetic"])
+        whole = self.saved()
+        for what, change, words in (("the ledger", another_ledger, "seen of the ledger changed"), ("the project", doctor, "the project changed"), ("its configuration", lambda: self.limit(max_attempts=2), "not the one of the claim")):
+            with self.subTest(what):
+                self.restore(whole)
+                run_id = self.crashed("echo x >> $HOME/times", WORK)
+                (self.place(run_id) / "code/a.txt").write_text("by hand\n")
+                looks = []
+
+                def looked(*a, real=attempts._not_again):
+                    looks.append(real(*a))
+                    if len(looks) == 2:  # the one after the approvals
+                        change()
+                with self.at("web") as h:
+                    self.assertEqual(self.next(h, run_id)["next"], "implement")
+                    with unittest.mock.patch.object(attempts, "_not_again", looked), self.assertRaisesRegex(registry.RegistryError, words):
+                        self.implement(h, run_id, "echo x >> $HOME/times", number=2)
+                    self.assertEqual((len(looks), len(attempts.of(h.store.db, run_id))), (2, 1))
+                    if what == "the ledger":  # it was a revocation
+                        self.wrong = {"web": {"ticket": ("failed", None)}}
+                        with self.assertRaises(leases.Blocked):
+                            self.implement(h, run_id, number=2)
+                        self.wrong = {}
+                    h.release(run_id, "abandoned")
+                self.assertEqual((self.worker_home / "times").read_text(), "x\n")
+                (self.worker_home / "times").unlink()
 
     def test_a_checkpoint_that_is_stale(self):
         """AC6, AC7: somebody changed the work after it was written down. It proves nothing any more, and what they did stays."""

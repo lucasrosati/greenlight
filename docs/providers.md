@@ -30,7 +30,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 2. There is room: on the disks, and by `LOAD_CHECK`.
 3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at. What is in it can be said by a checkpoint, and if the attempt before it implemented the ticket and the work is as it was left, there is no other one ([checkpoints.md](checkpoints.md#how-a-run-goes-on)).
 4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)). That takes its time, so after the first attempt the work is looked at once more: if somebody put it back as it was left, there is no other one either.
-5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed, only if the configuration is still the one of the claim.
+5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed, only if the project is still as it was when the approvals were found, configured as in the claim, and no other project has seen another commit of the ledger since. If not, nothing starts, and it is asked again.
 6. The session runs. Every 30 seconds the lease gets its heartbeat.
 7. When it is proved that nothing is left of what it started, its end is recorded. If it implemented the ticket, its checkpoint is written in the same transaction.
 
