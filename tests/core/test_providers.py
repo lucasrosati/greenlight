@@ -130,6 +130,7 @@ class Answers(unittest.TestCase):
 
 # A supervisor that sees nobody but the program that it started, and somebody who does not have its mark: that one got away
 BLIND = "supervisor.follow = lambda known, now, *_: {**known, 'pids': {p: s for p, s in known['pids'].items() if p in now}, 'sessions': {}}"
+HELPLESS = "supervisor.end = lambda *_: False"  # and one that can end nobody
 AWAY = "/usr/bin/env -i /bin/sleep 60 & echo $! >"
 PROVIDER = """\
 #!/bin/bash
@@ -155,7 +156,7 @@ class Sessions(Repositories):
         self.worker = providers.Worker(str(program), {"HOME": str(self.worker_home), "PATH": f"{os.path.dirname(GIT)}:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PY": PYTHON,
                                                      **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "a worker"), ("EMAIL", "worker@example.invalid"))}})
         self.workers = {self.implementer: self.worker}
-        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (supervisor, "PATIENCE", 0.5), (attempts, "LOOK", 0.1), (statefiles, "SPARE", 1 << 30), (attempts, "DISK", 4 << 30)):
+        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (supervisor, "PATIENCE", 20), (attempts, "LOOK", 0.1), (statefiles, "SPARE", 1 << 30), (attempts, "DISK", 4 << 30)):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -229,11 +230,14 @@ class Sessions(Repositories):
                 p.kill()  # a child that nobody has waited for keeps its number
                 p.wait()
 
+    @contextlib.contextmanager
     def supervised_with(self, change):
-        """The supervisor, with something in it that is not as it should be."""
+        """The supervisor, with something in it that is not as it should be. If it can prove nothing with that, it gives up soon."""
         code = supervisor.command()
         code[5] = code[5].replace("supervisor.main()", f"{change}; supervisor.main()")
-        return unittest.mock.patch.object(supervisor, "command", lambda: code)
+        grace, patience = (0.3, 0.2) if change in (BLIND, HELPLESS) else (supervisor.GRACE, supervisor.PATIENCE)
+        with unittest.mock.patch.object(supervisor, "command", lambda: code), unittest.mock.patch.object(supervisor, "GRACE", grace), unittest.mock.patch.object(supervisor, "PATIENCE", patience):
+            yield
 
     def gone(self, pid, wait=10):
         until = time.monotonic() + wait
@@ -626,14 +630,14 @@ class Limits(Sessions):
 
     def test_what_does_not_want_to_end(self):
         """It is asked first, and then killed, with all that it started."""
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 3, "tokens": None, "cents": None}):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 2, "tokens": None, "cents": None}):
             a = self.do(h, run_id, 1, "trap 'echo asked >> $HOME/asked' TERM; sleep 60 & echo $! > $HOME/pid; while true; do sleep 0.1; done")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"]), ("timed-out", -9))
             self.assertEqual((self.worker_home / "asked").read_text(), "asked\n")  # once
             self.assertFalse(self.alive(self.pid()))
 
     def test_it_ends_well_when_it_is_asked(self):
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 3, "tokens": None, "cents": None}):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 2, "tokens": None, "cents": None}):
             a = self.do(h, run_id, 1, f"trap 'echo kept > code/a.txt; exit 0' TERM\n{self.says(claude(), after='')}while true; do sleep 0.1; done")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["work"]["changed"]), ("timed-out", 0, 1))
 
@@ -777,7 +781,7 @@ class Limits(Sessions):
             for n, free, outcome in ((1, (1 << 30) - 1, "interrupted"), (2, (5 << 30) - 1, "interrupted"), (3, 5 << 30, "done")):  # less than is spared; more gone than a session may take; and as much as it may
                 says.write_text(str(9 << 30))
                 with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read())"), unittest.mock.patch.object(supervisor, "GRACE", 60):
-                    a = self.do(h, run_id, n, self.says(claude(), f"trap '' TERM; echo {n} > code/mine; echo {free} > $HOME/new; mv $HOME/new $HOME/free", after="exec sleep 1.5"))[1]
+                    a = self.do(h, run_id, n, self.says(claude(), f"trap '' TERM; echo {n} > code/mine; echo {free} > $HOME/new; mv $HOME/new $HOME/free", after="exec sleep 0.8"))[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("interrupted", "the disk was getting full", -9) if outcome != "done" else ("done", "", 0))
                 self.assertEqual((where / "code/mine").read_text(), f"{n}\n")
 
@@ -909,7 +913,7 @@ class Children(Sessions):
     def test_whoever_cannot_be_ended(self):
         """A program of another user, for example. Nobody waits for ever, the lease stays, and it is named."""
         with self.working() as (h, run_id, _):
-            with self.supervised_with("supervisor.end = lambda *_: False"), self.assertRaisesRegex(leases.Alive, "still alive"):
+            with self.supervised_with(HELPLESS), self.assertRaisesRegex(leases.Alive, "still alive"):
                 self.do(h, run_id, 1, self.says(claude(), "sleep 60 & echo $! > $HOME/pid"))
             alive = str(self.pid())
             with self.nothing():
@@ -1296,7 +1300,7 @@ class Supervisor(unittest.TestCase):
         self.addCleanup(os.close, where)
         for name, since, sure in (("a", 0, True), ("b", 1, False)):
             change = f"real, looks = supervisor.table, []; supervisor.table = lambda: looks.append(1) or {{**real(), **({{4000001: (None,) * 5}} if len(looks) > {since} else {{}})}}"
-            self.assertEqual(self.start(tmp / name, where, change=change).wait(20), 0)
+            self.assertEqual(self.start(tmp / name, where, change=change, grace=0.3, patience=20 if sure else 0.2).wait(20), 0)
             self.assertEqual(json.loads((tmp / f"{name}.processes").read_text())["over"], sure)
 
     def test_the_system_itself_never_belongs_to_it(self):
@@ -1361,10 +1365,10 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        ends = "import os, time; real, until = os.waitpid, time.monotonic() + 3; supervisor.os.waitpid = lambda *a: (4000001, 0) if time.monotonic() < until else real(*a)"
-        self.assertEqual(self.start(tmp / "a", where, change=ends, argv=["/bin/sleep", "60"], timeout_s=1).wait(20), 0)
+        ends = "import os, time; real, until = os.waitpid, time.monotonic() + 2; supervisor.os.waitpid = lambda *a: (4000001, 0) if time.monotonic() < until else real(*a)"
+        self.assertEqual(self.start(tmp / "a", where, change=ends, argv=["/bin/sleep", "60"], timeout_s=0.5).wait(20), 0)
         end = json.loads((tmp / "a.end").read_text())
-        self.assertEqual((end["why"], end["duration_ms"] < 2000), ("timed-out", True))
+        self.assertEqual((end["why"], end["duration_ms"] < 1500), ("timed-out", True))
 
     def test_a_system_that_cannot_end_only_one(self):
         """Then nothing is started."""
@@ -1382,7 +1386,7 @@ class Supervisor(unittest.TestCase):
         s = subprocess.Popen(code, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.wait)
         self.addCleanup(s.stdin.close)
-        job = {"files": str(files), "mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
+        job = {"files": str(files), "mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 20, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
         s.stdin.write(json.dumps({**job, **other}).encode() + b"\n")
         s.stdin.flush()
         return s
@@ -1393,9 +1397,9 @@ class Supervisor(unittest.TestCase):
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
         blind = "real, looks = supervisor.table, []; supervisor.table = lambda: looks.append(1) or (real() if {} else int('no table'))"
-        self.assertEqual(self.start(tmp / "a", where, change=blind.format("len(looks) != 3"), argv=["/bin/sleep", "2"]).wait(20), 0)
+        self.assertEqual(self.start(tmp / "a", where, change=blind.format("len(looks) != 3"), argv=["/bin/sleep", "1.2"]).wait(20), 0)
         self.assertEqual((json.loads((tmp / "a.end").read_text())["why"], json.loads((tmp / "a.processes").read_text())["over"]), ("exited", True))
-        self.assertEqual(self.start(tmp / "b", where, change=blind.format("len(looks) < 3"), argv=["/bin/sleep", "30"]).wait(20), 0)
+        self.assertEqual(self.start(tmp / "b", where, change=blind.format("len(looks) < 3"), argv=["/bin/sleep", "30"], grace=0.5, patience=0.5).wait(20), 0)
         end = json.loads((tmp / "b.end").read_text())
         self.assertEqual((end["why"], end["exit"], json.loads((tmp / "b.processes").read_text())["over"]), ("not-seen", -signal.SIGTERM, supervisor.LINUX))  # on Linux, that it has no child left is a proof
 
@@ -1506,7 +1510,7 @@ class Supervisor(unittest.TestCase):
         files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": [PYTHON, "-I", "-S", "-c", f"import os, time\nif os.fork() == 0:\n    os.closerange(0, 256)\n    time.sleep(1.5)\n    os.close(os.open('{tmp}/ran', os.O_CREAT))"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": [PYTHON, "-I", "-S", "-c", f"import os, time\nif os.fork() == 0:\n    os.closerange(0, 256)\n    time.sleep(0.8)\n    os.close(os.open('{tmp}/ran', os.O_CREAT))"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())
@@ -1516,7 +1520,7 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        job = {"mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
+        job = {"mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 20, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
 
         def start(**other):
             s = subprocess.Popen(supervisor.command(), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
