@@ -223,13 +223,13 @@ def settle(h, run_id, env) -> dict | None:
     if not made or made[-1]["end"]:
         return made[-1] if made else None
     h.quiet(run_id)
-    outcome, result, git = _end(h, run, made[-1], env)
+    outcome, result, proof = _end(h, run, made[-1], env)
     checkpoints.of(h.store, run, made)  # what is there has to add up
     with h._tx():
         h.store.db.execute("INSERT INTO attempt_ends VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, made[-1]["number"], outcome, strictjson.dumps(result), ids.now()))
         now = of(h.store.db, run_id)
         if checkpoints.implements(now[-1]):
-            checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", git)
+            checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", proof)
     return of(h.store.db, run_id)[-1]
 
 
@@ -248,10 +248,11 @@ def _told(files) -> dict | None:
     return None
 
 
-def _end(h, run, a, env) -> tuple[str, dict, dict | None]:
-    """(its outcome, everything else there is to know, the `git` of a checkpoint if it is done). It is only "done" if everybody who can tell says so. Every text in it is one that is known here."""
-    provider, said, work, git = a["provider"], None, None, None
-    end = _told(_place(h, run["run_id"]) / str(a["number"]))
+def _end(h, run, a, env) -> tuple[str, dict, worktrees.Evidence | None]:
+    """(its outcome, everything else there is to know, what its worktree is evidence of if it is done). It is only "done" if everybody who can tell says so. Every text in it is one that is known here."""
+    provider, said, work, proof = a["provider"], None, None, None
+    files = _place(h, run["run_id"]) / str(a["number"])
+    end = _told(files)
     with contextlib.suppress(LookupError, TypeError, ValueError):
         said = providers.told(provider, end["said"])
     if end is None:
@@ -270,9 +271,16 @@ def _end(h, run, a, env) -> tuple[str, dict, dict | None]:
     if None in counts.values() and outcome == "done":
         outcome, reason = "failed", "it had a budget, and does not say what it used"
     try:
+        later = outcome == "done" and worktrees.changed_after(h, run, os.stat(f"{files}.end").st_ctime_ns)  # before git looks there
         work = worktrees.look(h, run, env)
-        git = worktrees.evidence(h, run, env) if outcome == "done" else None
+        proof = worktrees.evidence(h, run, env) if outcome == "done" else None
+        if later:  # Greenlight was gone meanwhile, and nobody can say whose work it is
+            outcome, reason = "interrupted", "its work was changed after it ended, and before that was written down"
+        elif proof and not proof.own:
+            outcome, reason = "failed", "its work is not on the branch of the run"
+    except worktrees.Unavailable:
+        raise  # that is no answer: it is asked again, and until then the attempt has no end
     except worktrees.WorktreeError:  # why is for whoever looks there: it can name what the worker made
         outcome, reason = ("failed", "its worktree cannot be used") if outcome == "done" else (outcome, f"{reason}, and its worktree cannot be used")
     return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns,
-                     "usage": used, "over": over, "work": work, "printed": end and end["printed"]}, git
+                     "usage": used, "over": over, "work": work, "printed": end and end["printed"]}, proof

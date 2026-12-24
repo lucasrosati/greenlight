@@ -21,7 +21,7 @@ shares the branches, the hooks and the configuration of that repository with the
 |---|---|---|---|
 | `create(run_id)` | the process that has the lease of that run, now and in time | asks whether the disk has room for twice what it needs, and 10 GiB more, and does nothing if not. Builds it next to its place, checks that it is the commit of the claim and nothing else, writes down which directory it is and a digest of all that is in it, gives it its name, and records it as `ready` | checks the one that is there |
 | `use(run_id)` | the same | says where it is, and what there is in it: the head, the commit of its branch, the commits since the claim, and how many files are changed or were added. No name and no content | looks again |
-| `remove(run_id)` | the process at work on the project, for a run that is closed | deletes it, only if it is exactly as it was made | nothing |
+| `remove(run_id)` | the process at work on the project, for a run that is closed | writes down that the run was interrupted or blocked, if nobody has ([checkpoints.md](checkpoints.md#when-one-is-written)). Then deletes it, only if it is exactly as it was made | nothing |
 
 - **One that is not provably the one of the run is not used.** It has to be the directory that Greenlight made (its inode), so a copy is not it. Its branch has to be there, and what is checked out and that branch have to come from the commit of the claim. If it is gone, it is not made again: nobody knows what was in it. The run can still be abandoned.
 - **Something else in its place** is neither used nor touched, also when it has the same content. An interruption can leave a worktree with its name and not recorded as `ready`: it is accepted if it is the directory that was written down, exactly as it was made.

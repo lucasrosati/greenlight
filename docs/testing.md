@@ -178,7 +178,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
 |---|---|---|---|---|
-| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), `test_checkpoints` (new), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 451 | 366 s, 409 s | 132 s, 138 s |
+| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), `test_checkpoints` (new), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 458 | 366 s, 409 s | 132 s, 138 s |
 | 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 411 s, 488 s | 151 s, 183 s |
 | 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 448 s, 495 s | 151 s, 175 s |
 

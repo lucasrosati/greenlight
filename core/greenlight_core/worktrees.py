@@ -11,11 +11,13 @@ What is in a worktree was written by a worker. No program that its git configura
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import pathlib
 import stat
 import tempfile
+import typing
 
 from . import executables, gitio, onboarding, paths, registry, statefiles
 
@@ -28,6 +30,17 @@ _FAILURES = (gitio.GitError, executables.ProgramError, OSError)
 
 class WorktreeError(registry.RegistryError):
     """The worktree is not there, or not provably the one of this run. It is not used, and nothing in it is touched."""
+
+
+class Unavailable(WorktreeError):
+    """It could not be looked at now, because of this computer and not of what is in it. So nothing is known of it, and it can be asked again."""
+
+
+_OF_THE_COMPUTER = (errno.EIO, errno.ENOSPC, errno.EDQUOT, errno.ENFILE, errno.EMFILE, errno.ENOMEM)
+
+
+def _unexamined(e) -> WorktreeError:
+    return (Unavailable if isinstance(e, OSError) and e.errno in _OF_THE_COMPUTER else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
 
 
 def _why(e) -> str:
@@ -87,7 +100,7 @@ def _identity(where, env) -> str:
         others = "\0".join(sorted(s for s in settings if not s.startswith(("user.name\n", "user.email\n"))))
         return f"{os.lstat(where).st_ino} {hashlib.sha256(others.encode('utf-8', 'surrogateescape')).hexdigest()}"
     except (paths.PathError, *_FAILURES) as e:
-        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
+        raise _unexamined(e) from None
 
 
 def _about(fd) -> bytes:
@@ -108,7 +121,7 @@ def _abouts(where) -> list[bytes]:
         os.close(index)
 
 
-def _inventory(where) -> dict:
+def _inventory(where, inside=True) -> dict:
     """{name: (mode, when anything about it was changed last, what is inside)} of everything that is in it. The system sets that time, also when only an attribute, an owner or a date
     changes, and nobody can set it back."""
     out, where = {}, os.fsencode(where)
@@ -118,13 +131,13 @@ def _inventory(where) -> dict:
     for at, dirs, names in os.walk(where, onerror=failed):
         dirs.sort()
         for path_ in (os.path.join(at, n) for n in sorted((*dirs, *names))):
-            name, st, inside = os.path.relpath(path_, where), os.lstat(path_), b""
-            if stat.S_ISREG(st.st_mode):
+            name, st, its = os.path.relpath(path_, where), os.lstat(path_), b""
+            if inside and stat.S_ISREG(st.st_mode):
                 with open(path_, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
-                    inside = hashlib.file_digest(f, "sha256").digest()
+                    its = hashlib.file_digest(f, "sha256").digest()
             elif stat.S_ISLNK(st.st_mode):
-                inside = os.readlink(path_)
-            out[name] = st.st_mode, st.st_ctime_ns, inside
+                its = os.readlink(path_)
+            out[name] = st.st_mode, st.st_ctime_ns, its
     return out
 
 
@@ -153,19 +166,20 @@ def _check(where, made, env):
         raise WorktreeError("its git configuration is not the one it was made with")
 
 
-def _entries(h, where, commit, env) -> tuple[list, list]:
-    """What is not as in the commit, as `git status` says it, and what is staged, as `git diff-index --raw` says it. The first with an index of its own: the one that is there can hide a change.
+def _entries(h, where, commit, env) -> tuple[list, list, list]:
+    """What is not as in the commit, as `git status` says it, what is staged, as `git diff-index --raw` says it, and the submodules of the commit. The first with an index of its own: the one that is
+    there can hide a change.
     It has names in it that a worker gave, so it is next to the worktree, and stays there if this process is killed."""
     with tempfile.TemporaryDirectory(prefix=f".{where.name}.looking-", dir=where.parent) as tmp:
         if (free := statefiles.free(tmp)) < 4 * LISTING:
-            raise WorktreeError(f"there is no room on the disk to look at a worktree: {free} bytes are free")
+            raise Unavailable(f"there is no room on the disk to look at a worktree: {free} bytes are free")
         limits = {"most": LISTING, "spool": tmp, "GIT_INDEX_FILE": f"{tmp}/index"}
-        _git(h, where, ["ls-tree", "-r", "-z", "--name-only", commit], env, **limits)  # a worker can make a tree without end: this one stops at the limit, and read-tree would first have all of it in memory
+        files = _git(h, where, ["ls-tree", "-r", "-z", commit], env, **limits).split(b"\0")  # a worker can make a tree without end: this one stops at the limit, and read-tree would first have all of it in memory
         _git(h, where, ["read-tree", commit], env, **limits)
         # a submodule is a repository with a configuration of its own: git does not look into it
         entries = _git(h, where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **limits).split(b"\0")[:-1]
         del limits["GIT_INDEX_FILE"]
-        return entries, _git(h, where, ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", commit], env, **limits).split(b"\0")[:-1]
+        return entries, _git(h, where, ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", commit], env, **limits).split(b"\0")[:-1], [f.partition(b"\t")[2] for f in files if f.startswith(b"160000 ")]
 
 
 def _files(entries) -> tuple[int, int]:
@@ -240,8 +254,8 @@ def look(h, run, env) -> dict:
     return _look(h, run, env)[0]
 
 
-def _look(h, run, env) -> tuple[dict, list, list]:
-    """look(), and the two lists of _entries() that it is made of."""
+def _look(h, run, env) -> tuple[dict, tuple]:
+    """look(), and the _entries() that it is made of."""
     where, base, (status, made) = path(h.store, run), run["base_commit"], _last(h, run)
     if status != "ready":
         raise WorktreeError(f"{run['run_id']} has no worktree")
@@ -250,46 +264,84 @@ def _look(h, run, env) -> tuple[dict, list, list]:
         head, its = (_git(h, where, ["rev-parse", "--verify", f"{ref}^{{commit}}"], env).decode().strip() for ref in ("HEAD", f"refs/heads/{branch(run)}"))
         if any(_git(h, where, ["rev-list", "--max-count=1", base, "--not", c], env) for c in (head, its)):
             raise WorktreeError("the work in it does not come from the commit of the claim")
-        entries, staged = _entries(h, where, head, env)
-        changed, added = _files(entries)
-        return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}, entries, staged
+        entries = _entries(h, where, head, env)
+        changed, added = _files(entries[0])
+        return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}, entries
     except WorktreeError:
         raise
     except _FAILURES as e:
-        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
+        raise _unexamined(e) from None
 
 
-def _inside(where, name) -> bytes:
-    """The mode of a file as git would have it, and the digest of what is in it. Of a file that is gone, or that a directory took the place of, there is neither."""
-    at = os.path.join(os.fsencode(where), name)
-    if not os.path.lexists(at) or stat.S_ISDIR((st := os.lstat(at)).st_mode):
-        return b"- -"
-    if stat.S_ISLNK(st.st_mode):
-        return b"120000 " + hashlib.sha256(os.readlink(at)).hexdigest().encode()
-    with open(at, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
-        return (b"100755 " if st.st_mode & 0o100 else b"100644 ") + hashlib.file_digest(f, "sha256").hexdigest().encode()
+def _inside(fd, name) -> tuple[bytes, bytes]:
+    """The mode of a file of a worktree as git would have it, and the digest of what is in it. Of one that is gone, or that something else took the place of, there is neither: also if a link took the
+    place of a directory that it was in, wherever that leads."""
+    *way, last = name.split(b"/")
+    with contextlib.ExitStack() as held:
+        try:
+            for part in way:
+                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                held.callback(os.close, fd)
+            st = os.lstat(last, dir_fd=fd)
+            if stat.S_ISLNK(st.st_mode):
+                return b"120000", hashlib.sha256(os.readlink(last, dir_fd=fd)).hexdigest().encode()
+            if stat.S_ISREG(st.st_mode):
+                its = os.open(last, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with open(its, "rb") as f:
+                    return b"100755" if st.st_mode & 0o100 else b"100644", hashlib.file_digest(f, "sha256").hexdigest().encode()
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+    return b"-", b"-"
 
 
-def evidence(h, run, env) -> dict:
-    """The `git` of a checkpoint (spec §9.3): its commits, and digests and counts of what is not committed. No name and no content is in it, and nothing in the worktree changes.
+class Evidence(typing.NamedTuple):
+    """What a checkpoint says of a worktree. No name and no content of a file is in it."""
+    git: dict  # as the contract has it (spec §9.3)
+    own: bool  # whether what is checked out is the branch of the run
+    fingerprint: str  # of all that was looked at, also what the contract has no place for: modes of new files, and `own`
 
-    Any other work has another digest, also when the head, the counts, the sizes and the dates are the same.
-    """
-    where, (seen, entries, staged), said = path(h.store, run), _look(h, run, env), dict.fromkeys(("diff_sha256", "untracked_sha256"))
+
+def _digest_of(data) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def nothing(h, run) -> Evidence:
+    """Of a run that has no worktree yet."""
+    return Evidence({"branch": branch(run), "worktree_id": path(h.store, run).name, "base_sha": run["base_commit"], "head_sha": None,
+                     "uncommitted": {"diff_sha256": None, "untracked_sha256": None, "changed_files": 0, "untracked_files": 0}}, True, _digest_of(b""))
+
+
+def evidence(h, run, env) -> Evidence:
+    """Any other work has another fingerprint, also when the head, the counts, the sizes and the dates are the same. Nothing in the worktree changes."""
+    where, (seen, (entries, staged, submodules)), base = path(h.store, run), _look(h, run, env), nothing(h, run)
     try:
+        own = _git(h, where, ["rev-parse", "--symbolic-full-name", "HEAD"], env).decode("utf-8", "replace").strip() == f"refs/heads/{branch(run)}"
         names = set(staged[1::2])  # after each a line about it
         added = sorted({e[3:] for e in entries if e.startswith(b"??")} - names)
         changed = sorted(names | {e[3:] for e in entries if not e.startswith(b"??")})
-        if any(n.endswith(b"/") for n in added):
-            raise WorktreeError("there is another repository in it")
-        if changed:
-            said["diff_sha256"] = b"".join(b"%s %s\n" % (n, _inside(where, n)) for n in changed) + b"\0" + b"\0".join(staged)
-        if added:
-            said["untracked_sha256"] = b"".join(b"%s %s\n" % (n, _inside(where, n).split()[1]) for n in added)
+        since = _git(h, where, ["diff-tree", "-r", "--raw", "-z", "--no-renames", run["base_commit"], seen["head"]], env).split(b"\0")[:-1:2]
+        with _held(where) as fd:
+            if any(n.endswith(b"/") for n in added) or any(b"160000" in line for line in (*since, *staged[::2])) \
+                    or any(os.path.lexists(at := os.path.join(os.fsencode(where), n)) and not (stat.S_ISDIR(os.lstat(at).st_mode) and not os.listdir(at)) for n in submodules):
+                raise WorktreeError("there is another repository in it")  # git does not say what changes in there
+            tracked = b"".join(b"%s %s %s\n" % (n, *_inside(fd, n)) for n in changed) + b"\0" + b"\0".join(staged)
+            new = [(n, *_inside(fd, n)) for n in added]
     except _FAILURES as e:
-        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
-    return {"branch": branch(run), "worktree_id": where.name, "base_sha": run["base_commit"], "head_sha": None if seen["head"] == run["base_commit"] else seen["head"],
-            "uncommitted": {**{k: v and f"sha256:{hashlib.sha256(v).hexdigest()}" for k, v in said.items()}, "changed_files": len(changed), "untracked_files": len(added)}}
+        raise _unexamined(e) from None
+    git = {**base.git, "head_sha": None if seen["head"] == run["base_commit"] else seen["head"],
+           "uncommitted": {"diff_sha256": _digest_of(tracked) if changed else None, "untracked_sha256": _digest_of(b"".join(b"%s %s\n" % (n, inside) for n, _, inside in new)) if added else None,
+                           "changed_files": len(changed), "untracked_files": len(added)}}
+    return Evidence(git, own, _digest_of(b"\0\0".join((str(own).encode(), seen["head"].encode(), tracked, *(b"%s %s %s" % n for n in new)))))
+
+
+def changed_after(h, run, moment) -> bool:
+    """Whether anything in the worktree of a run was changed after a moment, in nanoseconds. The system sets the time of the last change of everything, and nobody can set it back."""
+    where = path(h.store, run)
+    try:
+        return max(os.lstat(where).st_ctime_ns, *(changed for _, changed, _ in _inventory(where, inside=False).values())) > moment
+    except OSError as e:
+        raise _unexamined(e) from None
 
 
 def ready(h, run) -> bool:
@@ -390,6 +442,13 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
     if said == "ready" and os.path.lexists(where):
         if str(os.lstat(where).st_ino) != made.split()[0]:
             return "kept", f"{where} is not the directory that Greenlight made"
+        from . import attempts, checkpoints
+        try:
+            checkpoints.noted(h, run_id, attempts.of(h.store.db, run_id), env)  # what happened to the run is written down first (spec §9.2)
+        except Unavailable:
+            raise
+        except WorktreeError as e:
+            return "kept", str(e)
         _move(where, away)
     if os.path.lexists(away):
         try:

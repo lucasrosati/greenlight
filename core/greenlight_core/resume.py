@@ -20,6 +20,7 @@ def resume(h, run_id, env) -> dict:
         return {"phase": phase, "next": following, "attempt": attempt, "checkpoint": checkpoint or (last[-1]["checkpoint_id"] if last else None)}
     checkpoints.of(h.store, h.run(run_id), attempts.of(h.store.db, run_id))  # first: what does not add up is not written on
     if h.run(run_id)["state"] in leases.CLOSED:
+        checkpoints.noted(h, run_id, attempts.of(h.store.db, run_id), env)  # its process could have died before that
         return said(None, None)
     h.reconcile()
     attempts.settle(h, run_id, env)

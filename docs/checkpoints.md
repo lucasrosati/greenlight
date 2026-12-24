@@ -24,12 +24,14 @@ It is not a git commit either. Nothing is committed, staged, stashed or reset fo
 | Classification | When | In the same transaction |
 |---|---|---|
 | `IMPLEMENTED` | an attempt ended well **and** its work is on the branch of the run, committed or not | the end of the attempt, and the event |
-| `INTERRUPTED` | the process at work was gone, or late | the event |
+| `INTERRUPTED` | the process at work was gone, or late; or a session was stopped while the run went on, for example because the disk was getting full | the event |
 | `BLOCKED` | an approval of the claim could not be used | the event |
 
 - **The end of an implementation and its checkpoint are written together, or not at all.** So there is no moment in which work is known to be implemented and has no checkpoint, and no verification can come first. If the disk fails, the attempt has no end: the run is not closed and nothing goes on until it is written.
-- **That a provider says that it is done is not enough.** Without a change, or with the work on another branch, there is no checkpoint, and what comes next is another attempt.
-- An interruption is written down before anything else begins, also when somebody starts an attempt without asking what comes next.
+- **That a provider says that it is done is not enough.** Without a change there is no checkpoint, and what comes next is another attempt. With another branch checked out, or none, the attempt failed.
+- **Only what the provider left is its work.** If Greenlight was gone when the session ended, and anything in the worktree was changed after that end, nobody can say what of it is whose: the attempt counts as interrupted, and what is there stays. The system keeps the time of the last change of every file, and nobody can set it back.
+- **A computer that cannot look says nothing about the work.** Without room on the disk, or with an error of it, the attempt keeps having no end, and it is asked again. It does not fail for that.
+- An interruption or a block is written down before anything else begins, also when somebody starts an attempt without asking what comes next, and **before the worktree of the run is deleted**. The run can be closed without it.
 - The other classifications of the contract belong to steps that do not exist yet. One that says `VERIFIED` or `MERGED` is refused, whoever wrote it.
 - The same fact has one checkpoint: its `idempotency_key` names the attempt or the event of the claim. To write it again changes nothing.
 
@@ -39,14 +41,15 @@ Each has its `checkpoint.written` event, as §9.2 wants. That is the only kind i
 
 The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them: nothing is verified yet), how each attempt ended, what the last one used, and who had the lease.
 
-**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were last found in force are columns of the same row. They have to be the ones of the claim.
+**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were last found in force are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
 
 What is not committed is there as counts and two digests:
 
 - `untracked_sha256`: of the lines `<path> <sha256 of the content>`, sorted, of the files that are not in git and not ignored.
 - `diff_sha256`: of the lines `<path> <mode> <sha256 of the content>`, sorted, of the files that differ from the head or are staged (`- -` if one is gone), a zero byte, and what is staged as `git diff-index --cached --raw -z` says it. It is not the text of a patch, which two versions of git can write differently.
 
-So any other work has another digest, also if the head, the counts, the sizes and the dates are the same. A file that git ignores is in neither. A repository inside of the worktree has no digest: an attempt that leaves one did not end well.
+So any other work has another digest or another fingerprint, also if the head, the counts, the sizes and the dates are the same. A file that git ignores is in neither. No link is followed, also not one that took the place of a directory. Git does not say what changes in a repository inside of the worktree, so an attempt that leaves one, committed or not, failed, and
+a submodule of the project has to stay the empty directory that it is.
 
 No name and no content of a file, no prompt, nothing that a provider printed and no value of the environment is in a checkpoint. The reason for a block can name anything, so it stays in the ledger, and the checkpoint has words of its own.
 

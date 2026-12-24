@@ -243,6 +243,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   project_approval       TEXT NOT NULL,
   ticket_approval        TEXT NOT NULL,
   ledger_commit          TEXT NOT NULL,  -- where both were last found in force
+  fingerprint            TEXT NOT NULL,  -- of the worktree, with what the contract has no field for either
   record_json            TEXT NOT NULL,
   recorded_at            TEXT NOT NULL,
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)

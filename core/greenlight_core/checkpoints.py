@@ -16,15 +16,18 @@ from . import ids, leases, registry, strictjson, worktrees
 NOT_RUN = dict.fromkeys(("verification", "review", "ci", "eval", "risk"), "not_run")  # there is no step yet that could say anything else
 WRITTEN = {"IMPLEMENTED": "verify the work of attempt {}", "INTERRUPTED": "resume the run", "BLOCKED": "a person has to abandon the run: it does not go on"}  # what comes next. The other classifications of the contract have no step yet
 BLOCKER = "an approval of the claim could not be used"  # why exactly is in the ledger: it can name anything
-_OF = {"INTERRUPTED": "interrupted", "BLOCKED": "blocked"}  # which event of the claim they are about
+_OF = {"INTERRUPTED": "interrupted", "BLOCKED": "blocked"}  # which event of the claim they are about. An attempt can be interrupted too, while its run is at work
 _NOTHING = {"provider": "none", "model": None, "quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_quality": "unknown", "cost_usd": None, "cost_source": None}
-_UNTOUCHED = {"diff_sha256": None, "untracked_sha256": None, "changed_files": 0, "untracked_files": 0}
 
 
 def implements(a) -> bool:
     """Whether an attempt implemented the ticket: it ended well, and its work is on the branch of the run. That a provider says that it is done is not enough."""
     work = a["end"] and a["end"]["outcome"] == "done" and a["end"]["work"]
     return bool(work and work["head"] == work["branch"] and (work["commits"] or work["changed"] or work["added"]))
+
+
+def _stopped(a) -> bool:
+    return bool(a["end"]) and a["end"]["outcome"] == "interrupted"
 
 
 # ------------------------------------------------------------------------------------------ what is there
@@ -35,6 +38,7 @@ def _key(run, classification, fact) -> str:
 def _facts(run, made) -> dict:
     """{idempotency key: (classification, attempt)} of everything in the ledger that there can be a checkpoint of."""
     return {**{_key(run, "IMPLEMENTED", a["number"]): ("IMPLEMENTED", a["number"]) for a in made if implements(a)},
+            **{_key(run, "INTERRUPTED", f"attempt-{a['number']}"): ("INTERRUPTED", a["number"]) for a in made if _stopped(a)},
             **{_key(run, c, e["seq"]): (c, None) for c, status in _OF.items() for e in run["events"] if e["status"] == status}}
 
 
@@ -83,7 +87,7 @@ def _event(ck) -> dict:
             "payload": {k: ck[k] for k in ("checkpoint_id", "classification")}, "sanitized": True}
 
 
-def write(h, run, made, classification, fact, phase, git):
+def write(h, run, made, classification, fact, phase, proof):
     """Add a checkpoint and its event, inside of the transaction of what it is about. Whoever calls it has the lock of the project, and looked at what is there with of()."""
     db, now, rec = h.store.db, ids.now(), h.store.get(run["project_id"])
     last = db.execute("SELECT checkpoint_id FROM checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run["run_id"],)).fetchone()
@@ -92,37 +96,36 @@ def write(h, run, made, classification, fact, phase, git):
         raise registry.InconsistentRecord(f"{run['run_id']} has no acceptance criteria on record, so no checkpoint can say which are pending")
     ck = {"schema_version": 1, "checkpoint_id": ids.new_checkpoint_id(), "previous_checkpoint_id": last and last[0], "event_id": db.execute("SELECT coalesce(max(event_id), 0) + 1 FROM events").fetchone()[0],
           "idempotency_key": _key(run, classification, fact), "project_id": run["project_id"], "repo": rec["repo"]["canonical_remote"], "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]},
-          "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": git,
+          "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": proof.git,
           "work": {"done": [f"attempt {a['number']}: {a['end']['outcome']}" for a in made], "pending_criteria": criteria,
                    "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None]},
           "gates": NOT_RUN, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if classification == "BLOCKED" else [], "next_action": WRITTEN[classification].format(number),
-          "lease": {"holder_pid": run["lease"]["pid"], "expires_at": run["lease"]["expires_at"]}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
+          "lease": {k: run["lease"] and run["lease"][its] for k, its in (("holder_pid", "pid"), ("expires_at", "expires_at"))}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
     event = _event(ck)
     h.store.validator.check("checkpoint", ck)
     h.store.validator.check("event", event)
     db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", (*(event[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id")), strictjson.dumps(event), now))
-    db.execute("INSERT INTO checkpoints VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    db.execute("INSERT INTO checkpoints VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                (*(ck[k] for k in ("checkpoint_id", "previous_checkpoint_id", "event_id", "run_id", "project_id", "classification")), run["project_approval"], run["ticket_approval"],
-                made[-1]["ledger_commit"] if made else run["ledger_commit"], strictjson.dumps(ck), now))
+                made[-1]["ledger_commit"] if made else run["ledger_commit"], proof.fingerprint, strictjson.dumps(ck), now))
 
 
-def observed(h, run, env) -> dict:
-    """The `git` of a checkpoint now: what there is in its worktree, or that there is none yet."""
-    if worktrees.ready(h, run):
-        return worktrees.evidence(h, run, env)
-    return {"branch": worktrees.branch(run), "worktree_id": worktrees.path(h.store, run).name, "base_sha": run["base_commit"], "head_sha": None, "uncommitted": _UNTOUCHED}
+def observed(h, run, env) -> worktrees.Evidence:
+    return worktrees.evidence(h, run, env) if worktrees.ready(h, run) else worktrees.nothing(h, run)
 
 
 def noted(h, run_id, made, env):
-    """Write down the last interruption of an open run, or that it is blocked, if nobody has. Nothing goes on before that. Of a run that is blocked, that is all there is to say."""
+    """Write down that a run was interrupted or blocked, if nobody has. Nothing goes on before that, and no worktree is deleted. Of a run that is blocked, that is all there is to say."""
     run = h.run(run_id)
     there = {ck["idempotency_key"] for ck in of(h.store, run, made)}
-    kind = "BLOCKED" if run["state"] == "blocked" else "INTERRUPTED"
-    last = next((e["seq"] for e in reversed(run["events"]) if e["status"] == _OF[kind]), None)
-    if last and _key(run, kind, last) not in there:
-        git = observed(h, run, env)
+    last = {status: e["seq"] for e in run["events"] for status in _OF.values() if e["status"] == status}
+    facts = [("BLOCKED", last["blocked"])] if "blocked" in last else [*(("INTERRUPTED", f"attempt-{a['number']}") for a in made[-1:] if _stopped(a)), *(("INTERRUPTED", n) for n in [last.get("interrupted")] if n)]
+    facts = [(kind, fact) for kind, fact in facts if _key(run, kind, fact) not in there]
+    if facts:
+        proof = observed(h, run, env)
         with h._tx():
-            write(h, run, made, kind, last, kind if kind == "BLOCKED" else stage(h, run, made, git)[0], git)
+            for kind, fact in facts:
+                write(h, run, made, kind, fact, kind if kind == "BLOCKED" else stage(h, run, made, proof)[0], proof)
 
 
 def going_on(h, run_id, env) -> str:
@@ -136,19 +139,19 @@ def going_on(h, run_id, env) -> str:
 
 
 # ------------------------------------------------------------------------------------------ what it is good for
-def holds(h, run, made, git) -> str | None:
-    """The checkpoint of the last attempt, if that implemented the ticket and the work, `git`, is exactly as it was then. If anybody changed it, the checkpoint is stale: it says nothing about
-    what is there now."""
+def holds(h, run, made, proof) -> str | None:
+    """The checkpoint of the last attempt, if that implemented the ticket and the work is exactly as it was then. If anybody changed it, the checkpoint is stale: it says nothing about what is there now."""
     if not made or not implements(made[-1]):
         return None
     ck = next(c for c in of(h.store, run, made) if c["idempotency_key"] == _key(run, "IMPLEMENTED", made[-1]["number"]))
-    return ck["checkpoint_id"] if git == ck["git"] else None
+    then, = h.store.db.execute("SELECT fingerprint FROM checkpoints WHERE checkpoint_id = ?", (ck["checkpoint_id"],)).fetchone()
+    return ck["checkpoint_id"] if (proof.git, proof.fingerprint) == (ck["git"], then) else None
 
 
-def stage(h, run, made, git) -> tuple[str, str, int | None, str | None]:
+def stage(h, run, made, proof) -> tuple[str, str, int | None, str | None]:
     """(the phase of a run at work, what comes next, which attempt that is, the checkpoint that proves it). From the ledger, the worktree and the checkpoint of the last attempt, and nothing else."""
     if not worktrees.ready(h, run):
         return "CLAIMED", "prepare", None, None
-    if proof := holds(h, run, made, git):
-        return "IMPLEMENTED", "verify", None, proof
+    if ck := holds(h, run, made, proof):
+        return "IMPLEMENTED", "verify", None, ck
     return "IMPLEMENTING", "implement", len(made) + 1, None

@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import sqlite3
 import time
@@ -16,7 +17,7 @@ import unittest
 import unittest.mock
 
 import greenlight_core
-from greenlight_core import attempts, checkpoints, ids, leases, policy, registry, resume, worktrees
+from greenlight_core import attempts, checkpoints, ids, leases, policy, registry, resume, statefiles, worktrees
 from test_integrity import VALIDATOR
 from test_leases import START, stamp
 import test_providers
@@ -26,6 +27,7 @@ NOT_RUN = dict.fromkeys(("verification", "review", "ci", "eval", "risk"), "not_r
 CLEAN = {"diff_sha256": None, "untracked_sha256": None, "changed_files": 0, "untracked_files": 0}
 WORK = "echo changed > code/a.txt; echo new > code/new.txt"  # one file that is in the commit, and one that is not
 COMMIT = "git add -A; git commit -q -m work"
+INNER = "git init -q inner; git -C inner commit -q --allow-empty -m x", WORK, "git add -A 2>/dev/null"
 
 
 class Runs(Sessions):
@@ -99,12 +101,13 @@ class Written(Runs):
 
     def test_what_is_no_implementation(self):
         """A provider can say that it is done when there is nothing, or when its work is where nobody will look for it."""
-        for what, does in {"nothing changed": ("true",), "only an ignored file": ("echo x > a.log",), "it failed": (WORK, "exit 3"), "on another branch": ("git checkout -q -b other", WORK, COMMIT), "some of it on another branch": ("git checkout -q -b other", WORK, COMMIT, WORK, "echo more > code/a.txt"),
-                           "its settings were changed": (WORK, "git config core.pager x"), "another repository in it": ("git init -q inner", "echo x > inner/x")}.items():
+        for what, does in {"nothing changed": ("true",), "only an ignored file": ("echo x > a.log",), "it failed": (WORK, "exit 3"), "on another branch": ("git checkout -q -b other", WORK, COMMIT), "on another branch, not committed": ("git checkout -q -b other", WORK), "on no branch": ("git checkout -q --detach", WORK),
+                           "its settings were changed": (WORK, "git config core.pager x"), "another repository in it": ("git init -q inner", "echo x > inner/x"),
+                           "another repository in it, staged": INNER, "another repository in it, committed": (*INNER, "git commit -q -m x")}.items():
             with self.subTest(what), self.working() as (h, run_id, _):
                 a = self.implement(h, run_id, *does)
                 self.assertEqual(self.kept(h, run_id), [])
-                self.assertEqual(a["end"]["outcome"] == "done", what in ("nothing changed", "only an ignored file", "on another branch", "some of it on another branch"), a["end"]["reason"])
+                self.assertEqual(a["end"]["outcome"] == "done", what in ("nothing changed", "only an ignored file"), a["end"]["reason"])
                 h.release(run_id, "abandoned")
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
@@ -113,6 +116,73 @@ class Written(Runs):
         with self.working() as (h, run_id, _):
             end = self.implement(h, run_id, "git init -q inner", "echo x > inner/x", after="exit 3")["end"]
             self.assertEqual((end["outcome"], end["reason"], end["work"]["added"]), ("failed", "it ended with 3", 1))
+
+    def test_an_attempt_that_was_stopped(self):
+        """AC3: the run is at work all the time, and only its session was interrupted."""
+        with self.working() as (h, run_id, _):
+            says = self.worker_home / "free"
+            says.write_text(str(9 << 30))
+            with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read())"):
+                a = self.implement(h, run_id, WORK, "echo 1 > $HOME/free", after="exec sleep 30")
+            self.assertEqual((a["end"]["outcome"], self.story(run_id)), ("interrupted", ["claimed"]))
+            self.assertEqual(self.next(h, run_id)["next"], "implement")
+            one, = self.kept(h, run_id)
+            self.assertEqual((one["classification"], one["idempotency_key"].rpartition(":")[2], one["attempt"], one["git"]["uncommitted"]["changed_files"]), ("INTERRUPTED", "INTERRUPTED-attempt-1", 1, 1))
+            with self.nothing():
+                self.next(h, run_id)
+
+    def test_a_disk_that_does_not_answer(self):
+        """That the computer cannot look says nothing about the work. The attempt has no end until somebody could, and then it is what it was."""
+        for error in (OSError(5, "Input/output error"), OSError(28, "No space left on device")):
+            with self.subTest(str(error)), self.working() as (h, run_id, _):
+                with unittest.mock.patch.object(worktrees, "_inside", side_effect=error), self.assertRaises(worktrees.Unavailable):
+                    self.implement(h, run_id)
+                with unittest.mock.patch.object(statefiles, "free", lambda _: 0), self.nothing(), self.assertRaises(worktrees.Unavailable):
+                    self.next(h, run_id)
+                self.assertEqual(attempts.of(h.store.db, run_id)[0]["end"], None)
+                self.assertEqual(self.next(h, run_id)["next"], "verify")
+                h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", str(error)])}}
+
+    def test_what_somebody_changed_before_the_end_was_written_down(self):
+        """The provider had ended, and Greenlight was gone. What was changed since then is not its work."""
+        for what, do in {"a file": lambda w: (w / "code/a.txt").write_text("by hand\n"), "one of the same size, with its date": self.same_size, "a deletion": lambda w: (w / "run.sh").unlink(), "nothing": lambda w: None}.items():
+            with self.subTest(what), self.working() as (h, run_id, where):
+                with unittest.mock.patch.object(attempts, "settle", side_effect=[None, KeyboardInterrupt]), contextlib.suppress(KeyboardInterrupt):
+                    self.implement(h, run_id)
+                do(where)
+                with self.nothing_moves(where):
+                    said = self.next(h, run_id)
+                end = attempts.of(h.store.db, run_id)[0]["end"]
+                if what == "nothing":
+                    self.assertEqual((end["outcome"], said["next"]), ("done", "verify"))
+                else:
+                    self.assertEqual((end["outcome"], end["reason"], said["next"], said["attempt"]), ("interrupted", "its work was changed after it ended, and before that was written down", "implement", 2))
+                    self.assertEqual([c["classification"] for c in self.kept(h, run_id)], ["INTERRUPTED"])
+                h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
+    @staticmethod
+    def same_size(where):
+        st = os.stat(where / "code/a.txt")
+        (where / "code/a.txt").write_text("CHANGED\n")
+        os.utime(where / "code/a.txt", ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    def test_a_worktree_is_not_deleted_before_it_is_written_down_what_happened(self):
+        """§9.2: a block whose checkpoint could not be written. The run can be closed, and its worktree stays until that is done."""
+        with self.working() as (h, run_id, where):
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            self.sql("CREATE TRIGGER full BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'no room'); END")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "no room"):
+                self.next(h, run_id)
+            h.release(run_id, "abandoned")
+            for on in (lambda: worktrees.remove(h, run_id, self.env), lambda: self.next(h, run_id)):
+                with self.nothing_moves(where), self.assertRaisesRegex(sqlite3.IntegrityError, "no room"):
+                    on()
+            self.sql("DROP TRIGGER full")
+            self.assertEqual(worktrees.remove(h, run_id, self.env), ("removed", None))
+            one, = self.kept(h, run_id)
+            self.assertEqual((one["classification"], one["lease"]), ("BLOCKED", {"holder_pid": None, "expires_at": None}))
 
     def test_a_record_that_the_contract_does_not_allow(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.dict(checkpoints.WRITTEN, IMPLEMENTED=""), self.assertRaisesRegex(ValueError, "next_action"):
@@ -185,7 +255,7 @@ class Written(Runs):
 
 class Evidence(Runs):
     def uncommitted(self, h, run_id):
-        return worktrees.evidence(h, h.run(run_id), self.env)["uncommitted"]
+        return worktrees.evidence(h, h.run(run_id), self.env).git["uncommitted"]
 
     def test_every_change_is_another_digest(self):
         """AC6: also those that keep the head, the counts, the size and the date."""
@@ -211,6 +281,48 @@ class Evidence(Runs):
                     seen.append(now)
             (where / "a.log").write_text("ignored\n")
             self.assertEqual(self.uncommitted(h, run_id), seen[-1])
+
+    def test_what_the_contract_has_no_field_for(self):
+        """The record says the same, and it is not the same work: a new program that nobody can start any more, and another branch or none at the same commit."""
+        run_id = self.crashed(WORK, "echo '#!/bin/sh' > new.sh; chmod +x new.sh")
+        where = self.place(run_id)
+        with self.at("web") as h:
+            for do, undo in ((lambda: (where / "new.sh").chmod(0o644), lambda: (where / "new.sh").chmod(0o755)), (lambda: self.git("checkout", "-q", "-b", "other", cwd=where), lambda: self.git("checkout", "-q", f"greenlight/12-{run_id}", cwd=where)),
+                             (lambda: self.git("checkout", "-q", "--detach", cwd=where), lambda: self.git("checkout", "-q", f"greenlight/12-{run_id}", cwd=where))):
+                self.assertEqual(self.next(h, run_id)["next"], "verify")
+                do()
+                self.assertEqual(self.next(h, run_id)["next"], "implement")
+                self.assertEqual(worktrees.evidence(h, h.run(run_id), self.env).git, self.kept(h, run_id)[0]["git"])
+                undo()
+
+    def test_a_link_in_the_place_of_a_directory(self):
+        """What was in the directory is gone, wherever the link leads: here to something that never ends, and that would be read."""
+        with self.working() as (h, run_id, where):
+            outside = self.tmp / "outside"
+            outside.mkdir()
+            os.mkfifo(outside / "a.txt")
+            shutil.rmtree(where / "code")
+            (where / "code").symlink_to(outside)
+            first = self.uncommitted(h, run_id)
+            (outside / "a.txt").unlink()
+            (outside / "a.txt").write_text("web 2\n")
+            self.assertEqual(self.uncommitted(h, run_id), first)
+
+    def test_a_submodule_of_the_project(self):
+        """It is in the commit of the claim, as an empty directory. Git would not say what somebody puts in it."""
+        inner, checkout = self.tmp / "inner", self.tmp / "dev/web"
+        self.git("init", "-q", str(inner))
+        self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=inner)
+        self.git("checkout", "-q", "-f", "main", cwd=checkout)
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.git('rev-parse', 'HEAD', cwd=inner)},sub", cwd=checkout)
+        self.git("commit", "-q", "-m", "a submodule", cwd=checkout)
+        self.bases["web"] = self.git("rev-parse", "HEAD", cwd=checkout)
+        with self.working() as (h, run_id, where):
+            self.implement(h, run_id)
+            self.assertEqual(self.next(h, run_id)["next"], "verify")
+            (where / "sub/x").write_text("x")
+            with self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):
+                self.next(h, run_id)
 
     def test_what_is_only_staged(self):
         """The files are as in the commit, and the index is not: somebody's work is there too."""
@@ -459,7 +571,7 @@ class Resume(Runs):
             with self.nothing(), self.assertRaises(leases.Alive):
                 self.next(h, run_id)
             h.confirm(run_id, "looked: nothing is left")
-            self.assertEqual((self.next(h, run_id)["next"], [c["classification"] for c in self.kept(h, run_id)]), ("implement", ["INTERRUPTED"]))
+            self.assertEqual((self.next(h, run_id)["next"], [c["classification"] for c in self.kept(h, run_id)]), ("implement", ["INTERRUPTED"] * 2))  # its session, and who was at work
 
     run_until_killed, WORK = test_providers.Children.run_until_killed, test_providers.Children.WORK
 
