@@ -659,7 +659,7 @@ class Limits(Sessions):
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
             long = claude(result="x" * (99_999 - len(claude(result=""))))
             self.assertEqual(self.do(h, run_id, 1, self.says(long))[1]["end"]["outcome"], "done")  # to the last byte
-            prompt = self.says(claude(), "bash -c 'trap \"head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
+            prompt = self.says(claude(), "bash -c 'trap \"trap \\\"\\\" TERM; head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
             a = self.do(h, run_id, 2, prompt)[1]  # and what stays behind, when it is asked to end
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["stopped"] > 0), ("failed", "it printed too much", True))
             a = self.do(h, run_id, 3, self.says(claude(), after="yes '' | head -c 3000000; exec sleep 30"))[1]  # there was a whole answer, and then more than there may be
@@ -766,7 +766,7 @@ class Limits(Sessions):
         with self.working() as (h, run_id, _):
             says = self.worker_home / "free"
             says.write_text(str(9 << 30))
-            left = "bash -c 'trap \"echo 1 > $HOME/new; mv $HOME/new $HOME/free\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >/dev/null 2>&1 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done"  # when it is asked to end
+            left = "bash -c 'trap \"trap \\\"\\\" TERM; echo 1 > $HOME/new; mv $HOME/new $HOME/free\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >/dev/null 2>&1 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done"  # when it is asked to end
             with self.supervised_with(f"import os; supervisor.statefiles.free = lambda _: 9 << 30 if int(open('{says}').read()) > 1 or int(open('{self.worker_home}/pid').read()) not in supervisor.table() else 1"), unittest.mock.patch.object(supervisor, "GRACE", 30):
                 a = self.do(h, run_id, 1, self.says(claude(), left))[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"], self.alive(self.pid())), ("interrupted", "the disk was getting full", 0, False))
@@ -789,7 +789,7 @@ class Limits(Sessions):
 
     def test_what_it_prints_when_it_is_asked_to_end(self):
         """It has until its grace is over, unless it fills the disk with it."""
-        prompt = "trap 'yes | head -c 3000000; sleep 30' TERM; while true; do sleep 0.1; done"
+        prompt = "trap 'trap \"\" TERM; yes | head -c 3000000; sleep 30' TERM; while true; do sleep 0.1; done"  # what it starts then is asked to end too, and does not listen
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60), \
                 unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 2, "tokens": None, "cents": None}):
             began = time.monotonic()
