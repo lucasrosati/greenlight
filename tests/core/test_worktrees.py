@@ -527,7 +527,7 @@ class Remove(Repositories):
             (w / "sub" / "mine.txt").write_text("mine\n")
         cases = {
             "a file that changed": lambda w: (w / "code/a.txt").write_text("mine\n"),
-            "a file with another name": lambda w: (w / "run.sh").rename(w / "walk.sh"),
+            "a file with another name": lambda w: (w / "run.sh").rename(w / "runs.sh"),
             "a file that is gone": lambda w: (w / "code/a.txt").unlink(),
             "a file that can be run now": lambda w: (w / "code/a.txt").chmod(0o755),
             "a link to somewhere else": lambda w: ((w / "link").unlink(), (w / "link").symlink_to("run.sh")),
