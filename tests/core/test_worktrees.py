@@ -844,28 +844,25 @@ class Remove(Repositories):
 
     def test_a_directory_that_changes_when_it_is_opened(self):
         """It was as it should be a moment before. What it is then is not what it was made as."""
-        with self.working() as (h, run_id, where):
-            h.release(run_id, "abandoned")
-            away, real = where.with_name(f".{where.name}.removing"), os.open
+        for which, inside in ((b"code", "code/a.txt"), (b".git", ".git/HEAD")):
+            with self.subTest(which), self.working() as (h, run_id, where):
+                h.release(run_id, "abandoned")
+                away, real = where.with_name(f".{where.name}.removing"), os.open
 
-            def open_(name, *a, **kw):
-                if name == b"code" and "dir_fd" in kw:
-                    attribute(away / "code")
-                return real(name, *a, **kw)
-            with unittest.mock.patch.object(worktrees.os, "open", open_):
-                self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
-            self.assertEqual((away / "code/a.txt").read_text(), "web 2\n")
+                def open_(name, *a, **kw):
+                    if name == which and "dir_fd" in kw:
+                        attribute(away / os.fsdecode(which))
+                    return real(name, *a, **kw)
+                with unittest.mock.patch.object(worktrees.os, "open", open_):
+                    self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
+                self.assertTrue((away / inside).exists())
 
-    def test_the_name_of_a_link_in_the_place_of_its_repository(self):
+    def test_the_name_of_a_link_in_its_repository(self):
         with self.working() as (h, run_id, where):
-            (where / ".git").rename(self.tmp / "aside")
-            (where / ".git").mkdir()
-            for name in ("HEAD", "objects", "refs", "config"):
-                (where / ".git" / name).symlink_to(self.tmp / "aside" / name)
             (where / ".git" / "mine.secret").symlink_to(self.tmp / "elsewhere")
             h.release(run_id, "abandoned")
             said, why = worktrees.remove(h, run_id, self.env)
-            self.assertEqual((said, "mine." in why), ("kept", False))
+            self.assertEqual((said, "mine." in why, "its .git" in why), ("kept", False, True))
 
     def test_a_directory_that_changes_while_it_is_emptied(self):
         """An attribute, or who may read it. It was as it should be when its turn came, and what was in it is gone. It stays."""

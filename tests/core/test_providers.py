@@ -329,15 +329,29 @@ class Attempt(Sessions):
         """Greenlight has it too, before the supervisor does."""
         seen = []
 
-        def look(*_, real=attempts._supervise):
+        def look(*_, real=attempts._session):
             seen.append(resource.getrlimit(resource.RLIMIT_CORE)[0])
+            if supervisor.LINUX:
+                self.assertEqual(supervisor._LIBC.prctl(3, 0, 0, 0, 0), 0)  # PR_GET_DUMPABLE
             return real(*_)
         before = resource.getrlimit(resource.RLIMIT_CORE)
         self.addCleanup(resource.setrlimit, resource.RLIMIT_CORE, before)
         resource.setrlimit(resource.RLIMIT_CORE, (min(4096, before[1]) if before[1] != resource.RLIM_INFINITY else 4096, before[1]))
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_supervise", look):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_session", look):
             self.do(h, run_id)
         self.assertEqual(seen, [0])
+
+    @unittest.skipUnless(supervisor.LINUX, "macOS has no program that gets such a copy whatever the limits are")
+    def test_a_host_that_would_take_a_copy_all_the_same(self):
+        """Then nobody hears of the prompt: not the supervisor, and Greenlight goes no further."""
+        with self.working() as (h, run_id, _):
+            with unittest.mock.patch.object(supervisor, "_LIBC", unittest.mock.Mock(prctl=lambda *_: -1)), self.refused("memory", OSError):
+                self.do(h, run_id)
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        code = supervisor.command()
+        code[5] = code[5].replace("supervisor.main()", f"supervisor._LIBC = type('no', (), {{'prctl': lambda *_: -1}}); supervisor.os.read = lambda *_: open('{tmp}/heard', 'w'); supervisor.main()")
+        self.assertNotEqual(subprocess.run(code, input=b"{}\n", stderr=subprocess.DEVNULL, env={}).returncode, 0)
+        self.assertEqual(os.listdir(tmp), [])
 
     def test_nor_when_it_does_not_end_well(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
@@ -708,8 +722,11 @@ class Limits(Sessions):
 
     def test_a_disk_that_nobody_named(self):
         """Without a TMPDIR everybody writes in /tmp, which can be another disk."""
-        for env, places in (({}, ["/tmp"]), ({"HOME": str(self.tmp), "TMPDIR": str(self.worker_home)}, [str(self.tmp), str(self.worker_home)]), ({"HOME": "/no/where", "TMPDIR": "/no/where"}, ["/tmp"]), ({"HOME": "usr", "TMPDIR": "code"}, ["/tmp"]), ({"TMPDIR": "/usr"}, ["/tmp"])):  # what cannot be used is not used, and then it is /tmp
+        for env, places in (({}, ["/tmp"]), ({"HOME": str(self.tmp), "TMPDIR": str(self.worker_home)}, [str(self.tmp), str(self.worker_home)]), ({"HOME": "/no/where", "TMPDIR": "/no/where"}, ["/tmp"]), ({"HOME": os.path.relpath(self.tmp), "TMPDIR": os.path.relpath(self.worker_home)}, ["/tmp"])):  # what cannot be used is not used, and then it is /tmp
             self.assertEqual(statefiles.places(env), places)
+        with unittest.mock.patch.object(statefiles.os, "access", lambda place, _: place != str(self.worker_home)):  # a home can have directories that can be written to when it cannot
+            for env, places in (({"TMPDIR": str(self.worker_home)}, ["/tmp"]), ({"HOME": str(self.worker_home)}, [str(self.worker_home), "/tmp"])):
+                self.assertEqual(statefiles.places(env), places)
         self.assertNotIn("TMPDIR", self.worker.env)
         slash_tmp = os.stat("/tmp").st_dev, os.stat("/tmp").st_ino
 
@@ -751,7 +768,7 @@ class Limits(Sessions):
             says = self.worker_home / "free"
             says.write_text(str(9 << 30))
             left = f"(trap '' TERM; sleep 0.8; echo 1 > $HOME/new; mv $HOME/new $HOME/free; exec sleep 60) >/dev/null 2>&1 & echo $! > $HOME/pid"
-            with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read())"), unittest.mock.patch.object(supervisor, "GRACE", 30):
+            with self.supervised_with(f"import os; supervisor.statefiles.free = lambda _: 9 << 30 if int(open('{says}').read()) > 1 or int(open('{self.worker_home}/pid').read()) not in supervisor.table() else 1"), unittest.mock.patch.object(supervisor, "GRACE", 30):
                 a = self.do(h, run_id, 1, self.says(claude(), left))[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"], self.alive(self.pid())), ("interrupted", "the disk was getting full", 0, False))
                 says.write_text(str(9 << 30))
@@ -953,7 +970,7 @@ class Children(Sessions):
     @unittest.skipIf(supervisor.LINUX, "there it is a child of the supervisor, whatever it keeps")
     def test_somebody_who_kept_only_an_output(self):
         """After too much was printed nothing is read any more. Whether somebody has the other end of it is looked at all the same."""
-        keeps = f"/usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.closerange(3, 256); open(os.environ[\"HOME\"] + \"/pid\", \"w\").write(str(os.getpid())); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done\nyes | head -c 3000000"
+        keeps = f"/usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.closerange(3, 256); open(os.environ[\"HOME\"] + \"/pid\", \"w\").write(str(os.getpid())); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done\nyes | head -c 130000"  # what is not read any more still finds a place in the pipe
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
             with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
                 self.do(h, run_id, 1, keeps)

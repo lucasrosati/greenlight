@@ -70,6 +70,7 @@ class Harmless(unittest.TestCase):
         """A loop can write one small file after another. While the tests run, somebody looks at the disk every second."""
         handler = signal.getsignal(signal.SIGALRM)
         self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 1, 1)
         handler(signal.SIGALRM, None)
         with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(KeyboardInterrupt, "the disk lost"):
             handler(signal.SIGALRM, None)
@@ -90,6 +91,14 @@ class Harmless(unittest.TestCase):
             self.assertLess(len(os.listdir(d)), 3000)
         self.assertRegex((ROOT / "tests/harness/lib.sh").read_text(), r"(?m)^room\(\) .*\n.*df -Pk .* -gt 6291456")
         self.assertEqual((ROOT / "tests/harness/lib.sh").read_text().count("\n  room\n") + (ROOT / "tests/harness/lib.sh").read_text().count("\nroom\n") + (ROOT / "tests/harness/lib.sh").read_text().count("; room; "), 4)  # at the start, for each world, and while something is waited for
+
+    def test_it_stops_also_when_nobody_can_be_asked(self):
+        handler, every = signal.getsignal(signal.SIGALRM), signal.getitimer(signal.ITIMER_REAL)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 1, 1)
+        with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), unittest.mock.patch.object(support.subprocess, "Popen", side_effect=OSError("too many open files")), \
+                self.assertRaises(support.DiskLost):
+            handler(signal.SIGALRM, None)
+        self.assertEqual((every[1], signal.getitimer(signal.ITIMER_REAL)), (1, (0, 0)))  # and once
 
     def test_no_other_test_begins_after_that(self):
         class Case(unittest.TestCase):

@@ -193,7 +193,7 @@ def _delete(fd, name, seen, at=b""):
         if not os.path.samestat(os.fstat(inner), st):
             raise WorktreeError("something in it was replaced after it was looked at")
         about = _about(inner)
-        if (now := os.fstat(inner)) and seen[its][:2] != (now.st_mode, now.st_ctime_ns) and its != b".git":
+        if (now := os.fstat(inner)) and seen[its][:2] != (now.st_mode, now.st_ctime_ns):
             raise WorktreeError("a directory in it was changed after it was looked at")
         for n in os.listdir(inner):
             _delete(inner, os.fsencode(n), seen, its + b"/")
@@ -243,7 +243,7 @@ def look(h, run, env) -> dict:
         return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}
     except WorktreeError:
         raise
-    except (registry.RegistryError, *_FAILURES) as e:  # also a TMPDIR that cannot be used
+    except _FAILURES as e:
         raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
 
 

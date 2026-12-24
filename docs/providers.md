@@ -117,6 +117,7 @@ Starting the computer again is a proof too: nothing of before is left, and the r
 
 - **A process can still get away unseen**: one that begins a session of its own, closes everything that the provider was given, whose parent ended before any look showed it, **and** whose environment does not have the mark, because it was cleared, or because on macOS the program comes with the system, which hides it. On Linux
   the supervisor adopts it all the same, so it only gets away if the supervisor is killed too, and then a person has to look. Closing that takes workers that run as another user, where "nobody is left" can be asked of the system (#47).
+- On Linux, a program with the rights of root can choose the number of a process, for example to restore one from a checkpoint. If it gave the number of a process of a session to another one in the hundredth of a second in which that one had begun, nobody could tell them apart. An identity for workers does (#47).
 - **What the supervisor writes is believed if it has the right form.** A worker of the same user could write there, or end the supervisor (#47).
 - The number for ever and the signal to one process on macOS use calls that are not in its documentation. If it is gone in a later version, or does not tell a process from a later one any more, nothing is started.
 - The 8 MiB and the other limits are constants. No profile or override changes them.

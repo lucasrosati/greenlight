@@ -56,6 +56,13 @@ def _sysctl(name) -> bytes | None:
     return None if failed else ctypes.string_at(_TEXT, size.value)
 
 
+def private():
+    """Nobody gets a copy of the memory of this process when it crashes: the prompt would be in it. Before it hears of one."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+    if LINUX and _LIBC.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE: a program of the host that collects crashes does not ask for that limit
+        raise OSError("the system does not keep the memory of this process to itself")
+
+
 def boot() -> str:
     """Another one each time the computer starts: then no process of before is left, whatever its number."""
     said = pathlib.Path("/proc/sys/kernel/random/boot_id").read_bytes() if LINUX else _sysctl(b"kern.bootsessionuuid")
@@ -336,9 +343,7 @@ def supervise(job):
     Standard input stays open for as long as Greenlight is there.
     """
     files, own = job["files"], os.getpid() if LINUX else None
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a copy of the memory of this process, or of the provider, would have what was said
-    if LINUX:
-        _LIBC.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE: nor does a program of the host that collects crashes get this one. It does get the provider, which starts anew (docs/providers.md)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # and for the provider. What else gets a copy of that one: docs/providers.md
     for fd in filter(None, (job["where"], job["lock"])):  # whoever has the lock could let go of it
         os.set_inheritable(fd, False)
     _can_end()
@@ -474,6 +479,7 @@ def supervise(job):
 
 
 def main():
+    private()
     said = b""
     while not said.endswith(b"\n"):
         part = os.read(0, 1 << 20)
