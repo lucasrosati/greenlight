@@ -99,6 +99,28 @@ def _acl(f) -> bytes:
             libc.acl_free(text)
 
 
+def _attributes(f) -> bytes:
+    """The extended attributes of an open file or directory, names and values, in a form to be compared."""
+    if not _MAC:
+        try:
+            return repr([(n, os.getxattr(f, n)) for n in sorted(os.listxattr(f))]).encode()
+        except OSError as e:
+            if e.errno == errno.ENOTSUP:
+                return b"[]"  # this filesystem has none
+            raise
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.flistxattr.restype = libc.fgetxattr.restype = ctypes.c_ssize_t
+
+    def said(ask):
+        size = ask(None, ctypes.c_size_t(0))
+        text = ctypes.create_string_buffer(max(size, 1))
+        if size < 0 or ask(text, ctypes.c_size_t(size)) != size:
+            raise OSError(ctypes.get_errno(), "the attributes cannot be read")
+        return text.raw[:size]
+    names = said(lambda text, size: libc.flistxattr(f, text, size, 0)).split(b"\0")[:-1]
+    return repr([(n, said(lambda text, size: libc.fgetxattr(f, n, text, size, 0, 0))) for n in sorted(names)]).encode()
+
+
 def _copy_metadata(src, to):
     """Group, ACL and extended attributes: with the mode, all that a new file does not get from its content."""
     st = os.fstat(src)

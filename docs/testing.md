@@ -70,12 +70,29 @@ keys and local repositories: what ends an approval, what only stops it, what doe
 belongs to the test; every order of up to five events; and the whole way from the claim to the release with the synthetic GitHub, ledger and keys of `test_tickets.py`.
 `test_worktrees.py` covers [worktrees.md](worktrees.md) with real repositories, whose operator has hooks and settings that leave a mark if they are used: what is made, who may, everything that makes a worktree stay, and a kill at the steps of making and of removing one.
 `test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
-parents, and Greenlight, the supervisor and both are killed while they work.
+parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
 PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discover -s tests/core -t tests/core
 ```
+
+### The computer that runs the tests
+
+A test can be wrong, and so can the core that it tests, above all when somebody takes a rule out of it to see whether a test notices. So the tests have limits of their own, which do not depend on the core:
+
+- **No file gets larger than 32 MiB**, whoever writes it: `support.contain()` sets `RLIMIT_FSIZE` before the first test, and everything that a test starts inherits it. The bash harness has the same with `ulimit -f`, at 64 MiB. There are no core dumps.
+- **Nothing starts with less than 6 GiB free**, and a test that leaves more than 256 MiB in its directory fails.
+- `test_groups.py` reads the code of the core, the scripts and the tests, and fails for a source without end (`yes`, `/dev/zero`) that has no `head -c` right after it, and for anything that ends processes by a name, a pattern, a group or all at once.
+
+**Rules for whoever works on this, a person or an agent:**
+
+1. **End a process only by a number that you know is yours.** You started it, or you looked at its command and when it began, right before. Never `pkill`, `killall`, `kill -1`, or a list of processes filtered by a name: other sessions run the same programs. When it is not clear whose it is, leave it, and ask.
+2. **Test a limit with a small value**, given by the test, and with a source that has an end of its own. If the limit is missing, the test has to fail, and not the disk.
+3. **Before you take a limit out of a copy**, put another one around it: `RLIMIT_FSIZE`, a temporary directory of its own, a time, and a look at the disk before and after. Run it on its own first.
+4. **Look at the disk** before a run that writes a lot or is repeated many times, and stop when less than 20 GiB are free.
+5. **At the end, look for what is left**: processes that you started, and temporary directories. Look at what is in one before you delete it.
+6. **Say so when something went wrong** with the computer, at once, also when it is repaired.
 
 ### Open findings as expected failures
 

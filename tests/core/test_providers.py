@@ -284,6 +284,23 @@ class Attempt(Sessions):
         self.assertNotIn("Canary", repr([self.sql(f"SELECT * FROM {t}") for (t,) in self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")]))
         self.assertNotIn("Canary", repr(also))
 
+    KNOWN = "|".join((r"done|failed|timed-out|over-budget|interrupted", r"observed|estimated|unknown|claude|codex|tokens|cents", r"[0-9a-f]{40}", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", r"model-a,model-b\[1m\]",
+                      "claude: modelUsage|claude: total_cost_usd, its own estimate at API prices|codex: turn.completed",
+                      r"(it says (that it failed|error_\w+)|it did not finish its turn|it ended with -?\d+|it used more [a-z ]+ than it was allowed|it had a budget, and does not say what it used|what it printed is not an answer|its worktree cannot be used|nobody saw it end|"
+                      r"its time was over|it printed too much|the disk was getting full|it was stopped|what it started could not be (written down|seen))?(, and its worktree cannot be used)?"))
+
+    def in_known_words(self, x):
+        """AC of R3: a number, or a text that is known here. Whoever adds something to what is kept of a session has to say here what it can be."""
+        for v in x.values() if isinstance(x, dict) else x if isinstance(x, list) else ():
+            self.in_known_words(v)
+        if isinstance(x, str):
+            self.assertRegex(x, f"^({self.KNOWN})$")
+
+    def do(self, h, run_id, number=1, prompt=None):
+        said, a = super().do(h, run_id, number, prompt)
+        self.in_known_words(a["end"])
+        return said, a
+
     def test_nothing_that_was_said_is_kept(self):
         """What a provider is told, what it prints and what it calls things can have a secret in it. What is kept is numbers, and words that are known here."""
         self.limit(max_attempts=3)
@@ -458,6 +475,7 @@ class Attempt(Sessions):
     def test_a_holder_that_was_late(self):
         """The computer slept. The session is ended, and that is written down before anything else."""
         def late(h, run_id):
+            self.pid()
             self.clock += leases.SECONDS
             return real(h, run_id)
         real = leases.Holder.beat
@@ -769,7 +787,7 @@ class Children(Sessions):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        both = [Supervisor.start(self, tmp / n, where, argv=["/bin/sh", "-c", f"sleep 60 & echo $! > {tmp}/{n}.pid; sleep 60"], mark=n, timeout_s=t) for n, t in (("a", 1), ("b", 60))]
+        both = [Supervisor.start(self, tmp / n, where, argv=["/bin/sh", "-c", f"sleep 60 & echo $! > {tmp}/{n}.pid; sleep 60"], mark=f"{n} {os.getpid()}", timeout_s=t) for n, t in (("a", 1), ("b", 60))]
         self.assertEqual(both[0].wait(20), 0)
         self.assertEqual(json.loads((tmp / "a.end").read_text())["why"], "timed-out")
         a, b = (int((tmp / f"{n}.pid").read_text()) for n in "ab")
@@ -1141,7 +1159,7 @@ class Supervisor(unittest.TestCase):
         s = subprocess.Popen(code, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.wait)
         self.addCleanup(s.stdin.close)
-        job = {"files": str(files), "mark": "a test", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
+        job = {"files": str(files), "mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
         s.stdin.write(json.dumps({**job, **other}).encode() + b"\n")
         s.stdin.flush()
         return s
@@ -1203,14 +1221,15 @@ class Supervisor(unittest.TestCase):
     def test_the_computer_was_started_again(self):
         """Then nobody of before is left, whoever has those numbers now."""
         self.assertEqual(supervisor.boot(), supervisor.boot())
-        me = {"boot": supervisor.boot(), "mark": "x", "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "over": False}
+        mine = f"x{os.getpid()}"
+        me = {"boot": supervisor.boot(), "mark": mine, "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "over": False}
         self.assertIn(os.getpid(), supervisor.left(me))
         self.assertFalse(supervisor.proved(me))
         for proof in ({"boot": "another"}, {"over": True}):
             self.assertEqual((supervisor.left({**me, **proof}), supervisor.proved({**me, **proof})), ({}, True))
         for bad in ({"over": 1}, {"over": "true"}, {"over": None}):
             self.assertFalse(supervisor.proved({**me, **bad}))
-        child = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"GREENLIGHT_SESSION": "x"})
+        child = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"GREENLIGHT_SESSION": mine})
         self.addCleanup(child.communicate)
         child.stdout.readline()
         self.assertEqual(set(supervisor.left({**me, "pids": {}})), {child.pid})  # the last look can have missed it: only the end says that nobody is left
@@ -1226,7 +1245,7 @@ class Supervisor(unittest.TestCase):
         counts[5] = counts[5].replace("supervisor.main()", f"looks, table = [], supervisor.table; supervisor.table = lambda: looks.append(1) or table(); supervisor.main(); open('{tmp}/looks', 'w').write(str(len(looks)))")
         s = subprocess.Popen(counts, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": f"x of {os.getpid()}", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertLess(int((tmp / "looks").read_text()), 12)
@@ -1250,7 +1269,7 @@ class Supervisor(unittest.TestCase):
         files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(files), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())
@@ -1260,7 +1279,7 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        job = {"mark": "a test", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
+        job = {"mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
 
         def start(**other):
             s = subprocess.Popen(supervisor.command(), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)

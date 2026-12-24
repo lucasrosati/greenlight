@@ -3,7 +3,8 @@
 Each run has a repository of its own, with one branch that starts at the commit of its claim. It is not a linked worktree of the operator's checkout: git would
 write into that checkout, and whoever works in it could change the operator's branches, hooks and configuration. So nothing is written there, and there is no remote either.
 
-The core deletes one thing only: a directory that it made itself, and that is still exactly as it was made. Whatever anybody changed or added stays.
+The core deletes one thing only: a directory that it made itself, and that is still exactly as it was made, its metadata included. Whatever anybody changed, added
+or only touched stays, and so does what cannot be read.
 
 What is in a worktree was written by a worker. No program that its git configuration, attributes or hooks name is started here.
 """
@@ -20,12 +21,19 @@ import tempfile
 from . import executables, gitio, onboarding, paths, registry, statefiles
 
 PATIENCE = 600  # seconds for a git command: a repository can be large
+LISTING = 64 << 20  # bytes of what git writes to look at a worktree: its index, and the names of the files
+SLACK = 1 << 20  # bytes of one file, above twice what a new worktree is thought to need
 _ALONE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 _FAILURES = (gitio.GitError, executables.ProgramError, OSError)
 
 
 class WorktreeError(registry.RegistryError):
     """The worktree is not there, or not provably the one of this run. It is not used, and nothing in it is touched."""
+
+
+def _why(e) -> str:
+    """What went wrong, without the name of a file: whoever worked there chose it."""
+    return e.strerror if isinstance(e, OSError) and e.filename is not None else str(e)
 
 
 def path(store, run) -> pathlib.Path:
@@ -36,9 +44,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(h, where, args, env, **extra) -> bytes:
+def _git(h, where, args, env, most=None, spool=None, **extra) -> bytes:
     """It keeps the lease of the project while it runs, also if whoever started it is gone."""
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,))
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
     if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
@@ -78,12 +86,22 @@ def _identity(where, env) -> str:
         others = "\0".join(sorted(s for s in settings if not s.startswith(("user.name\n", "user.email\n"))))
         return f"{os.lstat(where).st_ino} {hashlib.sha256(others.encode('utf-8', 'surrogateescape')).hexdigest()}"
     except (paths.PathError, *_FAILURES) as e:
-        raise WorktreeError(f"the worktree cannot be examined ({e})") from None
+        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
+
+
+def _about(where) -> bytes:
+    """Who may do what with a directory, its flags and its attributes."""
+    with _held(where) as fd:
+        return f"{onboarding._access_of(fd)} ".encode() + onboarding._attributes(fd)
 
 
 def _content(where) -> str:
-    """Everything that is in it, byte for byte: names, kinds, permissions and what is inside. Only the index of git is left out, which git writes anew when it looks."""
-    said, where = hashlib.sha256(str(os.lstat(where).st_mode).encode()), os.fsencode(where)
+    """Everything that is in it, byte for byte: names, kinds, permissions, what is inside, and when anything about it was changed last. The system sets that time, also when only an
+    attribute, an owner or a date changes, and nobody can set it back.
+
+    Only the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these two everything else is compared.
+    """
+    said, where = hashlib.sha256(_about(where) + _about(where / ".git")), os.fsencode(where)
 
     def failed(e):
         raise e
@@ -97,7 +115,7 @@ def _content(where) -> str:
             elif stat.S_ISLNK(st.st_mode):
                 inside = os.readlink(path_)
             if name != b".git/index":
-                said.update(repr((name, st.st_mode, inside)).encode())
+                said.update(repr((name, st.st_mode, st.st_ctime_ns if name != b".git" else None, inside)).encode())
     return said.hexdigest()
 
 
@@ -113,10 +131,11 @@ def _check(where, made, env):
 def _files(h, where, commit, env) -> tuple[int, int]:
     """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change."""
     with tempfile.TemporaryDirectory(prefix="greenlight-index-", dir=registry.private_tmp(where.parents[2])) as tmp:
-        index = {"GIT_INDEX_FILE": f"{tmp}/index"}
-        _git(h, where, ["read-tree", commit], env, **index)
+        limits = {"most": LISTING, "spool": tmp, "GIT_INDEX_FILE": f"{tmp}/index"}
+        _git(h, where, ["ls-tree", "-r", "-z", "--name-only", commit], env, **limits)  # a worker can make a tree without end: this one stops at the limit, and read-tree would first have all of it in memory
+        _git(h, where, ["read-tree", commit], env, **limits)
         # a submodule is a repository with a configuration of its own: git does not look into it
-        entries = _git(h, where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **index).split(b"\0")[:-1]
+        entries = _git(h, where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **limits).split(b"\0")[:-1]
     added = sum(e.startswith(b"??") for e in entries)
     return len(entries) - added, added
 
@@ -171,19 +190,33 @@ def look(h, run, env) -> dict:
     except WorktreeError:
         raise
     except (registry.RegistryError, *_FAILURES) as e:  # also a TMPDIR that cannot be used
-        raise WorktreeError(f"the worktree cannot be examined ({e})") from None
+        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
 
 
 # ------------------------------------------------------------------------------------------ its life
+def _needs(h, checkout, base, env) -> int:
+    """About how many bytes a repository of its own takes: the history of the commit, as it is stored in the checkout, and its files."""
+    said = []
+    for args in (["rev-list", "--disk-usage", "--objects", base], ["ls-tree", "-r", "-l", "-z", base]):
+        rc, out = gitio.run([f"--git-dir={checkout}/.git", *args], checkout, env, PATIENCE, b"", _ALONE, (h.lock,))
+        if rc != 0:
+            raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
+        said.append(out)
+    return int(said[0]) + sum(int(size) for size in (e.partition(b"\t")[0].rpartition(b" ")[2] for e in said[1].split(b"\0")[:-1]) if size.isdigit())  # a submodule has none
+
+
 def _build(h, run, where, env) -> tuple[pathlib.Path, str]:
     """(where it is, what to record of it): the commit of the claim and its history, copied from the checkout, which is only read. It has no name yet."""
-    new = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.building-", dir=where.parent))
     base, own, checkout = run["base_commit"], f"refs/heads/{branch(run)}", h.store.get(h.project_id)["checkout_root"]
-    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
+    need = 2 * _needs(h, checkout, base, env)
+    if (free := statefiles.free(where.parent)) < statefiles.SPARE + need:
+        raise WorktreeError(f"there is no room on the disk for a worktree: {free} bytes are free, and {statefiles.SPARE + need} are needed")
+    new, most = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.building-", dir=where.parent)), need + SLACK
+    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE, keep=(h.lock,), most=most)[0] != 0:
         raise gitio.GitError("git init failed")
     _git(h, new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
-         env, GIT_ALLOW_PROTOCOL="file")
-    _git(h, new, ["read-tree", "-m", "-u", "HEAD"], env)
+         env, most, GIT_ALLOW_PROTOCOL="file")
+    _git(h, new, ["read-tree", "-m", "-u", "HEAD"], env, most)
     if _files(h, new, base, env) != (0, 0):
         raise WorktreeError("it did not become the commit of the claim")
     return new, f"{_identity(new, env)} {_content(new)}"
@@ -210,7 +243,7 @@ def create(h, run_id, env) -> tuple[str, pathlib.Path]:
                 _say(h, run, "building", made)
             _move(new, where)
     except _FAILURES as e:
-        raise WorktreeError(f"the worktree could not be made ({e})") from None
+        raise WorktreeError(f"the worktree could not be made ({_why(e)})") from None
     with h._tx():
         h.at_work(run_id)
         _say(h, run, "ready", made)
@@ -272,7 +305,7 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
                         raise WorktreeError(f"{away} was replaced while it was deleted")
                     os.rmdir(away)
         except (WorktreeError, *_FAILURES) as e:
-            why = str(e)
+            why = _why(e)
         if why and said == "removing":
             return "kept", f"its deletion stopped half way, and what is left in {away} is for a person: {why}"
         if why:

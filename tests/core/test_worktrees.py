@@ -58,9 +58,9 @@ class Repositories(Host):
         self.bases = {}
         super().setUp()
         self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "GREENLIGHT_GIT": GIT}
-        p = unittest.mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "tmp")})
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (unittest.mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "tmp")}), unittest.mock.patch.object(statefiles, "SPARE", 1 << 30)):
+            p.start()
+            self.addCleanup(p.stop)
 
     def record(self, alias):
         for d in ("home", "tmp", "dev"):
@@ -293,6 +293,26 @@ class Create(Repositories):
         with self.working(made=False) as (h, run_id, where), self.refused("could not be made", worktrees.WorktreeError):  # without its history, nobody can tell what comes from it
             worktrees.create(h, run_id, self.env)
 
+    def test_no_room_on_the_disk(self):
+        """It is asked for before anything is copied: the history and the files, twice, and what always stays free."""
+        with self.working(made=False) as (h, run_id, where):
+            need = worktrees._needs(h, self.tmp / "dev/web", self.bases["web"], self.env)
+            self.assertGreaterEqual(need, len("web 2\n") + len("#!/bin/sh\n") + len("*.log\n") + len("*.txt text filter=evil diff=evil\n"))
+            free = statefiles.SPARE + 2 * need
+            with unittest.mock.patch.object(statefiles, "free", lambda _: free - 1), self.refused("no room on the disk", worktrees.WorktreeError):
+                worktrees.create(h, run_id, self.env)
+            self.assertEqual(os.listdir(where.parent), [])
+            with unittest.mock.patch.object(statefiles, "free", lambda _: free):
+                self.assertEqual(worktrees.create(h, run_id, self.env), ("created", where))
+
+    def test_git_writes_no_more_than_it_needs(self):
+        """What is needed is an estimate. The kernel ends a git that goes far beyond it."""
+        with self.working(made=False) as (h, run_id, where):
+            with unittest.mock.patch.object(worktrees, "SLACK", 0), unittest.mock.patch.object(worktrees, "_needs", lambda *_: 20), self.refused("could not be made", worktrees.WorktreeError):
+                worktrees.create(h, run_id, self.env)
+            self.assertFalse(where.exists())
+            self.assertEqual(worktrees.create(h, run_id, self.env), ("created", where))
+
     def test_a_directory_that_cannot_be_read(self):
         """What is in it would not be known later either."""
         def scandir(at, real=os.scandir):
@@ -499,6 +519,46 @@ class Hostile(Repositories):
             self.assertEqual(worktrees.use(h, run_id, self.env)[1], {"head": self.git("rev-parse", "HEAD", cwd=where), "branch": mine, "commits": 1, "changed": 2, "added": 2})
 
 
+    def test_more_than_can_be_looked_at(self):
+        """A worker can make a tree that is small in its repository and has no end for whoever opens it. What git writes for a look has a limit, and it is noticed before git opens it."""
+        with self.working() as (h, run_id, where):
+            def made(text):
+                return subprocess.run([GIT, "mktree"], cwd=where, input=text, capture_output=True, text=True, check=True).stdout.strip()
+            tree = made(f"100644 blob {self.git('rev-parse', 'HEAD:run.sh', cwd=where)}\tx\n")
+            for _ in range(4):
+                tree = made("".join(f"040000 tree {tree}\t{n}\n" for n in range(8)))  # 4096 files
+            commit = self.git("commit-tree", "-p", "HEAD", "-m", "many", tree, cwd=where)
+            for _ in range(200):
+                (where / f"new-{_}").write_text("")
+            asked, real = [], gitio.run
+
+            def run(args, *a, **kw):
+                asked.append(args[2] if args[0].startswith("--git-dir") else args[0])
+                return real(args, *a, **kw)
+            with unittest.mock.patch.object(gitio, "run", run):
+                self.assertEqual(worktrees.use(h, run_id, self.env)[1]["added"], 200)
+                with unittest.mock.patch.object(worktrees, "LISTING", 1000), self.nothing_moves(where), self.refused("cannot be examined", worktrees.WorktreeError):
+                    worktrees.use(h, run_id, self.env)
+                self.assertEqual(asked[-1], "status")
+                self.git("update-ref", "HEAD", commit, cwd=where)
+                with unittest.mock.patch.object(worktrees, "LISTING", 30_000), self.nothing_moves(where), self.refused("cannot be examined", worktrees.WorktreeError):
+                    worktrees.use(h, run_id, self.env)
+                self.assertEqual(asked[-1], "ls-tree")
+            self.assertEqual(os.listdir(self.tmp / "tmp"), [])
+            self.assertLessEqual(worktrees.LISTING, 64 << 20)
+
+    def test_a_configuration_without_end(self):
+        with self.working() as (h, run_id, where):
+            with (where / ".git/config").open("a") as f:
+                f.write("# nothing\n" * 200_000)
+            self.refuse(h, run_id, where)
+
+
+def attribute(path_):
+    """Give a file or a directory an attribute that no listing shows."""
+    os.setxattr(path_, "user.mine", b"mine") if hasattr(os, "setxattr") else subprocess.run(["/usr/bin/xattr", "-w", "user.mine", "mine", str(path_)], check=True)
+
+
 class Remove(Repositories):
     """AC8: only what is provably the commit of the claim, and nothing else."""
 
@@ -507,7 +567,7 @@ class Remove(Repositories):
             with self.nothing_moves(where), self.refused("is not closed"):
                 worktrees.remove(h, run_id, self.env)
             index = (where / ".git/index").read_bytes()
-            os.utime(where / "code/a.txt", (1, 1))
+            self.git("update-index", "--index-version", "4", cwd=where)
             self.git("status", cwd=where)  # somebody only looked
             self.assertNotEqual((where / ".git/index").read_bytes(), index)
             h.release(run_id, "finished")
@@ -554,6 +614,16 @@ class Remove(Repositories):
             "a setting": lambda w: self.git("config", "alias.mine", "status", cwd=w),
             "no repository any more": lambda w: (w / ".git").rename(w / "git"),
             "a submodule with a file": submodule,
+            "a file that was only touched": lambda w: os.utime(w / "code/a.txt", (1, 1)),
+            "permissions that were changed and given back": lambda w: ((w / "code/a.txt").chmod(0o600), (w / "code/a.txt").chmod(0o644)),
+            "a file that has a name elsewhere too": lambda w: os.link(w / "code/a.txt", self.tmp / f"{w.name}.txt"),
+            "a directory that cannot be read": lambda w: ((w / "mine.d").mkdir(), (w / "mine.d").chmod(0), self.addCleanup(os.chmod, w / "mine.d", 0o700)),
+            "an attribute of a file": lambda w: attribute(w / "code/a.txt"),
+            "an attribute of a directory": lambda w: attribute(w / "code"),
+            "an attribute of its directory": attribute,
+            "an attribute of its repository": lambda w: attribute(w / ".git"),
+            **({"a flag of its directory": lambda w: os.chflags(w, stat.UF_NODUMP), "a flag of its repository": lambda w: os.chflags(w / ".git", stat.UF_NODUMP),
+                "who may read its directory": lambda w: subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(w)], check=True)} if hasattr(os, "chflags") else {}),
         }
         checkout = self.tmp / "dev/web"
         self.git("-c", "core.hooksPath=/dev/null", "checkout", "-q", "-f", "main", cwd=checkout)
@@ -573,6 +643,15 @@ class Remove(Repositories):
                 self.assertNotIn(".removing", why)
         with self.working() as (h, run_id, where):  # nothing is wrong with that submodule itself
             h.release(run_id, "abandoned")
+            self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
+
+    def test_what_cannot_be_known_of_it(self):
+        """That something cannot be read is a doubt, and it stays."""
+        with self.working() as (h, run_id, where):
+            h.release(run_id, "abandoned")
+            for name in ("_attributes", "_access_of"):
+                with unittest.mock.patch.object(worktrees.onboarding, name, side_effect=PermissionError(1, "no")), self.nothing_moves(where):
+                    self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
 
     def test_what_changes_while_it_is_looked_at(self):

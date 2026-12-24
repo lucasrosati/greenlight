@@ -50,8 +50,9 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 | `beat(run_id)` | the heartbeat | renews it again |
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |
 | `reconcile()` | records that the holder is gone or was late, and frees the place on the host | nothing |
+| `confirm(run_id, reason)` | records that **a person** looked, and says that nothing is left of a session whose end could not be proved. Nothing in the core calls it | nothing |
 
-`release` and `reconcile` are refused while something that the run started is alive ([providers.md](providers.md#what-is-still-alive)), and `release` while an attempt has no end in the ledger: `settle` it first.
+`release` and `reconcile` are refused until it is proved, or confirmed by a person, that nothing is left of what the run started ([providers.md](providers.md#what-is-still-alive)), and `release` while an attempt has no end in the ledger: `settle` it first.
 
 - **Work that was finished is not taken again** under the same approval of the ticket. Doing it again needs a new signed approval. After `abandoned` the same approval serves, if it is still in force.
 - `finished` needs a run that is active and in time. `abandoned` is always possible, once the holder is this process or nobody and its attempts are settled.
@@ -74,7 +75,7 @@ A closed Issue does not stop a run (its own pull request closes it), and a reope
 
 ## After an interruption
 
-1. **Reconcile.** `reconcile(store)` goes through every lease of the host. One whose process is at work is left alone, and so is one of which something that it started is alive: it is named. The others become `interrupted`. One that cannot be looked at stops no other.
+1. **Reconcile.** `reconcile(store)` goes through every lease of the host. One whose process is at work is left alone. So is one of which something that it started is alive, and it is named, or of which nothing proves that all has ended: then a person has to look, and to confirm it. The others become `interrupted`. One that cannot be looked at stops no other.
 2. **Go on or give up.** For each interrupted run, `go_on` asks for the same approvals and takes the place on the host, or `release` abandons it. Nothing chooses between them by itself.
 
 A process killed at any write leaves the state before that write or the one after it, never half of it.
@@ -85,6 +86,7 @@ A process killed at any write leaves the state before that write or the one afte
   the processes that do not are followed ([providers.md](providers.md#what-is-still-alive)). Whatever another phase starts that can have effects has to do the same.
 - **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run (#44).
 - One heavy validation at a time on the host is for the phase that validates.
+- The reasons in the ledger are for the operator of this host: the one of a block or of a confirmation can have a path of it. A phase that shows them elsewhere has to leave them out.
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
 - **One host has one Registry** ([ADR-0003](adr/0003-storage-sqlite-per-host.md)), and that is what "the host" means here. Two `GREENLIGHT_HOME` on one computer do not see each other's leases: nothing notices it, and it must not be done (#44).
 - An answer of GitHub that contradicts itself says nothing, so it does not say how far the base branch is either.
