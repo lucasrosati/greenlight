@@ -305,6 +305,18 @@ class Create(Repositories):
             with unittest.mock.patch.object(statefiles, "free", lambda _: free):
                 self.assertEqual(worktrees.create(h, run_id, self.env), ("created", where))
 
+    def test_it_has_to_be_the_commit(self):
+        """What git made is compared with the commit once more, before it is given to anybody."""
+        def git(h, where, args, *a, real=worktrees._git, **kw):
+            out = real(h, where, args, *a, **kw)
+            if "-u" in args:
+                (where / "code/a.txt").write_text("something else\n")
+            return out
+        with self.working(made=False) as (h, run_id, where):
+            with unittest.mock.patch.object(worktrees, "_git", git), self.refused("did not become the commit of the claim", worktrees.WorktreeError):
+                worktrees.create(h, run_id, self.env)
+            self.assertFalse(where.exists())
+
     def test_git_writes_no_more_than_it_needs(self):
         """What is needed is an estimate. The kernel ends a git that goes far beyond it."""
         with self.working(made=False) as (h, run_id, where):
@@ -621,6 +633,7 @@ class Remove(Repositories):
             "a file that was only touched": lambda w: os.utime(w / "code/a.txt", (1, 1)),
             "permissions that were changed and given back": lambda w: ((w / "code/a.txt").chmod(0o600), (w / "code/a.txt").chmod(0o644)),
             "a file that has a name elsewhere too": lambda w: os.link(w / "code/a.txt", self.tmp / f"{w.name}.txt"),
+            "itself, when it cannot be opened": lambda w: (w.chmod(0), self.addCleanup(os.chmod, w, 0o700)),
             "a directory that cannot be read": lambda w: ((w / "mine.d").mkdir(), (w / "mine.d").chmod(0), self.addCleanup(os.chmod, w / "mine.d", 0o700)),
             "an attribute of a file": lambda w: attribute(w / "code/a.txt"),
             "an attribute of a directory": lambda w: attribute(w / "code"),

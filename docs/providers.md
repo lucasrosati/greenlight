@@ -106,7 +106,7 @@ after the table was read, or that the supervisor has adopted it; on both, the ma
 Then the run keeps its lease and its place on the host, nothing else starts, and **a person has to look**. That is so when
 
 - the supervisor was killed, or failed (then it first ends what it knows of), or gave up, because somebody could not be ended or still has something that the provider was given;
-- somebody is there of whom the system says nothing, or who could still be of the session and is not proved to be;
+- somebody is there until the end of whom the system says nothing, and who was not there before the session began; or who could still be of the session, and is not proved to be;
 - what it wrote down is missing, cannot be read or has another form.
 
 If a process that was written down is alive, it is named, and nothing else helps than its end. If not, `confirm(run_id, reason)` records that a person looked and what at, for that session and no other, and it is only added. Nothing in the core calls it. No command does yet either: the one that will has to be for a person at a terminal.
