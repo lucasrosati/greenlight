@@ -184,6 +184,7 @@ the second in `unverified`. The remote is compared before GitHub is asked, so a 
 - A file lock (`greenlight.db.init.lock`) serializes the schema initialization across processes.
 - `project-<project_id>.lock` keeps two operations on one project apart ([bootstrap.md](bootstrap.md#applying-a-plan-p4)). It
   is empty and stays there. `lease-<project_id>.lock` is held by whoever is at work on the project ([leases.md](leases.md)).
+- `worktrees/<project_id>/` has the [worktree of each run](worktrees.md), and `artifacts/<project_id>/<run_id>/` what its [sessions](providers.md#what-is-recorded) printed. No command makes either yet.
 - State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, the locks of projects and leases, and `config.json`)
   must be regular files of `$GREENLIGHT_HOME`. A symlink (dangling or not), a FIFO, a directory or a
   file with a second hard link is refused before anything opens it or changes its mode.
@@ -211,6 +212,7 @@ of their repository, not by separate files. What is done to one project does not
 | a stored bootstrap operation | its plan has to name the project, alias, checkout, base branch and repository of the record it is stored under |
 | files | written only through the open directory of the checkout whose identity was just checked |
 | claims, what happened to them, and the lease ([leases.md](leases.md)) | every row has the `project_id`, and is read back only if it agrees with the others and with the repository of the record |
+| worktrees, attempts and what they printed ([worktrees.md](worktrees.md), [providers.md](providers.md)) | each belongs to one run, and has the `project_id` and the `run_id` in its path. A run is only found by whoever works on its project |
 | mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time. `lease-<project_id>.lock`: who is at work on it |
 
 - A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.

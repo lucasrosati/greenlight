@@ -42,11 +42,24 @@ key inherits:
 |---|---|
 | `capabilities` | a subset of the layer above; `[]` means none |
 | `limits.max_attempts`, `limits.task_timeout_s` | lower or equal |
+| `limits.budget` | each amount lower or equal ([below](#budgets)) |
 | `add_required_checks` | only adds; there is no way to write a removal. The same name with another source is a conflict |
 | agents, concurrency, merge mode | fixed by the global policy; a layer has no key for them |
-| credentials, budgets, autonomy, anything else | refused as unknown |
+| credentials, autonomy, anything else | refused as unknown |
 
 Integers must be written as integers (`3`, not `3.0` or `true`).
+
+### Budgets
+
+`limits.budget` says how much the sessions of a provider may use ([providers.md](providers.md#limits-of-a-session)). A profile or the overrides can have one; the global policy has none today, and neither has any profile:
+
+```json
+{"claude": {"attempt": {"cents": 500}, "run": {"cents": 900}, "ticket": {"cents": 1500, "tokens": 4000000}}, "codex": {"attempt": {"tokens": 2000000}}}
+```
+
+- For each provider (`claude`, `codex`) and each scope (`attempt`, `run`, `ticket`), the most `tokens` and `cents` of a dollar. All of them are optional whole numbers from 1. What is not there has no limit.
+- A layer that says nothing of the budget inherits it. One that does replaces it as a whole, so it has to repeat every amount of the layer above, or a lower one.
+- It is a part of the effective configuration: another budget is another hash, and needs another approval.
 
 These three formats are internal to the core (`core/greenlight_core/policy.py`). They are built from
 the definitions in `schemas/v1/project.schema.json`, which is unchanged.
@@ -134,4 +147,3 @@ capability, and `config show` reports `"configured": false`.
 - Whoever can write `$GREENLIGHT_HOME` or Greenlight's own checkout as the same OS user can forge a
   consistent history. That is an open precondition for autonomy (spec §12, ADR-0005).
 - A Greenlight from P1 can still open the database, and its `doctor` does not check policy drift.
-- `limits.budget` is not supported yet and is refused.

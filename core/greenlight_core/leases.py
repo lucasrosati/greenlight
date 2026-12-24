@@ -17,7 +17,7 @@ import os
 import re
 import sqlite3
 
-from . import ids, registry, statefiles
+from . import ids, registry, statefiles, supervisor
 
 SECONDS = 120  # how long a lease lasts without a sign of its holder
 CLOSED = ("finished", "abandoned")
@@ -33,6 +33,10 @@ _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")  # what ids.lasting() giv
 
 class Held(registry.Conflict):
     """Somebody else is at work, or has the lease."""
+
+
+class Alive(Held):
+    """Whoever held the lease is gone, or has ended its session, and something that the run started is not."""
 
 
 class Stale(registry.RegistryError):
@@ -126,7 +130,7 @@ def _locked(store, project_id, ask=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Held("a process is at work on this project; nothing was written") from None
-        holder = Holder(store, project_id, ask)
+        holder = Holder(store, project_id, ask, fd)
         try:
             yield holder
         finally:
@@ -143,6 +147,8 @@ def reconcile(store) -> dict:
             with _locked(store, project_id) as h:  # not by its record, which could be damaged: its place on the host is of all
                 run = h.reconcile()
                 out[project_id] = run and run["state"]
+        except Alive as e:
+            out[project_id] = str(e)
         except Held:
             out[project_id] = "held"
         except (registry.RegistryError, statefiles.StateError, sqlite3.Error, OSError) as e:
@@ -153,8 +159,9 @@ def reconcile(store) -> dict:
 class Holder:
     """What the process at work on one project may do. Made by holding()."""
 
-    def __init__(self, store, project_id, ask):
+    def __init__(self, store, project_id, ask, lock):
         self.store, self.project_id, self.ask = store, project_id, ask
+        self.lock = lock  # its descriptor: what a run starts inherits it
         self.token = os.urandom(16).hex()  # a pid is used again, and one process can hold a lease twice
         self.pid = os.getpid()
 
@@ -199,6 +206,25 @@ class Holder:
         if run["state"] == "blocked":
             raise Blocked(f"{run_id} is blocked: {next(e['reason'] for e in run['events'] if e['status'] == 'blocked')}")
         return run if run["state"] == "interrupted" else self._in_time(run, now)
+
+    def at_work(self, run_id) -> dict:
+        """The run, only if this process holds its lease now and in time, and nothing blocked it."""
+        self._here()
+        run = self._able(run_id, ids.now())
+        if run["state"] != "active":
+            raise Stale(f"{run_id} was interrupted: it has to go on first")
+        return run
+
+    def run(self, run_id) -> dict:
+        """A run of this project, whatever became of it. Nobody else can change that meanwhile."""
+        self._here()
+        return self._run(run_id)
+
+    def quiet(self, run_id):
+        """Refuse while something that the run started is alive. Its lease, and the place on the host, stay taken until then."""
+        alive = supervisor.left(self.store.path.parent / "artifacts" / self.project_id / run_id)
+        if alive:
+            raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): nothing goes on until it has ended")
 
     # ---------------------------------------------------------------- inside a transaction
     def _event(self, run_id, status, reason=""):
@@ -358,6 +384,7 @@ class Holder:
             if (run := self._run(run_id))["state"] == status:
                 return "unchanged", run
             run = self._open(run_id)
+            self.quiet(run_id)
             if status == "finished":
                 if run["state"] == "blocked" or unrecorded:
                     raise Blocked(f"{run_id} is blocked: it cannot be finished")
@@ -383,6 +410,7 @@ class Holder:
                 why = f"it expired at {lease['expires_at']}, and process {lease['pid']} was late"
             else:
                 return run
+            self.quiet(run_id)
             self._event(run_id, "interrupted", why)
             self.store.db.execute("UPDATE leases SET slot = NULL, holder = NULL, pid = NULL WHERE run_id = ?", (run_id,))
             return self._run(run_id)

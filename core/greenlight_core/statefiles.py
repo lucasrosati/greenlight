@@ -8,6 +8,7 @@ between this check and SQLite's own open() is outside what P1 can detect.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import stat
@@ -64,6 +65,18 @@ def open_checked(path, flags) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def directory(path):
+    """Make a private directory of Greenlight's own, or accept the one that is there: never a link, nor of another user."""
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, 0o700)
+        st = os.lstat(path)
+    except OSError as e:
+        raise StateError(f"state directory {path} could not be made ({e.strerror})") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise StateError(f"state directory {path} is not a directory of this user; Greenlight only uses its own")
 
 
 def read(path) -> bytes:

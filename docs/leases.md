@@ -4,7 +4,7 @@ Who may work on a ticket now, what became of every claim, and what to do after a
 ["During a run"](spec/v1.md#approval-of-a-project), [resuming](spec/v1.md#94-resume-and-cognitive-checkpoints) and [leases](spec/v1.md#10-leases-and-scheduling-v1).
 
 **Nothing uses it yet.** It is a part of the core (`leases.py`) that no command calls. Nothing is eligible until the owner sets approvals up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), so nothing
-can be claimed, and what a run does (worktrees, agents, effects) is a later phase. It was built and tested with synthetic projects, Issues, keys and processes.
+can be claimed. Where a run works and who does the work are in [worktrees.md](worktrees.md) and [providers.md](providers.md) (B3); its effects are a later phase. It was built and tested with synthetic projects, Issues, keys and processes.
 
 ## A lease
 
@@ -51,6 +51,8 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |
 | `reconcile()` | records that the holder is gone or was late, and frees the place on the host | nothing |
 
+`release` and `reconcile` are refused while something that the run started is alive ([providers.md](providers.md#what-is-still-alive)).
+
 - **Work that was finished is not taken again** under the same approval of the ticket. Doing it again needs a new signed approval. After `abandoned` the same approval serves, if it is still in force.
 - `finished` needs a run that is active and in time. `abandoned` is always possible, once the holder is this process or nobody.
 
@@ -72,19 +74,19 @@ A closed Issue does not stop a run (its own pull request closes it), and a reope
 
 ## After an interruption
 
-1. **Reconcile.** `reconcile(store)` goes through every lease of the host. One whose process is at work is left alone. The others become `interrupted`. One that cannot be looked at stops no other.
+1. **Reconcile.** `reconcile(store)` goes through every lease of the host. One whose process is at work is left alone, and so is one of which something that it started is alive: it is named. The others become `interrupted`. One that cannot be looked at stops no other.
 2. **Go on or give up.** For each interrupted run, `go_on` asks for the same approvals and takes the place on the host, or `release` abandons it. Nothing chooses between them by itself.
 
 A process killed at any write leaves the state before that write or the one after it, never half of it.
 
 ## Limits
 
-- **The lock proves something about the process that has it, and about nobody else.** Whatever a later phase starts that can have effects, such as an agent, has to inherit the lock, or be proved to have ended, before a run goes on in another process.
-  A child that inherits it keeps the others out for as long as it lives, and cannot go on, renew or release anything itself.
-- **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run.
+- **The lock proves something about the process that has it, and about nobody else.** A child that inherits it keeps the others out for as long as it lives, and cannot go on, renew or release anything itself. A session of a provider inherits it, and
+  the processes that do not are followed ([providers.md](providers.md#what-is-still-alive)). Whatever another phase starts that can have effects has to do the same.
+- **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run (#44).
 - One heavy validation at a time on the host is for the phase that validates.
 - If what is recorded about the claims of a project does not add up, none of its leases can be reconciled. If one of them has the place on the host, no other project can be claimed until a person has looked at it.
-- **One host has one Registry** ([ADR-0003](adr/0003-storage-sqlite-per-host.md)), and that is what "the host" means here. Two `GREENLIGHT_HOME` on one computer do not see each other's leases: nothing notices it, and it must not be done.
+- **One host has one Registry** ([ADR-0003](adr/0003-storage-sqlite-per-host.md)), and that is what "the host" means here. Two `GREENLIGHT_HOME` on one computer do not see each other's leases: nothing notices it, and it must not be done (#44).
 - An answer of GitHub that contradicts itself says nothing, so it does not say how far the base branch is either.
 - A ledger or a base branch whose history was rewritten is refused from then on, because it lacks a commit that was seen. No command makes the host forget what it has seen. For the ledger, the way out is another repository (spec §5).
 - The interrupted run of a project whose own record is damaged can be reconciled, so it does not keep the host, and neither go on nor be abandoned until the record is repaired.

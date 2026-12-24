@@ -68,6 +68,9 @@ keys and local repositories: what ends an approval, what only stops it, what doe
 `READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `test_leases.py` covers [leases.md](leases.md): real processes that compete for a lease, with the lock of the kernel and with the database alone; a kill and an error before and after every write of every operation, each followed by the recovery; a clock that
 belongs to the test; every order of up to five events; and the whole way from the claim to the release with the synthetic GitHub, ledger and keys of `test_tickets.py`.
+`test_worktrees.py` covers [worktrees.md](worktrees.md) with real repositories, whose operator has hooks and settings that leave a mark if they are used: what is made, who may, everything that makes a worktree stay, and a kill at the steps of making and of removing one.
+`test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
+parents, and Greenlight, the supervisor and both are killed while they work.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
@@ -131,7 +134,7 @@ The groups are independent: each has its own machine, none waits for another to 
 
 | Group | Files in `tests/core/` | Tests in #37 | Before | Now |
 |---|---|---|---|---|
-| 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding` | 216 | 201–271 s | 209 s |
+| 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding`, `test_providers` and `test_worktrees` (since #45) | 216 | 201–271 s | 209 s |
 | 2 | `test_approval_model`, `test_executables`, `test_integrity`, `test_policy_verification` | 178 | 193–265 s | 311 s |
 | 3 | `test_canon`, `test_config_cli`, `test_discover`, `test_groups`, `test_isolation`, `test_leases` (since #42), `test_paths`, `test_policy`, `test_registry_cli`, `test_schema`, `test_tickets` | 333 | 179–272 s | 265 s |
 

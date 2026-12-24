@@ -1,4 +1,4 @@
-"""Which programs Greenlight may start, and the only place that starts one (P3.1).
+"""Which programs Greenlight may start, and the only place that starts one (P3.1), except for the supervisor of a provider (attempts.py).
 
 A program is looked for in a fixed list of directories, never in the caller's PATH, or named by an absolute
 path in its own variable. Either way it must pass the same rule: every file, directory and link on the way to
@@ -108,8 +108,20 @@ def refuse_inside(roots, env):
 
 def run(name, args, env, input="", **options) -> subprocess.CompletedProcess:
     """Run git, gh or ssh-keygen. Whatever they start in turn comes from the operating system's own directories."""
-    program = find(name, env)
+    return run_given(name, [find(name, env), *args], env, input, **options)
+
+
+def given(what, path) -> str:
+    """`path`, if the host may use the program that it names there: the same rule as for a variable."""
+    why = why_not(path)
+    if why:
+        raise ProgramError(f"{what} ({path!r}) {why}; it is not run")
+    return path
+
+
+def run_given(what, argv, env, input="", **options) -> subprocess.CompletedProcess:
+    """Run a program that find() or given() accepted."""
     try:
-        return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)
+        return subprocess.run(argv, env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)
     except OSError as e:
-        raise ProgramError(f"{name} ({program}) could not be started ({e.strerror})") from None
+        raise ProgramError(f"{what} ({argv[0]}) could not be started ({e.strerror})") from None

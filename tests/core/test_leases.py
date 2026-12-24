@@ -64,9 +64,16 @@ class Host(unittest.TestCase):
         self.asked = []
         with contextlib.closing(registry.Store(self.db, VALIDATOR)) as s:
             for alias in ALIASES:
-                s.register(project(alias))
-                s.apply_config(alias, policy.read(VALIDATOR, cli.POLICY, "generic", 1), None)
+                s.register(self.record(alias))
+                s.apply_config(alias, self.shipped(), None)
             self.ids = {r["alias"]: r["project_id"] for r in s.list()}
+
+    # ---------------------------------------------------------------- what is registered: other modules say more of it
+    record = staticmethod(project)
+
+    @staticmethod
+    def shipped():
+        return policy.read(VALIDATOR, cli.POLICY, "generic", 1)
 
     # ---------------------------------------------------------------- what is asked, and answered
     @staticmethod

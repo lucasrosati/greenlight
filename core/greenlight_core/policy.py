@@ -68,14 +68,16 @@ def _formats(contracts: schema.Validator) -> schema.Validator:
     """Closed formats of the three documents, built from the v1 project contract's own definitions."""
     project = contracts.schemas["project"]["properties"]
     policy, limits = project["policy"]["properties"], project["limits"]["properties"]
-    lowerable = {k: limits[k] for k in ("max_attempts", "task_timeout_s")}
 
     def closed(props, optional=False):
         return {"type": "object", "additionalProperties": False, "properties": props, "required": [] if optional else list(props)}
 
     one, version = {"const": 1}, {"type": "integer", "minimum": 1}
+    lowerable = {k: limits[k] for k in ("max_attempts", "task_timeout_s")}
+    scopes = closed(dict.fromkeys(("attempt", "run", "ticket"), closed(dict.fromkeys(("tokens", "cents"), version), optional=True)), optional=True)
+    budget = closed(dict.fromkeys(project["agents"]["properties"]["implementer"]["enum"], scopes), optional=True)  # the project contract leaves its shape open
     restrict = closed({"capabilities": policy["capabilities"], "add_required_checks": policy["required_checks"],
-                       "limits": closed(lowerable, optional=True)}, optional=True)
+                       "limits": closed({**lowerable, "budget": budget}, optional=True)}, optional=True)
     formats = {
         "global": closed({"schema_version": one, "version": version, "capabilities": policy["capabilities"],
                           "required_checks": policy["required_checks"], "agents": project["agents"],
@@ -187,6 +189,11 @@ def latest(directory) -> dict:
     return versions
 
 
+def _amounts(body) -> dict:
+    """{(provider, scope, measure): the most of it} of the budget, which can be missing."""
+    return {(p, s, m): n for p, scopes in body["limits"].get("budget", {}).items() for s, measures in scopes.items() for m, n in measures.items()}
+
+
 def relaxations(above: dict, below: dict) -> list[str]:
     """Every way `below` is less restrictive than `above` ([] when it only restricts)."""
     out = []
@@ -197,8 +204,12 @@ def relaxations(above: dict, below: dict) -> list[str]:
     if lost:
         out.append(f"required_checks drops or changes {', '.join(lost)}")
     for k, limit in above["limits"].items():
-        if below["limits"][k] > limit:
+        if k != "budget" and below["limits"][k] > limit:
             out.append(f"limits.{k} grows from {limit} to {below['limits'][k]}")
+    now = _amounts(below)
+    for amount, limit in _amounts(above).items():
+        if amount not in now or now[amount] > limit:
+            out.append(f"limits.budget.{'.'.join(amount)} grows from {limit} to {now.get(amount, 'no limit')}")
     # no order between these values: any difference needs a decision
     out += [f"{k} changes" for k in ("agents", "merge") if below[k] != above[k]]
     return out
