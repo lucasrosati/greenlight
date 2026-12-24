@@ -93,7 +93,7 @@ def follow(known, now, parent=None) -> dict:
     used = {session for _, session, _ in now.values()}
     sessions = {s: when for s, when in known["sessions"].items() if s in used and began.get(s, when) == when}  # and another session
     while True:
-        sessions = {**{now[p][1]: began.get(now[p][1]) for p in pids if now[p][1] != os.getsid(0)}, **sessions}  # whoever looks is not one of them
+        sessions = {**{p: s for p, s in pids.items() if now[p][1] == p}, **sessions}  # only those that one of them began: in another one there are others
         more = [p for p, (its, session, _) in now.items() if p not in pids and (its in pids or its == parent or session in sessions)]
         if not more:  # what is left could still have lost everybody who led to it
             more = [p for p in now if p not in pids and p != os.getpid() and marked(p, known["mark"])]
@@ -167,11 +167,14 @@ def supervise(job):
     def write_down():
         _write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
         return known
+
+    def printed_now():
+        return sum(os.stat(f"{files}.{x}").st_size for x in ("out", "err"))
     written = write_down()  # before it does anything: if this fails, or this process is killed here, it never does
-    began, why, since, status, told, stopped, sources, childless = time.monotonic(), None, None, None, set(), 0, [0, woken], False
+    began, why, since, status, told, stopped, sources = time.monotonic(), None, None, None, set(), 0, [0, woken]
+    childless = asked = unwritten = late = False
     os.write(opens, b"x")
     while True:
-        asked = False
         for source in select.select(sources, [], [], 0.05 if why else max(0, min(LOOK, began + job["timeout_s"] - time.monotonic())))[0]:
             said = os.read(source, 4096)
             asked |= source == 0 and not said or source == woken and bool(set(said) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
@@ -179,7 +182,8 @@ def supervise(job):
                 sources.remove(source)
         try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
-                status = ended[1] if ended[0] == provider else status
+                if ended[0] == provider:
+                    status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
         except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
             childless = True
         try:
@@ -188,14 +192,18 @@ def supervise(job):
             continue  # not to know is not that nobody is left
         known = follow(known, now, own)
         if known != written:
-            with contextlib.suppress(OSError):  # and again at the next look
+            try:
                 written = write_down()
+            except OSError:  # whoever comes after this process would not know of them. It is tried again at the next look
+                unwritten = True
         if why is None:
-            printed = sum(os.stat(f"{files}.{x}").st_size for x in ("out", "err"))
-            why = "printed-too-much" if printed > job["bytes"] else "timed-out" if time.monotonic() - began >= job["timeout_s"] else "exited" if status is not None else "stopped" if asked else None
+            late = late if status is not None else time.monotonic() - began >= job["timeout_s"]
+            why = "printed-too-much" if printed_now() > job["bytes"] else "timed-out" if late else "stopped" if asked else "exited" if status is not None else "not-written-down" if unwritten else None
             if why:
                 since, stopped = time.monotonic(), len(known["pids"]) if status is not None else 0
         if childless and not known["pids"]:
+            if why == "exited" and printed_now() > job["bytes"]:  # what stayed behind went on printing
+                why = "printed-too-much"
             break
         if why:
             last = time.monotonic() - since >= job["grace"]

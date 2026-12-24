@@ -185,13 +185,13 @@ def _end(h, run, a, env) -> tuple[str, dict]:
     """(its outcome, everything else there is to know). It is only "done" if everybody who can tell says so."""
     files, provider = _place(h, run["run_id"]) / str(a["number"]), a["provider"]
     end = said = work = None
-    unreadable = FileNotFoundError, statefiles.StateError, LookupError, TypeError, ValueError, AttributeError
+    unreadable = OSError, statefiles.StateError, LookupError, TypeError, ValueError, AttributeError
     with contextlib.suppress(*unreadable):  # nobody saw it end
         end = strictjson.loads(statefiles.read(files.with_name(f"{files.name}.end")).decode())
         end = end if approvals.fits(end, {"why": str, "exit": int, "duration_ms": int, "stopped": int}) else None
     printed = {}
     for x in ("out", "err"):
-        with contextlib.suppress(FileNotFoundError, statefiles.StateError), os.fdopen(statefiles.open_checked(files.with_name(f"{files.name}.{x}"), os.O_RDONLY), "rb") as f:  # it never started, or something else is there
+        with contextlib.suppress(OSError, statefiles.StateError), os.fdopen(statefiles.open_checked(files.with_name(f"{files.name}.{x}"), os.O_RDONLY), "rb") as f:  # what cannot be read is not known
             printed[x] = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
             if x == "out" and f.tell() <= BYTES:
                 f.seek(0)
@@ -203,7 +203,7 @@ def _end(h, run, a, env) -> tuple[str, dict]:
         if end["exit"] != 0 and outcome == "done":
             outcome, reason = "failed", f"it ended with {end['exit']}"
     else:
-        outcome, reason = {"timed-out": ("timed-out", "its time was over"), "printed-too-much": ("failed", "it printed too much")}.get(why, ("interrupted", "it was stopped" if end else "nobody saw it end"))
+        outcome, reason = {"timed-out": ("timed-out", "its time was over"), "printed-too-much": ("failed", "it printed too much"), "not-written-down": ("interrupted", "what it started could not be written down")}.get(why, ("interrupted", "it was stopped" if end else "nobody saw it end"))
     used = said.usage if said else providers.usage(provider)
     counts = {m: count(used) for m, count in _MEASURES.items() if a[m] is not None}
     over = [m for m, n in counts.items() if n is not None and n > a[m]]

@@ -43,7 +43,7 @@ def templates(object_format):
             (where / "run.sh").write_text("#!/bin/sh\n")
             (where / "run.sh").chmod(0o755)
             (where / ".gitignore").write_text("*.log\n")
-            (where / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+            (where / ".gitattributes").write_text("*.txt text filter=evil diff=evil\n")
             git("add", "-A", cwd=where)
             git("commit", "-q", "-m", n, cwd=where)
         git("checkout", "-q", "-b", "mine", cwd=where)
@@ -204,10 +204,10 @@ class Create(Repositories):
             h.reconcile()
             h.go_on(run_id)
 
-            def late(*a):
-                os.rename(*a)
+            def late(*a, move=worktrees._move):
+                move(*a)
                 self.clock += leases.SECONDS
-            with unittest.mock.patch.object(worktrees, "os", unittest.mock.Mock(wraps=os, rename=late)), self.assertRaisesRegex(leases.Stale, "expired"):
+            with unittest.mock.patch.object(worktrees, "_move", late), self.assertRaisesRegex(leases.Stale, "expired"):
                 worktrees.create(h, run_id, self.env)
             self.assertEqual((self.events(run_id), where.exists()), (["building"], True))
             with self.refused("expired", leases.Stale):
@@ -312,7 +312,7 @@ class Create(Repositories):
 
             def work():
                 with contextlib.ExitStack() as patches:
-                    for where, name in ((worktrees.gitio, "run"), (worktrees.os, "rename"), (worktrees, "_say"), (worktrees.tempfile, "mkdtemp")):
+                    for where, name in ((worktrees.gitio, "run"), (worktrees, "_move"), (worktrees, "_say"), (worktrees.tempfile, "mkdtemp")):
                         patches.enter_context(unittest.mock.patch.object(where, name, step(getattr(where, name))))
                     with self.at("web") as h:
                         h.go_on(self.run_id)
@@ -493,6 +493,10 @@ class Remove(Repositories):
             "a commit on another branch": lambda w: (self.git("checkout", "-q", "-b", "mine", cwd=w), self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("checkout", "-q", "-", cwd=w)),
             "a commit that no branch has": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w)),
             "a commit that nothing names": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w), self.git("reflog", "expire", "--expire=now", "--all", cwd=w)),
+            "line ends that git takes for the same": lambda w: ((w / "code/a.txt").write_bytes(b"web 2\r\n"), self.assertEqual(self.git("status", "--porcelain", "--ignored", cwd=w), "")),
+            "an empty directory": lambda w: (w / "code/mine").mkdir(),
+            "a hook": lambda w: ((w / ".git/hooks").mkdir(exist_ok=True), (w / ".git/hooks/pre-commit").write_text("mine\n")),
+            "a branch": lambda w: self.git("branch", "mine", "HEAD~1", cwd=w),
             "a mode that a setting hides": lambda w: (self.git("config", "core.filemode", "false", cwd=w), (w / "code/a.txt").chmod(0o755)),
             "another commit on its branch": lambda w: self.git("reset", "-q", "--soft", "HEAD~1", cwd=w),
             "a stash": lambda w: ((w / "code/a.txt").write_text("mine\n"), self.git("stash", "-q", cwd=w)),
@@ -525,7 +529,7 @@ class Remove(Repositories):
 
     def test_what_changes_while_it_is_looked_at(self):
         """It is out of the way before it is looked at: whoever has its path does not find it any more."""
-        real = worktrees._more
+        real = worktrees._changed
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
 
@@ -533,46 +537,74 @@ class Remove(Repositories):
                 self.assertFalse(where.exists())
                 (at / "mine.txt").write_text("mine\n")
                 return real(at, *a)
-            with unittest.mock.patch.object(worktrees, "_more", look):
+            with unittest.mock.patch.object(worktrees, "_changed", look):
                 self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             self.assertEqual((where / "mine.txt").read_text(), "mine\n")
             for error in (OSError("I/O error"), gitio.GitUnavailable("no answer"), executables.ProgramError("no git"), worktrees.WorktreeError("no")):
-                with unittest.mock.patch.object(worktrees, "_more", side_effect=error), self.nothing_moves(where):
+                with unittest.mock.patch.object(worktrees, "_changed", side_effect=error), self.nothing_moves(where):
                     self.assertEqual(worktrees.remove(h, run_id, self.env), ("kept", str(error)))
 
     def test_something_else_where_the_deletion_stopped(self):
         """It was proved that nothing would be lost, and then somebody put another directory there."""
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
-            with unittest.mock.patch.object(worktrees, "_delete", side_effect=OSError("the disk went away")), self.assertRaises(OSError):
+            with unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: self.stop(d) if str(d).endswith(".removing") else real(d, *a, **kw)), self.assertRaises(OSError):
                 worktrees.remove(h, run_id, self.env)
             self.assertEqual(self.events(run_id)[-1], "removing")
             away = where.with_name(f".{where.name}.removing")
             away.rename(self.tmp / "aside")
             away.mkdir()
             (away / "mine.txt").write_text("mine\n")
-            with self.nothing_moves(where.parent), self.refused("is not the directory that Greenlight made", worktrees.WorktreeError):
-                worktrees.remove(h, run_id, self.env)
+            with self.nothing(), self.nothing_moves(where.parent):
+                self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             shutil.rmtree(away)
             (self.tmp / "aside").rename(away)
             (away / "code/a.txt").unlink()  # as far as it came
-            for name in ("mine.txt", "code/mine.txt", "mine.log"):
-                (away / name).write_text("mine\n")
-                with self.nothing_moves(where.parent), self.refused("something was added", worktrees.WorktreeError):
-                    worktrees.remove(h, run_id, self.env)
-                (away / name).unlink()
-            for p in away.iterdir():
-                if p.name != ".git":
-                    shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
-            shutil.rmtree(away / ".git/refs")
+            for _ in range(2):  # nobody can tell any more what else was there: it is for a person
+                with self.nothing(), self.nothing_moves(where.parent):
+                    said, why = worktrees.remove(h, run_id, self.env)
+                self.assertEqual((said, "is for a person" in why, str(away) in why), ("kept", True, True))
+            shutil.rmtree(away)
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
+
+    @staticmethod
+    def stop(_):
+        raise OSError("the disk went away")
+
+    def test_no_name_is_taken_from_anybody(self):
+        """Not even from an empty directory, which another rename would replace without a word."""
+        real = worktrees._build
+
+        def meanwhile(rec, run, where, env):
+            out = real(rec, run, where, env)
+            where.mkdir()
+            return out
+        with self.working(made=False) as (h, run_id, where):
+            with unittest.mock.patch.object(worktrees, "_build", meanwhile), self.assertRaisesRegex(worktrees.WorktreeError, "could not be made"):
+                worktrees.create(h, run_id, self.env)
+            self.assertEqual((os.listdir(where), self.events(run_id)), ([], ["building"]))
+            where.rmdir()
+            worktrees.create(h, run_id, self.env)
+            h.release(run_id, "abandoned")
+            (where / "mine.txt").write_text("mine\n")
+            looked = worktrees._changed
+
+            def look(*a):
+                where.mkdir()
+                return looked(*a)
+            with unittest.mock.patch.object(worktrees, "_changed", look), self.assertRaises(FileExistsError):
+                worktrees.remove(h, run_id, self.env)
+            self.assertEqual((where.with_name(f".{where.name}.removing") / "mine.txt").read_text(), "mine\n")
+            where.rmdir()
+            self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
+            self.assertEqual((where / "mine.txt").read_text(), "mine\n")
 
     def test_somebody_elses_directory_is_not_moved(self):
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
             where.rename(self.tmp / "aside")
             shutil.copytree(self.tmp / "aside", where, symlinks=True)
-            with self.nothing(), self.nothing_moves(where.parent), unittest.mock.patch.object(worktrees.os, "rename", side_effect=AssertionError("moved")):
+            with self.nothing(), self.nothing_moves(where.parent), unittest.mock.patch.object(worktrees, "_move", side_effect=AssertionError("moved")):
                 self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
 
     def test_one_that_is_gone_or_there_twice(self):
@@ -588,12 +620,6 @@ class Remove(Repositories):
 
     def test_an_interruption_anywhere(self):
         """AC6, AC8: killed before and after each step. Then it is removed, and one that has something in it is found again with all of it."""
-        real_rmtree = shutil.rmtree
-
-        def half(where, *_):
-            (where / "code/a.txt").unlink()  # and then the process dies
-            os.kill(os.getpid(), signal.SIGKILL)
-
         def steps(n, mine):
             count = [0]
 
@@ -610,14 +636,14 @@ class Remove(Repositories):
                 return call
 
             def work():
-                with unittest.mock.patch.object(worktrees.os, "rename", step(os.rename)), unittest.mock.patch.object(worktrees, "_say", step(worktrees._say)), \
-                        unittest.mock.patch.object(worktrees, "_delete", half if n == "half" else step(worktrees._delete)), self.at("web") as h:
+                with unittest.mock.patch.object(worktrees, "_move", step(worktrees._move)), unittest.mock.patch.object(worktrees, "_say", step(worktrees._say)), \
+                        unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: (step(real) if str(d).endswith(".removing") else real)(d, *a, **kw)), self.at("web") as h:
                     worktrees.remove(h, self.run_id, self.env)
                 return count[0]
             pid, said = self.process(work)
             self.end(pid)
             return said
-        for mine, points in ((False, [*range(1, 9), "half"]), (True, range(1, 5))):
+        for mine, points in ((False, range(1, 9)), (True, range(1, 5))):
             for n in points:
                 with self.subTest(n, mine=mine):
                     with self.working() as (h, self.run_id, where):
@@ -630,7 +656,7 @@ class Remove(Repositories):
                         said = worktrees.remove(h, self.run_id, self.env)[0]
                     if mine:
                         self.assertEqual((said, self.files(where), self.events(self.run_id)), ("kept", before, ["building", "ready"]))
-                        real_rmtree(where)
+                        shutil.rmtree(where)
                     else:
                         self.assertIn(said, ("removed", "unchanged"))
                         self.assertEqual((os.listdir(where.parent), self.events(self.run_id)), ([], ["building", "ready", "removing", "removed"]))

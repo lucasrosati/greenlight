@@ -448,13 +448,13 @@ class Limits(Sessions):
 
     def test_what_does_not_want_to_end(self):
         """It is asked first, and then killed, with all that it started."""
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 3, "tokens": None, "cents": None}):
             a = self.do(h, run_id, 1, "trap '' TERM; sleep 60 & echo $! > $HOME/pid; while true; do sleep 1; done")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"]), ("timed-out", -9))
             self.assertFalse(self.alive(self.pid()))
 
     def test_it_ends_well_when_it_is_asked(self):
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 3, "tokens": None, "cents": None}):
             a = self.do(h, run_id, 1, f"trap 'echo kept > code/a.txt; exit 0' TERM\n{self.says(claude(), after='')}while true; do sleep 0.1; done")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["work"]["changed"]), ("timed-out", 0, 1))
 
@@ -465,6 +465,12 @@ class Limits(Sessions):
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("failed", "it printed too much"))
             a = self.do(h, run_id, 3, self.says(claude(), "head -c 100000 /dev/zero >&2"))[1]  # and whoever ends before anybody looks
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("failed", "it printed too much", 0))
+            self.new_approval()
+            h.release(run_id, "abandoned")
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+            prompt = self.says(claude(), "bash -c 'trap \"head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
+            a = self.do(h, run_id, 1, prompt)[1]  # and what stays behind, when it is asked to end
+            self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["stopped"] > 0), ("failed", "it printed too much", True))
 
     def test_load_check(self):
         """It runs before a session. Any answer but 0 defers it, and nothing is written."""
@@ -492,6 +498,7 @@ class Limits(Sessions):
             self.assertEqual(self.do(h, run_id, 2)[1]["end"]["outcome"], "done")
 
     refused_program = Attempt.refused_program
+    new_approval = Attempt.new_approval
 
 
 # A child that leaves its session, closes what it inherited, and starts another one, as Node does and a daemon does
@@ -526,15 +533,14 @@ class Children(Sessions):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
             self.assertEqual(json.loads((self.artifacts(run_id) / "1.processes").read_text()), {"boot": supervisor.boot(), "pids": {}, "sessions": {}, "mark": f"{run_id}.1"})
 
-    def test_what_could_not_be_written_down_is_written_later(self):
+    def test_what_could_not_be_written_down(self):
+        """Whoever comes after the supervisor would not know of it: the session is ended, and it is tried again until everybody is gone."""
         with self.working() as (h, run_id, _):
             files = self.artifacts(run_id) / "1.processes"
-            prompt = f"""mkdir {files}.new; sleep 60 & echo $! > $HOME/pid; sleep 1.2
-                grep -q "\"$!\"" {files} && echo early > $HOME/seen
-                rmdir {files}.new; sleep 1.2
-                grep -q "\"$!\"" {files} && echo later >> $HOME/seen"""
-            self.do(h, run_id, 1, prompt)
-            self.assertEqual((self.worker_home / "seen").read_text(), "later\n")
+            a = self.do(h, run_id, 1, f"trap 'rmdir {files}.new' TERM; mkdir {files}.new; sleep 60 & echo $! > $HOME/pid; wait; wait")[1]
+            self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "what it started could not be written down"))
+            self.assertFalse(self.alive(self.pid()))
+            self.assertEqual(json.loads(files.read_text())["pids"], {})
 
     def run_until_killed(self, prompt, *kill):
         """A run in a process that is killed while its provider works. Returns its run_id; `kill`: "core", "supervisor", in this order."""
@@ -602,7 +608,9 @@ class Children(Sessions):
                 f = self.artifacts(run_id) / name
                 f.unlink()
                 f.symlink_to(self.tmp / "nothing")
-            self.assertEqual(attempts.settle(h, run_id, self.env)["end"]["reason"], "nobody saw it end")
+            with unittest.mock.patch.object(attempts.hashlib, "file_digest", side_effect=OSError("I/O error")):  # of the one that is left
+                a = attempts.settle(h, run_id, self.env)
+            self.assertEqual((a["end"]["reason"], a["end"]["printed"]), ("nobody saw it end", {}))
             h.release(run_id, "abandoned")
 
     def test_its_supervisor_is_gone(self):
@@ -712,14 +720,13 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.follow({99: "z"}, now, s12="another time"), {"pids": {}, "sessions": {}})  # that number began another session
         self.assertEqual(self.follow({99: "z"}, now, s77="z"), {"pids": {}, "sessions": {}})
         orphan = {13: (1, 12, "e")}  # whoever began the session has ended
-        self.assertEqual(self.follow({13: "e"}, orphan), {"pids": {13: "e"}, "sessions": {12: None}})
         self.assertEqual(self.follow({}, orphan, s12="d"), {"pids": {13: "e"}, "sessions": {12: "d"}})
-        self.assertEqual(self.follow({}, now, s12=None), {"pids": {}, "sessions": {}})  # and it does not come back
+        self.assertEqual(self.follow({13: "e"}, {**orphan, 14: (1, 12, "h")}), {"pids": {13: "e"}, "sessions": {}})  # nobody knows who began it: 14 can be of somebody else
+        self.assertEqual(self.follow({21: "g"}, {**now, 21: (1, 20, "g")}), {"pids": {21: "g"}, "sessions": {}})  # in a session of somebody else
         self.assertEqual(self.follow({}, now, parent=20), {"pids": {21: "g"}, "sessions": {21: "g"}})
 
     def test_whoever_looks_is_not_one_of_them(self):
-        mine = os.getsid(0)
-        now = {10: (5, mine, "b"), 5: (1, mine, "a")}  # it has not begun its own session yet
+        now = {10: (5, 5, "b"), 5: (1, 5, "a")}  # it has not begun its own session yet
         self.assertEqual(self.follow({10: "b"}, now, s10="b"), {"pids": {10: "b"}, "sessions": {}})
 
     def test_the_table_of_this_computer(self):

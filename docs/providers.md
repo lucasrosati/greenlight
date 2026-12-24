@@ -59,7 +59,7 @@ Both rows are only added. The first is written before anything starts: the provi
 | `done` | its exit, its answer and the worktree all say so. It does not say that the work is good: nobody has verified it |
 | `failed` | any of the three does not |
 | `timed-out`, `over-budget` | it reached that limit |
-| `interrupted` | Greenlight went away, or lost its lease, or nobody saw it end |
+| `interrupted` | Greenlight went away or lost its lease, what it started could not be written down, or nobody saw it end |
 
 With it: the reason, the exit, the time it took, how many processes had to be ended after it, its turns and session, its usage with quality and source as in the v1 checkpoint contract, which amounts were more than allowed, what is in the worktree (commits and counts), and the SHA-256 of what it printed.
 
@@ -70,8 +70,8 @@ What it printed stays in `artifacts/<project_id>/<run_id>/<number>.out` and `.er
 A run keeps its lease, and the place on the host, for as long as anything that it started is alive. Three things prove it:
 
 1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It and the provider inherit the lock of the lease, so the kernel keeps everybody out while one of them is alive, also when Greenlight is not.
-2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by its session, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
-   writes that down, and the provider does not begin before its own number is written.
+2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
+   writes that down, and the provider does not begin before its own number is written. If it cannot be written, the session is ended.
 3. **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force, and only then says how the session ended. `reconcile` and `release` are refused while a process that was written down is alive.
 
 **When Greenlight is gone**, the supervisor notices at once and ends the session. A new process reconciles, goes on with the same approvals, and `settle(run_id)` records how that attempt ended. A run with an attempt that has no end cannot be closed. The next one works in the same worktree, with whatever the last one left.

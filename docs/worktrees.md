@@ -19,24 +19,27 @@ shares the branches, the hooks and the configuration of that repository with the
 
 | Operation | Who may | What it does | Repeated |
 |---|---|---|---|
-| `create(run_id)` | the process that has the lease of that run, now and in time | builds it next to its place, checks that it is the commit of the claim and nothing else, writes down which directory it is, gives it its name, and records it as `ready` | checks the one that is there |
+| `create(run_id)` | the process that has the lease of that run, now and in time | builds it next to its place, checks that it is the commit of the claim and nothing else, writes down which directory it is and a digest of all that is in it, gives it its name, and records it as `ready` | checks the one that is there |
 | `use(run_id)` | the same | says where it is, and what there is in it: the head, the commit of its branch, the commits since the claim, and how many files are changed or were added. No name and no content | looks again |
-| `remove(run_id)` | the process at work on the project, for a run that is closed | deletes it, only if it is exactly the commit of the claim | nothing |
+| `remove(run_id)` | the process at work on the project, for a run that is closed | deletes it, only if it is exactly as it was made | nothing |
 
 - **One that is not provably the one of the run is not used.** It has to be the directory that Greenlight made (its inode), so a copy is not it. Its branch has to be there, and what is checked out and that branch have to come from the commit of the claim. If it is gone, it is not made again: nobody knows what was in it. The run can still be abandoned.
-- **Something else in its place** is neither used nor touched, also when it has the same content. An interruption can leave a worktree with its name and not recorded as `ready`: it is accepted if it is the directory that was written down, and nothing was added.
+- **Something else in its place** is neither used nor touched, also when it has the same content. An interruption can leave a worktree with its name and not recorded as `ready`: it is accepted if it is the directory that was written down, exactly as it was made.
 - **An interruption while it is built** leaves a directory `.<ticket>-<run_id>.building-…`. Nobody uses it again, and Greenlight does not delete it: a person can.
 
 ## What is deleted
 
-**One thing only: a directory that Greenlight made itself, and that was just proved to be the commit of its claim, and nothing more.** `remove` keeps it, and says why, if there is any of this in it:
+**One thing only: a directory that Greenlight made itself, and that is still exactly as it was made.** When it is made, a digest is recorded of every name, kind, permission and byte in it, the repository included. `remove` makes it again, and keeps the worktree if there is any difference:
 
-- a file that is changed, missing, new or ignored, or that can be run now, also when the index or a setting was told to hide it;
-- anything in its repository that is not in the history of that commit: a commit on any branch, a stash, what is staged, and what nothing names any more;
-- something staged, also a file that is only staged to go; something in the directory of a submodule; a branch of the run that is elsewhere, or another git setting;
+- a file that is changed, missing, new or ignored, that can be run now, or whose line ends are others, also when git was told to hide it or takes it for the same;
+- anything in its repository: a commit on any branch, a stash, a branch, a hook, a setting, what is staged, and what nothing names any more;
+- an empty directory, or something in the directory of a submodule;
 - anything that could not be examined.
 
-First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. An interruption leaves it in one of these places, and `remove` goes on from there, if it is still the same directory and nothing was added since: the files go first and the repository last, so that can still be told.
+Only the index of git is not compared as a file, because git writes it anew when it only looks; what is staged in it is.
+
+First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. No move ever takes a name that something has. An interruption leaves it in one of these places, and `remove` goes on
+from there. If the deletion itself was interrupted, nobody can tell any more whether something was added: what is left stays in `.removing`, for a person.
 
 In B3 nobody pushes the work, so a worktree with work in it always stays. Deleting one whose work was merged is for the phase that can prove it.
 

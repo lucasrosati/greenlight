@@ -164,13 +164,13 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   WHEN EXISTS (SELECT 1 FROM leases WHERE run_id = NEW.run_id OR project_id = NEW.project_id OR repository = NEW.repository OR slot = NEW.slot)
   BEGIN SELECT RAISE(ABORT, 'a lease is never replaced'); END""",
 # What became of the worktree of a run (B3, worktrees.py). `building`: it is whole, and gets its name next; `removing`: it was proved that nothing
-# would be lost. `identity` tells the directory that Greenlight made from any other one
+# would be lost
 """CREATE TABLE IF NOT EXISTS worktree_events (
   seq         INTEGER PRIMARY KEY,
   run_id      TEXT NOT NULL,
   project_id  TEXT NOT NULL,
   status      TEXT NOT NULL CHECK (status IN ('building', 'ready', 'removing', 'removed')),
-  identity    TEXT NOT NULL,
+  made        TEXT NOT NULL,  -- which directory it is, and the digest of all that was in it
   recorded_at TEXT NOT NULL,
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
