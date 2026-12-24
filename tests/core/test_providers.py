@@ -198,7 +198,7 @@ class Sessions(Repositories):
 class Attempt(Sessions):
     def test_from_the_prompt_to_the_result(self):
         """AC3, AC5: what it was given, what it was allowed, what it did and how it ended."""
-        prompt = self.says(claude(), "echo changed > code/a.txt; echo new > code/new.txt; git add -A; git commit -q -m work", "echo later > code/later.txt", "echo complaint >&2")
+        prompt = self.says(claude(), "echo changed > code/a.txt; echo new > code/new.txt; git add -A; git commit -q -m work", "echo later > code/later.txt", "echo complaint >&2", "bash -c 'kill -PIPE $$; echo ignored > $HOME/pipe'")
         with self.only("web"), self.nothing_moves(self.tmp / "dev"), self.working() as (h, run_id, where):
             self.asked.clear()
             said, a = self.do(h, run_id, 1, prompt)
@@ -214,6 +214,7 @@ class Attempt(Sessions):
             self.assertTrue(0 <= end["duration_ms"] < 60_000)
             self.assertEqual((self.worker_home / "argv").read_text().split("\n")[:-1], providers.ADAPTERS["claude"].argv({"cents": None}))
             self.assertEqual((self.worker_home / "cwd").read_text().strip(), str(where))
+            self.assertFalse((self.worker_home / "pipe").exists())  # Python ignores that signal, and the provider does not
             env = dict(line.partition("=")[::2] for line in (self.worker_home / "env").read_text().splitlines())
             self.assertEqual({k: v for k, v in env.items() if k not in ("_", "SHLVL", "PWD", "OLDPWD", "__CF_USER_TEXT_ENCODING")}, {**self.worker.env, "GREENLIGHT_SESSION": f"{run_id}.1"})  # nothing of Greenlight's own, but the mark
             for f in self.artifacts(run_id).iterdir():
@@ -273,7 +274,7 @@ class Attempt(Sessions):
     def test_who_may_start_one(self):
         """AC2, AC6: whoever holds the lease, in the worktree of that run, with the approvals and the configuration of the claim."""
         with self.working(made=False) as (h, run_id, _):
-            with self.refused("has no worktree"):
+            with self.refused("is not a directory that can be opened", worktrees.WorktreeError):
                 self.do(h, run_id)
             worktrees.create(h, run_id, self.env)
             self.clock += leases.SECONDS
@@ -410,7 +411,7 @@ class Limits(Sessions):
     def test_a_budget_that_is_used_up(self):
         self.limit(budget={"claude": {"ticket": {"cents": 50}}})
         with self.working() as (h, run_id, _):
-            self.do(h, run_id, 1, self.says(claude(total_cost_usd=0.5)))
+            self.assertEqual(self.do(h, run_id, 1, self.says(claude(total_cost_usd=0.5)))[1]["end"]["outcome"], "done")
             with self.refused("the budget of the ticket is used up: 50 of 50 cents", attempts.Exhausted):
                 self.do(h, run_id, 2)
             h.release(run_id, "abandoned")
@@ -460,9 +461,9 @@ class Limits(Sessions):
 
     def test_what_it_prints(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
-            for n, to in ((1, ""), (2, ">&2")):
-                a = self.do(h, run_id, n, f"exec yes {to}")[1]
-                self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("failed", "it printed too much"))
+            for n, prompt in ((1, "exec yes"), (2, self.says(claude(result="x" * 100_000)))):
+                a = self.do(h, run_id, n, prompt)[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"]), ("failed", "it printed too much", "unknown"))  # it is not even read
             a = self.do(h, run_id, 3, self.says(claude(), "head -c 100000 /dev/zero >&2"))[1]  # and whoever ends before anybody looks
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("failed", "it printed too much", 0))
             self.new_approval()
@@ -531,16 +532,21 @@ class Children(Sessions):
             self.assertEqual((a["end"]["outcome"], a["end"]["stopped"]), ("done", 3))
             for n in (1, 2, 3):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
-            self.assertEqual(json.loads((self.artifacts(run_id) / "1.processes").read_text()), {"boot": supervisor.boot(), "pids": {}, "sessions": {}, "mark": f"{run_id}.1"})
+            known = json.loads((self.artifacts(run_id) / "1.processes").read_text())
+            self.assertEqual({k: v for k, v in known.items() if k != "sessions"}, {"boot": supervisor.boot(), "pids": {}, "mark": f"{run_id}.1", "over": True})
 
     def test_what_could_not_be_written_down(self):
         """Whoever comes after the supervisor would not know of it: the session is ended, and it is tried again until everybody is gone."""
         with self.working() as (h, run_id, _):
-            files = self.artifacts(run_id) / "1.processes"
-            a = self.do(h, run_id, 1, f"trap 'rmdir {files}.new' TERM; mkdir {files}.new; sleep 60 & echo $! > $HOME/pid; wait; wait")[1]
+            files = [self.artifacts(run_id) / f"{n}.processes" for n in range(1, 4)]
+            a = self.do(h, run_id, 1, f"trap 'rmdir {files[0]}.new' TERM; mkdir {files[0]}.new; sleep 60 & echo $! > $HOME/pid; wait; wait")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "what it started could not be written down"))
             self.assertFalse(self.alive(self.pid()))
-            self.assertEqual(json.loads(files.read_text())["pids"], {})
+            self.assertEqual((json.loads(files[0].read_text())["pids"], json.loads(files[0].read_text())["over"]), ({}, True))
+            for n, more in ((2, f"mkdir {files[1]}.new"), (3, f"rm {self.artifacts(run_id)}/3.out")):  # also when it ends at the same moment, and without the file it is measured by
+                (self.worker_home / "pid").unlink()
+                a = self.do(h, run_id, n, self.says(claude(), f"{more}; sleep 60 & echo $! > $HOME/pid"))[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["stopped"], self.alive(self.pid())), ("interrupted" if n == 2 else "failed", 0, 1, False))
 
     def run_until_killed(self, prompt, *kill):
         """A run in a process that is killed while its provider works. Returns its run_id; `kill`: "core", "supervisor", in this order."""
@@ -563,7 +569,8 @@ class Children(Sessions):
         os.close(r)
         self.addCleanup(self.end, core)
         self.pid()
-        watcher = next(p for p, (parent, _, _) in supervisor.table().items() if parent == core)
+        watcher, session = next((p, session) for p, (parent, session, _) in supervisor.table().items() if parent == core)
+        self.assertEqual(session, watcher)  # Control-C in the terminal of Greenlight does not reach it
         for who in kill:
             os.kill({"core": core, "supervisor": watcher}[who], signal.SIGKILL)
             if who == "core":
@@ -604,10 +611,10 @@ class Children(Sessions):
             for status in ("abandoned", "finished"):
                 with self.refused("settle it first"):
                     h.release(run_id, status)
-            for name in ("1.end", "1.out"):  # and it can always be: what cannot be read is not known
-                f = self.artifacts(run_id) / name
-                f.unlink()
-                f.symlink_to(self.tmp / "nothing")
+            end, out = (self.artifacts(run_id) / f"1.{x}" for x in ("end", "out"))  # and it can always be: what cannot be read is not known
+            end.write_text('{"why": "exited"}')
+            out.unlink()
+            out.symlink_to(self.tmp / "nothing")
             with unittest.mock.patch.object(attempts.hashlib, "file_digest", side_effect=OSError("I/O error")):  # of the one that is left
                 a = attempts.settle(h, run_id, self.env)
             self.assertEqual((a["end"]["reason"], a["end"]["printed"]), ("nobody saw it end", {}))
@@ -718,16 +725,18 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.follow({99: "z"}, now), {"pids": {}, "sessions": {}})
         self.assertEqual(self.follow({99: "z"}, now, s12="d"), {"pids": {12: "d", 13: "e"}, "sessions": {12: "d"}})
         self.assertEqual(self.follow({99: "z"}, now, s12="another time"), {"pids": {}, "sessions": {}})  # that number began another session
-        self.assertEqual(self.follow({99: "z"}, now, s77="z"), {"pids": {}, "sessions": {}})
+        self.assertEqual(self.follow({99: "z"}, now, s77="z"), {"pids": {}, "sessions": {77: "z"}})  # nobody is seen in it now, and somebody can be at the next look
         orphan = {13: (1, 12, "e")}  # whoever began the session has ended
         self.assertEqual(self.follow({}, orphan, s12="d"), {"pids": {13: "e"}, "sessions": {12: "d"}})
         self.assertEqual(self.follow({13: "e"}, {**orphan, 14: (1, 12, "h")}), {"pids": {13: "e"}, "sessions": {}})  # nobody knows who began it: 14 can be of somebody else
         self.assertEqual(self.follow({21: "g"}, {**now, 21: (1, 20, "g")}), {"pids": {21: "g"}, "sessions": {}})  # in a session of somebody else
         self.assertEqual(self.follow({}, now, parent=20), {"pids": {21: "g"}, "sessions": {21: "g"}})
 
-    def test_whoever_looks_is_not_one_of_them(self):
-        now = {10: (5, 5, "b"), 5: (1, 5, "a")}  # it has not begun its own session yet
-        self.assertEqual(self.follow({10: "b"}, now, s10="b"), {"pids": {10: "b"}, "sessions": {}})
+    def test_a_look_before_the_provider_has_begun_its_session(self):
+        """It is still in the one of whoever looks, who is not one of them. And its own is not forgotten: it can have ended at the next look."""
+        found = self.follow({10: "b"}, {10: (5, 5, "b"), 5: (1, 5, "a")}, s10="b")
+        self.assertEqual(found, {"pids": {10: "b"}, "sessions": {10: "b"}})
+        self.assertEqual(self.follow(found["pids"], {11: (1, 10, "c"), 5: (1, 5, "a")}, s10="b"), {"pids": {11: "c"}, "sessions": {10: "b"}})
 
     def test_the_table_of_this_computer(self):
         child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, start_new_session=True)
@@ -759,11 +768,30 @@ class Supervisor(unittest.TestCase):
     def test_the_computer_was_started_again(self):
         """Then nobody of before is left, whoever has those numbers now."""
         self.assertEqual(supervisor.boot(), supervisor.boot())
-        me = {"boot": supervisor.boot(), "mark": "x", "pids": {str(os.getpid()): supervisor.table()[os.getpid()][2]}, "sessions": {}}
+        me = {"boot": supervisor.boot(), "mark": "x", "pids": {str(os.getpid()): supervisor.table()[os.getpid()][2]}, "sessions": {}, "over": False}
         self.assertIn(os.getpid(), supervisor.left(me))
         self.assertEqual(supervisor.left({**me, "boot": "another"}), set())
+        self.assertEqual(supervisor.left({**me, "over": True}), set())
+        child = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"GREENLIGHT_SESSION": "x"})
+        self.addCleanup(child.communicate)
+        child.stdout.readline()
+        self.assertEqual(supervisor.left({**me, "pids": {}}), {child.pid})  # the last look can have missed it: only the end says that nobody is left
         with unittest.mock.patch.object(supervisor, "_sysctl", lambda name: b"\0"), unittest.mock.patch.object(pathlib.Path, "read_bytes", lambda p: b"\n"), self.assertRaises(OSError):
             supervisor.boot()
+
+    def test_it_does_not_look_all_the_time(self):
+        """Every look at the table can start a program, whose end wakes it too."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        counts = supervisor.command()
+        counts[5] = counts[5].replace("supervisor.main()", f"looks, table = [], supervisor.table; supervisor.table = lambda: looks.append(1) or table(); supervisor.main(); open('{tmp}/looks', 'w').write(str(len(looks)))")
+        s = subprocess.Popen(counts, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
+        self.addCleanup(s.stdin.close)
+        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
+        s.stdin.flush()
+        self.assertEqual(s.wait(20), 0)
+        self.assertLess(int((tmp / "looks").read_text()), 12)
 
     @unittest.skipUnless(supervisor.LINUX, "only there it adopts them")
     def test_whoever_no_look_at_the_table_shows(self):

@@ -36,9 +36,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(where, args, env, ok=(0,), **extra) -> bytes:
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra})
-    if rc not in ok:
+def _git(where, args, env, keep=(), **extra) -> bytes:
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, keep)
+    if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
 
@@ -63,7 +63,7 @@ def _identity(where, env) -> str:
 
     A setting can name a program or another place, or hide a change. So they are all as git wrote them, except for who the author of a commit is.
     """
-    if os.path.islink(where) or not os.path.isdir(where):
+    if not os.path.isdir(where):
         raise WorktreeError(f"{where} is not a directory")
     git = where / ".git"
     try:
@@ -130,6 +130,19 @@ def _changed(where, run, made, env) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _held(where):
+    """The descriptor of a directory, which stays the same one whatever its name is given to."""
+    try:
+        fd = os.open(where, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise WorktreeError(f"{where} is not a directory that can be opened ({e.strerror})") from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _move(a, b):
     """Give a directory another name, never one that something has, not even an empty directory."""
     fd = os.open(a.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -159,15 +172,15 @@ def look(h, run, env) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ its life
-def _build(rec, run, where, env) -> tuple[pathlib.Path, str]:
+def _build(h, run, where, env) -> tuple[pathlib.Path, str]:
     """(where it is, what to record of it): the commit of the claim and its history, copied from the checkout, which is only read. It has no name yet."""
     new = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.building-", dir=where.parent))
-    base, own = run["base_commit"], f"refs/heads/{branch(run)}"
-    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE)[0] != 0:
+    base, own, checkout, lock = run["base_commit"], f"refs/heads/{branch(run)}", h.store.get(h.project_id)["checkout_root"], (h.lock,)  # git keeps the lease while it writes, whoever started it
+    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE, keep=lock)[0] != 0:
         raise gitio.GitError("git init failed")
-    _git(new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", rec["checkout_root"], f"{base}:{own}"],
-         env, GIT_ALLOW_PROTOCOL="file")
-    _git(new, ["read-tree", "-m", "-u", "HEAD"], env)
+    _git(new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
+         env, lock, GIT_ALLOW_PROTOCOL="file")
+    _git(new, ["read-tree", "-m", "-u", "HEAD"], env, lock)
     if _files(new, base, env) != (0, 0):
         raise WorktreeError("it did not become the commit of the claim")
     return new, f"{_identity(new, env)} {_content(new)}"
@@ -188,7 +201,7 @@ def create(h, run_id, env) -> tuple[str, pathlib.Path]:
             if ("building", made) not in _said(h, run):
                 raise WorktreeError(f"there is something at {where} that Greenlight did not make, or that is not as it was made")
         else:
-            new, made = _build(h.store.get(h.project_id), run, where, env)
+            new, made = _build(h, run, where, env)
             with h._tx():
                 h.at_work(run_id)
                 _say(h, run, "building", made)
@@ -211,18 +224,11 @@ def use(h, run_id, env) -> tuple[pathlib.Path, dict]:
 def opened(h, run_id, env):
     """The descriptor of its directory, looked at while it is open: whatever gets its name later is not it."""
     where = path(h.store, h.at_work(run_id))
-    try:
-        fd = os.open(where, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as e:
-        use(h, run_id, env)  # says what is wrong
-        raise WorktreeError(f"the worktree cannot be opened ({e.strerror})") from None
-    try:
+    with _held(where) as fd:
         use(h, run_id, env)
         if not os.path.samestat(os.fstat(fd), os.lstat(where)):
             raise WorktreeError(f"{where} was replaced while it was looked at")
         yield fd
-    finally:
-        os.close(fd)
 
 
 def remove(h, run_id, env) -> tuple[str, str | None]:
@@ -235,6 +241,8 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
         raise registry.RegistryError(f"{run_id} is not closed: its worktree stays")
     h.quiet(run_id)
     where, (said, made) = path(h.store, run), _last(h, run)
+    if said is None and os.path.lexists(where) and (built := _said(h, run)):  # it got its name, and the process died before it was given to the run
+        said, made = "ready", built[0][1]
     if said in (None, "removed"):
         return "unchanged", None
     away = where.with_name(f".{where.name}.removing")
@@ -246,18 +254,26 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
         _move(where, away)
     if os.path.lexists(away):
         try:
-            why = _changed(away, run, made, env)
+            with _held(away) as fd:
+                why = _changed(away, run, made, env)
+                if not os.path.samestat(os.fstat(fd), os.lstat(away)):
+                    raise WorktreeError(f"{away} was replaced while it was looked at")
+                if not why:
+                    if said == "ready":
+                        with h._tx():
+                            _say(h, run, "removing", made)
+                        said = "removing"
+                    for name in os.listdir(fd):  # through its descriptor: whatever gets its name meanwhile is not it
+                        shutil.rmtree(name, dir_fd=fd) if stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode) else os.unlink(name, dir_fd=fd)
+                    os.rmdir(away)
         except (WorktreeError, *_FAILURES) as e:
             why = str(e)
         if why and said == "removing":
             return "kept", f"its deletion stopped half way, and what is left in {away} is for a person: {why}"
         if why:
-            _move(away, where)
+            if str(os.lstat(away).st_ino) == made.split()[0]:  # what is of somebody else stays where they put it
+                _move(away, where)
             return "kept", why.replace(str(away), str(where))
-        if said == "ready":
-            with h._tx():
-                _say(h, run, "removing", made)
-        shutil.rmtree(away)
     with h._tx():
         _say(h, run, "removed", made)
     return "removed", None

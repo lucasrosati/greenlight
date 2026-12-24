@@ -27,6 +27,7 @@ from . import executables, strictjson
 
 LOOK = 0.5  # seconds between two looks at the process table
 GRACE = 10  # seconds between asking a process to end and killing it
+EMPTY = 2  # looks that have to show nobody: while a process changes its program, macOS does not show it for a moment
 MARK = "GREENLIGHT_SESSION"
 LINUX = sys.platform == "linux"
 
@@ -61,12 +62,11 @@ def table() -> dict:
                 if state not in "ZX":
                     out[int(pid)] = (int(parent), int(session), rest[15])
         return out
-    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
+    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
     for line in said.splitlines():
-        pid, parent, state, started = line.split(None, 3)
-        if not state.startswith("Z"):
-            with contextlib.suppress(ProcessLookupError):  # it ended meanwhile
-                out[int(pid)] = (int(parent), os.getsid(int(pid)), started.strip())
+        pid, parent, started = line.split(None, 2)
+        with contextlib.suppress(ProcessLookupError):  # it has ended, also if nobody has waited for it yet
+            out[int(pid)] = (int(parent), os.getsid(int(pid)), started.strip())
     return out
 
 
@@ -90,13 +90,12 @@ def follow(known, now, parent=None) -> dict:
     """
     began = {p: started for p, (_, _, started) in now.items()}
     pids = {p: s for p, s in known["pids"].items() if began.get(p) == s}  # the same number can be another process now
-    used = {session for _, session, _ in now.values()}
-    sessions = {s: when for s, when in known["sessions"].items() if s in used and began.get(s, when) == when}  # and another session
+    sessions = {s: when for s, when in known["sessions"].items() if began.get(s, when) == when}  # and another session. One where nobody is seen now stays: see EMPTY
     while True:
         sessions = {**{p: s for p, s in pids.items() if now[p][1] == p}, **sessions}  # only those that one of them began: in another one there are others
         more = [p for p, (its, session, _) in now.items() if p not in pids and (its in pids or its == parent or session in sessions)]
         if not more:  # what is left could still have lost everybody who led to it
-            more = [p for p in now if p not in pids and p != os.getpid() and marked(p, known["mark"])]
+            more = [p for p in now if p not in pids and marked(p, known["mark"])]
         if not more:
             return {**known, "pids": pids, "sessions": sessions}
         pids |= {p: began[p] for p in more}
@@ -105,9 +104,13 @@ def follow(known, now, parent=None) -> dict:
 def left(known) -> set:
     """The processes that are alive of those that were written down, and of all that they started."""
     known = {**known, **{what: {int(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}}
-    if known["boot"] != boot() or not known["pids"] and not known["sessions"]:
+    if known["boot"] != boot() or known["over"]:
         return set()
-    return set(follow(known, table())["pids"])
+    for _ in range(EMPTY):
+        if found := set(follow(known, table())["pids"]):
+            return found
+        time.sleep(0.05)
+    return set()
 
 
 # ------------------------------------------------------------------------------------------ the program
@@ -120,20 +123,17 @@ def _write(path, value):
     os.replace(f"{path}.new", path)
 
 
-def _start(job, prompt, gate, opens) -> int:
+def _start(job, prompt, prints, gate, opens) -> int:
     """The provider, in a session of its own. It waits at the gate, and ends there if this process does."""
-    out, err = (os.open(f"{job['files']}.{x}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600) for x in ("out", "err"))
     pid = os.fork()
     if pid:
-        os.close(out)
-        os.close(err)
         return pid
     try:
         os.close(opens)
         os.setsid()
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and a program that is started inherits that
         if os.read(gate, 1):
-            for theirs, own in enumerate((prompt, out, err)):
+            for theirs, own in enumerate((prompt, *prints)):
                 os.dup2(own, theirs)
             os.fchdir(job["where"])
             executables.become(job["argv"], {**job["env"], MARK: job["mark"]})
@@ -152,6 +152,7 @@ def supervise(job):
         raise OSError("the system does not let this process adopt what the provider starts")
     woken, wakes = os.pipe()
     os.set_blocking(wakes, False)
+    os.set_blocking(woken, False)
     signal.set_wakeup_fd(wakes)  # it gets the number of each signal
     for s in (signal.SIGCHLD, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, lambda *_: None)
@@ -160,36 +161,39 @@ def supervise(job):
         prompt.write(job["prompt"].encode())
         prompt.flush()
         prompt.seek(0)
-        provider = _start(job, prompt.fileno(), gate, opens)
+        prints = [os.open(f"{files}.{x}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600) for x in ("out", "err")]
+        provider = _start(job, prompt.fileno(), prints, gate, opens)
     started = table()[provider][2]
-    known = {"boot": boot(), "mark": job["mark"], "pids": {provider: started}, "sessions": {provider: started}}
+    known = {"boot": boot(), "mark": job["mark"], "pids": {provider: started}, "sessions": {provider: started}, "over": False}
 
     def write_down():
         _write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
         return known
 
     def printed_now():
-        return sum(os.stat(f"{files}.{x}").st_size for x in ("out", "err"))
+        return sum(os.fstat(fd).st_size for fd in prints)
     written = write_down()  # before it does anything: if this fails, or this process is killed here, it never does
-    began, why, since, status, told, stopped, sources = time.monotonic(), None, None, None, set(), 0, [0, woken]
+    began, why, since, status, told, sources = time.monotonic(), None, None, None, set(), [0, woken]
     childless = asked = unwritten = late = False
+    empty = 0
     os.write(opens, b"x")
     while True:
-        for source in select.select(sources, [], [], 0.05 if why else max(0, min(LOOK, began + job["timeout_s"] - time.monotonic())))[0]:
-            said = os.read(source, 4096)
-            asked |= source == 0 and not said or source == woken and bool(set(said) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
-            if not said:
-                sources.remove(source)
+        if 0 in select.select(sources, [], [], 0.05 if why else LOOK)[0] and not os.read(0, 4096):
+            sources.remove(0)
+            asked = True
+        try:
+            now = table()
+        except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
+            time.sleep(0.05)
+            continue  # not to know is not that nobody is left
+        with contextlib.suppress(BlockingIOError):  # after the look: on macOS the end of `ps` wakes this process too
+            asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
         try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
                 if ended[0] == provider:
                     status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
         except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
             childless = True
-        try:
-            now = table()
-        except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
-            continue  # not to know is not that nobody is left
         known = follow(known, now, own)
         if known != written:
             try:
@@ -198,10 +202,11 @@ def supervise(job):
                 unwritten = True
         if why is None:
             late = late if status is not None else time.monotonic() - began >= job["timeout_s"]
-            why = "printed-too-much" if printed_now() > job["bytes"] else "timed-out" if late else "stopped" if asked else "exited" if status is not None else "not-written-down" if unwritten else None
+            why = "printed-too-much" if printed_now() > job["bytes"] else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "exited" if status is not None else None
             if why:
-                since, stopped = time.monotonic(), len(known["pids"]) if status is not None else 0
-        if childless and not known["pids"]:
+                since = time.monotonic()
+        empty = 0 if known["pids"] else empty + 1
+        if childless and empty >= EMPTY:
             if why == "exited" and printed_now() > job["bytes"]:  # what stayed behind went on printing
                 why = "printed-too-much"
             break
@@ -212,7 +217,10 @@ def supervise(job):
                     told.add(pid)
                     with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.kill(pid, signal.SIGKILL if last else signal.SIGTERM)
-    _write(f"{files}.end", {"why": why, "exit": os.waitstatus_to_exitcode(status), "duration_ms": int((since - began) * 1000), "stopped": stopped})
+    known["over"] = True
+    with contextlib.suppress(OSError):  # then whoever asks looks once more
+        write_down()
+    _write(f"{files}.end", {"why": why, "exit": os.waitstatus_to_exitcode(status), "duration_ms": int((since - began) * 1000), "stopped": len(told - {provider})})
 
 
 def main():

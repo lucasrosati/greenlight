@@ -44,14 +44,14 @@ class GitUnavailable(GitError):
     """no answer from git (killed, timed out) or from the disk: this says nothing about the repository."""
 
 
-def run(args, cwd, env, timeout=20, input="", extra=()):
+def run(args, cwd, env, timeout=20, input="", extra=(), keep=()):
     """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly.
 
-    `extra` are GIT_* variables of the core itself: those of the caller never get through.
+    `extra` are GIT_* variables of the core itself: those of the caller never get through. `keep` are descriptors that git inherits.
     """
     text = {} if isinstance(input, bytes) else {"encoding": "utf-8", "errors": "surrogateescape"}  # as Python decodes paths
     try:
-        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, capture_output=True, timeout=timeout, input=input, **text)
+        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, capture_output=True, timeout=timeout, input=input, pass_fds=keep, **text)
     except subprocess.TimeoutExpired as e:
         raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
     if p.returncode < 0:

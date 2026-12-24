@@ -93,7 +93,7 @@ def _codex(text) -> Said:
     events = [strictjson.loads(line) for line in text.splitlines() if line.strip()]
     ends = [e for e in events if e["type"] in ("turn.completed", "turn.failed")]
     done = [e["type"] for e in ends] == ["turn.completed"]
-    if not events or len(ends) > 1:
+    if len(ends) > 1:
         raise ValueError("not one turn")
     tokens = None
     try:

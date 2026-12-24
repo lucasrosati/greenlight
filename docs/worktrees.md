@@ -50,8 +50,9 @@ because it could name a program or another place, or hide a change. A `.git` tha
 
 ## Limits
 
+- Extended attributes, dates and owners are not a part of the digest: they are lost with a worktree that is otherwise as it was made.
 - Filters are not applied: files of Git LFS are the pointers, and submodules are empty directories.
-- A process that already had a directory of the worktree open could write there between the look and the deletion. Of the run itself none is left by then ([providers.md](providers.md#what-is-still-alive)).
+- A process that already had a directory of the worktree open could write there between the look and the deletion, which goes through the directory that was looked at, whatever has its name by then. Of the run itself none is left by then ([providers.md](providers.md#what-is-still-alive)).
 - A tool that changes the git configuration of the repository, for example to install its hooks, makes the worktree unusable for the run.
 - Its inode tells a directory from any other for as long as it exists. After a move to another disk, or a restore from a backup, a worktree is another one: it stays, and is not used.
 - A checkout without its whole history, or that lacks the commit, cannot give it. Nothing is asked of a remote.
