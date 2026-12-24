@@ -307,12 +307,15 @@ class Create(Repositories):
         real, writes = gitio.executables.run, []
 
         def run(name, args, env, **options):
-            if {"init", "fetch", "read-tree"} & set(args) and "GIT_INDEX_FILE" not in env:
+            if "config" not in args and "rev-parse" not in args:  # one reads its input and ends, the other is about the checkout
                 writes.append(options["pass_fds"])
             return real(name, args, env, **options)
         with self.working(made=False) as (h, run_id, _), unittest.mock.patch.object(gitio.executables, "run", run):
             worktrees.create(h, run_id, self.env)
-            self.assertEqual(writes, [(h.lock,)] * 3)
+            worktrees.use(h, run_id, self.env)
+            h.release(run_id, "abandoned")
+            worktrees.remove(h, run_id, self.env)
+            self.assertEqual((set(writes), len(writes) > 8), ({(h.lock,)}, True))
 
     def test_another_one_while_it_is_opened(self):
         """It was somebody else's when it was opened, and the right one when it was looked at."""
@@ -578,10 +581,10 @@ class Remove(Repositories):
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
 
-            def look(at, *a):
+            def look(h_, at, *a):
                 self.assertFalse(where.exists())
                 (at / "mine.txt").write_text("mine\n")
-                return real(at, *a)
+                return real(h_, at, *a)
             with unittest.mock.patch.object(worktrees, "_changed", look):
                 self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             self.assertEqual((where / "mine.txt").read_text(), "mine\n")

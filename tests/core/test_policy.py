@@ -218,7 +218,7 @@ class Documents(unittest.TestCase):
         for key in ("max_concurrent_implementations", "budget", "max_corrections"):
             self.refused("overrides", overrides_doc(limits={key: 1}))
         for bad in ({"claude": {"run": {"cents": 0}}}, {"claude": {"run": {"cents": 1.5}}}, {"claude": {"run": {"cents": 1.0}}}, {"claude": {"run": {"cents": None}}}, {"claude": {"run": {"usd": 1}}}, {"claude": {"day": {"cents": 1}}},
-                    {"claude": {"run": 1}}, {"claude": 1}, {"other": {"run": {"cents": 1}}}, {"claude": {"run": {"cents": True}}}, None):
+                    {"claude": {"run": 1}}, {"claude": 1}, {"other": {"run": {"cents": 1}}}, {"claude": {"run": {"cents": True}}}, {"claude": {"run": {"tokens": 2 ** 53}}}, None):
             with self.subTest(bad):
                 self.refused("overrides", overrides_doc(limits={"budget": bad}))
         self.refused("global", global_doc(limits={**global_doc()["limits"], "budget": {}}))

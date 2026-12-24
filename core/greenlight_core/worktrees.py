@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 
-from . import approvals, executables, gitio, onboarding, paths, registry, statefiles
+from . import executables, gitio, onboarding, paths, registry, statefiles
 
 PATIENCE = 600  # seconds for a git command: a repository can be large
 _ALONE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -36,8 +36,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(where, args, env, keep=(), **extra) -> bytes:
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, keep)
+def _git(h, where, args, env, **extra) -> bytes:
+    """It keeps the lease of the project while it runs, also if whoever started it is gone."""
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,))
     if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
@@ -109,23 +110,23 @@ def _check(where, made, env):
         raise WorktreeError("its git configuration is not the one it was made with")
 
 
-def _files(where, commit, env) -> tuple[int, int]:
+def _files(h, where, commit, env) -> tuple[int, int]:
     """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change."""
     with tempfile.TemporaryDirectory(prefix="greenlight-index-", dir=registry.private_tmp(where.parents[2])) as tmp:
         index = {"GIT_INDEX_FILE": f"{tmp}/index"}
-        _git(where, ["read-tree", commit], env, **index)
+        _git(h, where, ["read-tree", commit], env, **index)
         # a submodule is a repository with a configuration of its own: git does not look into it
-        entries = _git(where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **index).split(b"\0")[:-1]
+        entries = _git(h, where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **index).split(b"\0")[:-1]
     added = sum(e.startswith(b"??") for e in entries)
     return len(entries) - added, added
 
 
-def _changed(where, run, made, env) -> str | None:
+def _changed(h, where, run, made, env) -> str | None:
     """Why it is not as it was made, or None: then nothing is lost with it."""
     _check(where, made, env)
     if _content(where) != made.rpartition(" ")[2]:
         return "it is not as it was made: something in it was changed, added or taken away"
-    if _git(where, ["diff-index", "--cached", "--name-only", run["base_commit"]], env):
+    if _git(h, where, ["diff-index", "--cached", "--name-only", run["base_commit"]], env):
         return "something is staged in it"
     return None
 
@@ -162,12 +163,14 @@ def look(h, run, env) -> dict:
         raise WorktreeError(f"{run['run_id']} has no worktree")
     _check(where, made, env)
     try:
-        head, its = (_git(where, ["rev-parse", "--verify", f"{ref}^{{commit}}"], env).decode().strip() for ref in ("HEAD", f"refs/heads/{branch(run)}"))
-        if not all(approvals.descends(where, c, base, env) for c in (head, its)):
+        head, its = (_git(h, where, ["rev-parse", "--verify", f"{ref}^{{commit}}"], env).decode().strip() for ref in ("HEAD", f"refs/heads/{branch(run)}"))
+        if any(_git(h, where, ["rev-list", "--max-count=1", base, "--not", c], env) for c in (head, its)):
             raise WorktreeError("the work in it does not come from the commit of the claim")
-        changed, added = _files(where, head, env)
-        return {"head": head, "branch": its, "commits": int(_git(where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}
-    except _FAILURES as e:
+        changed, added = _files(h, where, head, env)
+        return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}
+    except WorktreeError:
+        raise
+    except (registry.RegistryError, *_FAILURES) as e:  # also a TMPDIR that cannot be used
         raise WorktreeError(f"the worktree cannot be examined ({e})") from None
 
 
@@ -175,13 +178,13 @@ def look(h, run, env) -> dict:
 def _build(h, run, where, env) -> tuple[pathlib.Path, str]:
     """(where it is, what to record of it): the commit of the claim and its history, copied from the checkout, which is only read. It has no name yet."""
     new = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.building-", dir=where.parent))
-    base, own, checkout, lock = run["base_commit"], f"refs/heads/{branch(run)}", h.store.get(h.project_id)["checkout_root"], (h.lock,)  # git keeps the lease while it writes, whoever started it
-    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE, keep=lock)[0] != 0:
+    base, own, checkout = run["base_commit"], f"refs/heads/{branch(run)}", h.store.get(h.project_id)["checkout_root"]
+    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(base) == 64 else 'sha1'}", f"--initial-branch={branch(run)}", str(new)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
         raise gitio.GitError("git init failed")
-    _git(new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
-         env, lock, GIT_ALLOW_PROTOCOL="file")
-    _git(new, ["read-tree", "-m", "-u", "HEAD"], env, lock)
-    if _files(new, base, env) != (0, 0):
+    _git(h, new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
+         env, GIT_ALLOW_PROTOCOL="file")
+    _git(h, new, ["read-tree", "-m", "-u", "HEAD"], env)
+    if _files(h, new, base, env) != (0, 0):
         raise WorktreeError("it did not become the commit of the claim")
     return new, f"{_identity(new, env)} {_content(new)}"
 
@@ -255,7 +258,7 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
     if os.path.lexists(away):
         try:
             with _held(away) as fd:
-                why = _changed(away, run, made, env)
+                why = _changed(h, away, run, made, env)
                 if not os.path.samestat(os.fstat(fd), os.lstat(away)):
                     raise WorktreeError(f"{away} was replaced while it was looked at")
                 if not why:

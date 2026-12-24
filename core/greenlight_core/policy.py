@@ -74,7 +74,7 @@ def _formats(contracts: schema.Validator) -> schema.Validator:
 
     one, version = {"const": 1}, {"type": "integer", "minimum": 1}
     lowerable = {k: limits[k] for k in ("max_attempts", "task_timeout_s")}
-    scopes = closed(dict.fromkeys(("attempt", "run", "ticket"), closed(dict.fromkeys(("tokens", "cents"), version), optional=True)), optional=True)
+    scopes = closed(dict.fromkeys(("attempt", "run", "ticket"), closed(dict.fromkeys(("tokens", "cents"), {**version, "maximum": 2 ** 53 - 1}), optional=True)), optional=True)
     budget = closed(dict.fromkeys(project["agents"]["properties"]["implementer"]["enum"], scopes), optional=True)  # the project contract leaves its shape open
     restrict = closed({"capabilities": policy["capabilities"], "add_required_checks": policy["required_checks"],
                        "limits": closed({**lowerable, "budget": budget}, optional=True)}, optional=True)

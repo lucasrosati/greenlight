@@ -153,10 +153,11 @@ class Sessions(Repositories):
         self.addCleanup(self.nobody_left)
 
     def nobody_left(self):
-        """Every process of a test has its directory in what it was started with, or in its environment."""
-        for name in [*self.worker_home.glob("pid*"), *self.worker_home.glob("child")]:
-            with contextlib.suppress(ProcessLookupError, ValueError):
-                os.kill(int(name.read_text()), signal.SIGKILL)
+        """Of a test that failed. Only what is proved to be of one of its sessions, by when it started: a number alone can be of somebody else by now."""
+        for known in self.db.parent.glob("artifacts/*/*/*.processes"):
+            with contextlib.suppress(OSError, LookupError, ValueError, AttributeError, TypeError):
+                for pid in supervisor.left(json.loads(known.read_text())):
+                    os.kill(pid, signal.SIGKILL)
 
     def shipped(self):
         doc = policy.read(VALIDATOR, cli.POLICY, "generic", 1)
@@ -476,9 +477,11 @@ class Limits(Sessions):
 
     def test_what_it_prints(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
-            for n, prompt in ((1, "exec yes"), (2, self.says(claude(result="x" * 100_000)))):
+            for n, prompt in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30"), (2, self.says(claude(result="x" * 100_000)))):
                 a = self.do(h, run_id, n, prompt)[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"]), ("failed", "it printed too much", "unknown"))  # it is not even read
+                self.assertEqual(a["end"]["exit"], -9 if n == 1 else 0)  # and it is not asked first
+                self.assertLess(a["end"]["duration_ms"], 20_000)
             a = self.do(h, run_id, 3, self.says(claude(), "head -c 100000 /dev/zero >&2"))[1]  # and whoever ends before anybody looks
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("failed", "it printed too much", 0))
             self.new_approval()
@@ -616,6 +619,15 @@ class Children(Sessions):
             self.assertEqual(self.do(h, run_id, 2)[1]["end"]["outcome"], "done")  # in the same worktree, with what the first one left
             self.assertEqual((self.place(run_id) / "code/a.txt").read_text(), "mine\n")
             h.release(run_id, "abandoned")
+
+    def test_an_attempt_can_be_settled_without_a_place_for_temporary_files(self):
+        run_id = self.run_until_killed(self.WORK, "core")
+        while self.reconcile() == {"web": "held"}:
+            time.sleep(0.05)
+        with self.at("web") as h, unittest.mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "dev/web")}):
+            a = attempts.settle(h, run_id, self.env)
+            self.assertEqual((a["end"]["outcome"], a["end"]["work"]), ("interrupted", None))
+            self.assertIn("TMPDIR", a["end"]["reason"])
 
     def test_a_run_is_not_closed_with_an_open_attempt(self):
         """What is known of it would be lost for whoever counts what was used."""
@@ -832,9 +844,18 @@ class Supervisor(unittest.TestCase):
         self.addCleanup(os.close, where)
         blind = supervisor.command()
         blind[5] = blind[5].replace("supervisor.main()", "supervisor.follow = lambda known, *_: {**known, 'pids': {}, 'sessions': {}}; supervisor.main()")
+        for change in ("", "supervisor.table, first = (lambda real, n=[]: lambda: n.append(1) or (real() if len(n) == 1 else int('no table')))(supervisor.table), 0; "):  # and without any table there is still that proof
+            with self.subTest(change[:20]):
+                self.waits_for_its_child(blind, change, tmp, where)
+
+    def waits_for_its_child(self, blind, change, tmp, where):
+        blind = [*blind]
+        blind[5] = blind[5].replace("supervisor.follow =", change + "supervisor.follow =")
+        (tmp / "ran").unlink(missing_ok=True)
+        files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())

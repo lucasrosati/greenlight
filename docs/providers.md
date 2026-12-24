@@ -40,13 +40,13 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | attempts | `limits.max_attempts`: one, and up to two corrections | no more, under this approval of the ticket, in any run |
 | time | `limits.task_timeout_s` | the session is ended: `timed-out` |
 | budget | `limits.budget` ([policy.md](policy.md#budgets)) | no other attempt. Claude Code is told how much is left, and stops by itself |
-| what it prints | 64 MiB | the session is ended: `failed` |
+| what it prints | 64 MiB | the session is ended, at once: `failed` |
 
 - **Every attempt counts**, also one that failed or was interrupted.
 - **A budget is per provider**, for each attempt, each run and each approval of a ticket, in `tokens` (in and out) and `cents`. An attempt may use the least of what is left in each.
 - **What is not known is never 0.** An attempt whose usage is not known counts for all that it was allowed. If it had no limit, nothing says what is left, and there is no other attempt.
 - **A budget of something that the provider does not report is refused** before anything starts: cents with Codex.
-- A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then its outcome is `over-budget`, and it is not `done`. Nor is one that had a budget and does not say what it used.
+- A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then it is not `done` but `over-budget`; one that failed for another reason stays that, and what was over is recorded with it. Nor is one `done` that had a budget and does not say what it used.
 - Money is counted to the next whole cent of what the provider says, which is itself an estimate.
 - `HEAVY_WRAPPER` is for the phase that validates.
 

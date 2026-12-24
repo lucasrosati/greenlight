@@ -187,18 +187,20 @@ def supervise(job):
         try:
             now = table()
         except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
-            time.sleep(0.05)
-            continue  # not to know is not that nobody is left
+            now = None
         with contextlib.suppress(BlockingIOError):  # after the look: on macOS the end of `ps` wakes this process too
             asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
         try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
-                now.pop(ended[0], None)  # its number is free from here on
+                (now or {}).pop(ended[0], None)  # its number is free from here on
                 if ended[0] == provider:
                     status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
         except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
             childless = True
-        known = follow(known, now, own)
+        if now is None and not (own and childless):
+            time.sleep(0.05)
+            continue  # not to know is not that nobody is left
+        known = follow(known, now or {}, own)
         if known != written:
             try:
                 written = write_down()
@@ -215,7 +217,7 @@ def supervise(job):
                 why = "printed-too-much"
             break
         if why:
-            last = time.monotonic() - since >= job["grace"]
+            last = why == "printed-too-much" or time.monotonic() - since >= job["grace"]  # it would fill the disk meanwhile
             for pid in known["pids"]:
                 if last or pid not in told:
                     told.add(pid)
