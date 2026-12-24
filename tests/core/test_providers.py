@@ -901,15 +901,14 @@ class Children(Sessions):
     def test_one_look_that_shows_nobody_is_not_enough(self):
         """Whoever begins while the list is made is only in the next one."""
         late = f"""import pathlib
-def table(real=supervisor.table, home=pathlib.Path('{self.worker_home}'), looks=[]):
-    now, theirs = real(), [int(f.read_text() or 0) for f in (home / 'provider', home / 'pid') if f.exists()]
-    looks += [1] * bool(theirs and theirs[0] not in now)
-    if len(looks) < 2:
-        [now.pop(p, None) for p in theirs[1:]]
-    return now
-supervisor.table = table
-"""
-        hides = f"echo $$ > $HOME/provider; /usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.setsid(); open(os.environ[\"HOME\"] + \"/pid\", \"w\").write(str(os.getpid())); os.closerange(0, 256); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done"
+def follow(known, now, *a, real=supervisor.follow, pid=pathlib.Path('{self.worker_home}/pid'), empty=[]):
+    theirs = int(pid.read_text() or 0) if pid.exists() else 0
+    found = real(known, now if empty else {{p: row for p, row in now.items() if p != theirs}}, *a)
+    empty += [1] * (not found['pids'])
+    return found
+supervisor.follow = follow
+"""  # it is hidden until one look was empty, and not from the next one on
+        hides = f"/usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.setsid(); os.closerange(0, 256); os.write(os.open(os.environ[\"HOME\"] + \"/pid\", os.O_CREAT | os.O_WRONLY), str(os.getpid()).encode()); os.closerange(0, 256); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done"
         with self.working() as (h, run_id, _), self.supervised_with(f"exec({late!r})"):
             a = self.do(h, run_id, 1, self.says(claude(), hides))[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["stopped"], self.alive(self.pid())), ("done", 1, False))
@@ -1392,9 +1391,11 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        s = self.start(tmp / "a", where, change="supervisor._signal = lambda *_: int('not here')", argv=["/usr/bin/touch", str(tmp / "ran")])
-        self.assertNotEqual(s.wait(20), 0)
-        self.assertEqual(sorted(p.name for p in tmp.iterdir()), [])
+        for what, said in (("there is no such call", "int('not here')"), ("it does not work", "False"), *((("it does not tell one from a later one", "True"),) if not supervisor.LINUX else ())):
+            with self.subTest(what):
+                s = self.start(tmp / "a", where, change=f"supervisor._signal = lambda *_: {said}", argv=["/usr/bin/touch", str(tmp / "ran")])
+                self.assertNotEqual(s.wait(20), 0)
+                self.assertEqual(sorted(p.name for p in tmp.iterdir()), [])
 
     def start(self, files, where, change="0", **other):
         """A supervisor with a job of the test."""

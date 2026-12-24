@@ -661,6 +661,7 @@ class Remove(Repositories):
                 self.assertTrue(why)
                 self.assertNotIn("mine.", why)
                 self.assertNotIn(".removing", why)
+                self.assertTrue(what != "itself, when it cannot be opened" or str(where) in why)
         with self.working() as (h, run_id, where):  # nothing is wrong with that submodule itself
             h.release(run_id, "abandoned")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
