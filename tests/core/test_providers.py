@@ -320,7 +320,8 @@ class Attempt(Sessions):
         named = {"result": self.SECRET, "session_id": self.ID, "modelUsage": {"claude-opus-5-6": TOKENS, "claude-canary-5-6": TOKENS}, "errors": [self.SECRET]}
         does = (f"echo {self.SECRET} >&2", f"echo {self.SECRET} > code/{self.SECRET}", f"git config user.name {self.SECRET}; git add -A; git commit -q -m {self.SECRET}; git branch {self.SECRET}")
         for what, prompt, outcome in (("done", self.says(claude(**named), *does), "done"), ("failed", self.says(claude(**named, subtype=self.SECRET), *does, after="exit 1"), "failed"), ("no answer", self.says(self.SECRET, *does), "failed"),
-                                      ("a worktree that cannot be used", self.says(claude(**named), *does, f"git config alias.x {self.SECRET}; ln -s {self.SECRET} .git/{self.SECRET}"), "failed")):
+                                      ("a worktree that cannot be used", self.says(claude(**named), *does, f"git config alias.x {self.SECRET}; ln -s {self.SECRET} .git/{self.SECRET}"), "failed"),
+                                      ("neither", self.says(self.SECRET, *does, f"git config alias.x {self.SECRET}; ln -s {self.SECRET} .git/{self.SECRET}"), "failed")):
             with self.subTest(what), self.working() as (h, run_id, _):
                 a = self.do(h, run_id, 1, prompt)[1]
                 self.assertEqual(a["end"]["outcome"], outcome)
@@ -805,7 +806,7 @@ class Limits(Sessions):
         """It runs before a session. Any answer but 0 defers it, and nothing is recorded."""
         with self.working() as (h, run_id, _):
             self.env["LOAD_CHECK"] = self.program("load", f"echo \"$#$2\" > {self.tmp}/asked; env > {self.tmp}/env; exit 1")
-            self.env |= {"MINE": "its own", "NO_TEXT": "\udcff"}
+            self.env |= {"MINE": "its own", "NO_TEXT": "\udcff", "PATH": f"{self.tmp}:/usr/bin:/bin"}
             self.asked.clear()
             with self.refused("this is not the moment (exit 1)", attempts.Deferred):
                 self.do(h, run_id)
@@ -910,7 +911,7 @@ supervisor.follow = follow
 """  # it is hidden until one look was empty, and not from the next one on
         hides = f"/usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.setsid(); os.closerange(0, 256); os.write(os.open(os.environ[\"HOME\"] + \"/pid\", os.O_CREAT | os.O_WRONLY), str(os.getpid()).encode()); os.closerange(0, 256); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done"
         with self.working() as (h, run_id, _), self.supervised_with(f"exec({late!r})"):
-            a = self.do(h, run_id, 1, self.says(claude(), hides))[1]
+            a = self.do(h, run_id, 1, self.says(claude(), hides, after="exec >&- 2>&-; sleep 0.5; exit 0"))[1]  # its outputs are known to be closed before it ends
             self.assertEqual((a["end"]["outcome"], a["end"]["stopped"], self.alive(self.pid())), ("done", 1, False))
 
     def test_two_supervisors_at_the_same_time(self):

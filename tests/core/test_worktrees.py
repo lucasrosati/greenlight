@@ -570,9 +570,9 @@ class Hostile(Repositories):
             self.refuse(h, run_id, where)
 
 
-def attribute(path_):
+def attribute(path_, value=b"mine"):
     """Give a file or a directory an attribute that no listing shows."""
-    os.setxattr(path_, "user.mine", b"mine") if hasattr(os, "setxattr") else subprocess.run(["/usr/bin/xattr", "-w", "user.mine", "mine", str(path_)], check=True)
+    os.setxattr(path_, "user.mine", value) if hasattr(os, "setxattr") else subprocess.run(["/usr/bin/xattr", "-w", "user.mine", value.decode(), str(path_)], check=True)
 
 
 class Remove(Repositories):
@@ -661,7 +661,7 @@ class Remove(Repositories):
                 self.assertTrue(why)
                 self.assertNotIn("mine.", why)
                 self.assertNotIn(".removing", why)
-                self.assertTrue(what != "itself, when it cannot be opened" or str(where) in why)
+                self.assertTrue(what != "itself, when it cannot be opened" or str(where) in why or os.geteuid() == 0)  # who opens everything
         with self.working() as (h, run_id, where):  # nothing is wrong with that submodule itself
             h.release(run_id, "abandoned")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
@@ -687,6 +687,12 @@ class Remove(Repositories):
         (at / "link").symlink_to("two")
         after = worktrees._inventory(at)
         self.assertEqual({n: before[n][2] != after[n][2] for n in after}, {b"file": True, b"link": True})
+        said = []
+        for value in (b"mine", b"mine", b"yours"):
+            attribute(at, value)
+            with worktrees._held(at) as fd:
+                said.append(worktrees._about(fd))
+        self.assertEqual((said[0] == said[1], said[1] == said[2]), (True, False))
         self.assertNotEqual(worktrees._digest([], {n: (1, 1, before[n][2]) for n in before}), worktrees._digest([], {n: (1, 1, after[n][2]) for n in after}))
 
     def test_what_changes_while_it_is_looked_at(self):
