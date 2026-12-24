@@ -43,9 +43,8 @@ class Harmless(unittest.TestCase):
 
     def test_no_file_of_a_test_gets_large(self):
         """The kernel keeps to it, also for everything that a test starts, and whatever is taken out of the core."""
-        for what, most in ((resource.RLIMIT_FSIZE, support.FILE), (resource.RLIMIT_CORE, 0)):
-            said = subprocess.run([support.PYTHON, "-I", "-S", "-c", f"import resource; print(*resource.getrlimit({what}))"], capture_output=True, text=True, check=True).stdout
-            self.assertEqual([int(n) for n in said.split()], [most, most])
+        said = subprocess.run([support.PYTHON, "-I", "-S", "-c", "import resource as r; print(*r.getrlimit(r.RLIMIT_FSIZE), r.getrlimit(r.RLIMIT_CORE)[0])"], capture_output=True, text=True, check=True).stdout
+        self.assertEqual([int(n) for n in said.split()], [support.FILE, support.FILE, 0])
         self.assertLessEqual(support.FILE, 64 << 20)
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
             out = pathlib.Path(d) / "out"
@@ -87,7 +86,7 @@ class Harmless(unittest.TestCase):
         for name, text in self.code("tests", "examples").items():
             for line in text.splitlines():
                 with self.subTest(name, line=line.strip()[:120]):
-                    self.assertNotRegex(line, r"\byes\b(?! \| head -c \d)(?=\s*[|>;&])|/dev/u?random")
+                    self.assertNotRegex(line, r"\byes\b(?!( '')? \| head -c \d)(?=( '')?\s*[|>;&])|/dev/u?random")
                     self.assertEqual(line.count("/dev/zero"), len(re.findall(r"head -c \d+ /dev/zero", line)))
 
     def test_nobody_is_ended_by_name(self):

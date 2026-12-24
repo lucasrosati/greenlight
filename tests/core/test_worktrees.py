@@ -654,6 +654,20 @@ class Remove(Repositories):
                     self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
 
+    def test_what_is_inside_counts_on_its_own(self):
+        """Also if the system said that nothing was changed."""
+        at = self.tmp / "a"
+        at.mkdir()
+        (at / "file").write_text("one")
+        (at / "link").symlink_to("one")
+        before = worktrees._inventory(at)
+        (at / "file").write_text("two")
+        (at / "link").unlink()
+        (at / "link").symlink_to("two")
+        after = worktrees._inventory(at)
+        self.assertEqual({n: before[n][2] != after[n][2] for n in after}, {b"file": True, b"link": True})
+        self.assertNotEqual(worktrees._digest([], {n: (1, 1, before[n][2]) for n in before}), worktrees._digest([], {n: (1, 1, after[n][2]) for n in after}))
+
     def test_what_changes_while_it_is_looked_at(self):
         """It is out of the way before it is looked at: whoever has its path does not find it any more."""
         real = worktrees._changed
@@ -761,7 +775,7 @@ class Remove(Repositories):
                     away.mkdir()
                 real(*a)
             with unittest.mock.patch.object(worktrees, "_delete", delete):
-                self.assertIn("was replaced while it was deleted", worktrees.remove(h, run_id, self.env)[1])
+                self.assertIn("was replaced or changed while it was deleted", worktrees.remove(h, run_id, self.env)[1])
             self.assertTrue(away.exists())
 
     def test_what_is_added_after_it_was_looked_at(self):
@@ -782,8 +796,13 @@ class Remove(Repositories):
             (at / "code").rename(at / "elsewhere")
             (at / "code").mkdir()
             deeper(at)
+        def marked(at):
+            attribute(at)
+
+        def opened(at):
+            at.chmod(0o755)
         real = worktrees._say
-        for change in (added, deeper, changed, touched, replaced):
+        for change in (added, deeper, changed, touched, replaced, marked, opened):
             with self.subTest(change.__name__), self.working() as (h, run_id, where):
                 h.release(run_id, "abandoned")
                 away = where.with_name(f".{where.name}.removing")
@@ -796,7 +815,26 @@ class Remove(Repositories):
                     said, why = worktrees.remove(h, run_id, self.env)
                 self.assertEqual((said, "is for a person" in why, "mine." in why), ("kept", True, False))
                 left = {p.relative_to(away).as_posix(): p for p in away.rglob("*")}
+                if change in (marked, opened):  # that was seen before anything was deleted
+                    self.assertEqual((left["code/a.txt"].read_text(), sum(n.startswith(".git/") for n in left) > 5), ("web 2\n", True))
+                    continue
                 self.assertTrue([p for n, p in left.items() if p.name == "mine.txt" or n == "code/a.txt" and p.read_text() == "mine\n" or n == "run.sh" and p.stat().st_mode & 0o777 == 0o700], sorted(left)[:5])
+
+    def test_a_directory_that_changes_while_it_is_emptied(self):
+        """An attribute, or who may read it. It was as it should be when its turn came, and what was in it is gone. It stays."""
+        for which, change in (("code", attribute), ("code", lambda p: p.chmod(0o700)), ("", attribute), ("", lambda p: p.chmod(0o755))):
+            with self.subTest(which), self.working() as (h, run_id, where):
+                h.release(run_id, "abandoned")
+                away, real, done = where.with_name(f".{where.name}.removing"), os.unlink, []
+
+                def unlink(name, **kw):
+                    real(name, **kw)
+                    if name == (b"a.txt" if which else b"run.sh"):
+                        change(away / which)
+                        done.append(1)
+                with unittest.mock.patch.object(worktrees.os, "unlink", unlink):
+                    said, why = worktrees.remove(h, run_id, self.env)
+                self.assertEqual((said, "is for a person" in why, done, (away / which).is_dir()), ("kept", True, [1], True))
 
     def test_what_gets_its_name_while_it_is_looked_at(self):
         with self.working() as (h, run_id, where):

@@ -45,7 +45,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | budget | `limits.budget` ([policy.md](policy.md#budgets)) | the provider, and the ledger after it | no other attempt. Claude Code is told how much is left, and stops by itself |
 | what it prints | 8 MiB, on both outputs together | the supervisor accepts no more than that, so **it is exact**, whatever the provider does. It reads one byte more, only to know that there is more. What is still in the two pipes stays in the kernel, at most 64 KiB each, and is thrown away | the session is ended, at once: `failed` |
 | one file | 2 GiB | the kernel (`RLIMIT_FSIZE`), for everything that the session starts: **exact** | the program that writes it is ended or gets an error |
-| the disks meanwhile | less than 10 GiB free, or 20 GiB less than at the start, whoever wrote them | the supervisor, twice a second: **not exact** | the session is ended, at once: `interrupted` |
+| the disks meanwhile | 20 GiB less than at the start, whoever wrote them. So 10 GiB are still free then | the supervisor, twice a second: **not exact** | the session is ended, at once: `interrupted` |
 
 - **What is printed goes into no file.** It goes through a pipe that only the supervisor reads, up to the limit, and into its memory. Reading an answer takes a small multiple of its size: at most about 200 MB for one that is made for it. The largest real answers that were seen have 0.4 MB.
 - **Files are not limited all together.** Between two looks a session can write as fast as the disk takes it. The 10 GiB are there for that. A limit that the system keeps for all of a session, also for memory and processes, needs the identity of #47.

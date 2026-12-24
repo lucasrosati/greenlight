@@ -30,10 +30,10 @@ def contain():
     free = shutil.disk_usage(tempfile.gettempdir()).free
     if free < ROOM:
         raise RuntimeError(f"not enough room for the tests: {free} bytes are free, and {ROOM} are needed")
-    for what, most in ((resource.RLIMIT_FSIZE, FILE), (resource.RLIMIT_CORE, 0)):
-        hard = resource.getrlimit(what)[1]
-        most = most if hard == resource.RLIM_INFINITY else min(most, hard)
-        resource.setrlimit(what, (most, most))
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    most = FILE if hard == resource.RLIM_INFINITY else min(FILE, hard)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))  # the core has to take the rest away by itself
 
     def look(*_):
         free_now = shutil.disk_usage(tempfile.gettempdir()).free

@@ -128,7 +128,7 @@ class Answers(unittest.TestCase):
 
 
 # A supervisor that sees nobody but the program that it started, and somebody who does not have its mark: that one got away
-BLIND = "supervisor.follow = lambda known, now, parent=None: {**known, 'pids': {p: s for p, s in known['pids'].items() if p in now}, 'sessions': {}, 'unique': []}"
+BLIND = "supervisor.follow = lambda known, now, *_: {**known, 'pids': {p: s for p, s in known['pids'].items() if p in now}, 'sessions': {}, 'unique': [], 'before': []}"
 AWAY = "/usr/bin/env -i /bin/sleep 60 & echo $! >"
 PROVIDER = """\
 #!/bin/bash
@@ -145,7 +145,7 @@ class Sessions(Repositories):
 
     def setUp(self):
         super().setUp()
-        self.worker_home = self.tmp / "worker"
+        self.who, self.worker_home = {}, self.tmp / "worker"  # {pid: who it was when it had just said its number}
         (self.tmp / "bin").mkdir()
         self.worker_home.mkdir()
         program = self.tmp / "bin" / "provider"
@@ -194,7 +194,9 @@ class Sessions(Repositories):
         until = time.monotonic() + wait
         while time.monotonic() < until:
             with contextlib.suppress(FileNotFoundError, ValueError):
-                return int((self.worker_home / name).read_text())
+                pid = int((self.worker_home / name).read_text())
+                self.who.setdefault(pid, (supervisor.table().get(pid) or (None,) * 3)[2])
+                return pid
             time.sleep(0.02)
         self.fail(f"no {name}")
 
@@ -204,7 +206,7 @@ class Sessions(Repositories):
 
     def finish(self, pid):
         """End a process that the test itself had started, and wait until it is gone."""
-        self.assertTrue(supervisor.end(pid, supervisor.table()[pid][2], signal.SIGKILL))
+        self.assertTrue(supervisor.end(pid, self.who[pid], signal.SIGKILL))
         self.gone(pid)
 
     @contextlib.contextmanager
@@ -630,6 +632,8 @@ class Limits(Sessions):
             prompt = self.says(claude(), "bash -c 'trap \"head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
             a = self.do(h, run_id, 2, prompt)[1]  # and what stays behind, when it is asked to end
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["stopped"] > 0), ("failed", "it printed too much", True))
+            a = self.do(h, run_id, 3, self.says(claude(), after="yes '' | head -c 3000000; exec sleep 30"))[1]  # there was a whole answer, and then more than there may be
+            self.assertEqual((a["end"]["reason"], a["end"]["usage"]["quality"]), ("it printed too much", "unknown"))
         self.assertLessEqual(attempts.BYTES, 8 << 20)
 
     def test_what_it_takes_to_read_an_answer(self):
@@ -654,7 +658,7 @@ class Limits(Sessions):
     def test_a_large_file(self):
         """The kernel keeps every file of a session small, whoever writes it."""
         with self.working() as (h, run_id, where), unittest.mock.patch.object(attempts, "FILE", 50_000):
-            a = self.do(h, run_id, 1, self.says(claude(), "bash -c 'head -c 3000000 /dev/zero > code/big'; echo $? > $HOME/how", "ulimit -f unlimited || echo no > $HOME/more", "ulimit -c > $HOME/core"))[1]
+            a = self.do(h, run_id, 1, self.says(claude(), "bash -c 'head -c 3000000 /dev/zero > code/big'; echo $? > $HOME/how", "ulimit -f unlimited || echo no > $HOME/more", "ulimit -Hc > $HOME/core"))[1]
             self.assertEqual((a["end"]["outcome"], (where / "code/big").stat().st_size), ("done", 50_000))
             self.assertEqual([(self.worker_home / n).read_text().strip() for n in ("how", "more", "core")], [str(128 + signal.SIGXFSZ), "no", "0"])
 
@@ -684,9 +688,12 @@ class Limits(Sessions):
             with self.supervised_with(f"supervisor.statefiles.free = lambda _: {(5 << 30) - 1}"):
                 a = self.do(h, run_id)[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "the disk was getting full"))
+            with self.supervised_with(f"free, real = [9 << 30], supervisor.write; supervisor.statefiles.free = lambda _: free[0]; supervisor.write = lambda *a: free.__setitem__(0, {(5 << 30) - 1}) or real(*a)"):  # while it writes down who the provider is
+                self.assertEqual(self.do(h, run_id, 2)[1]["end"]["reason"], "the disk was getting full")
+            with self.supervised_with(f"supervisor.statefiles.free = lambda _: {(5 << 30) - 1}"):
                 self.env["LOAD_CHECK"] = self.program("asked", f"touch {self.tmp}/asked")
                 with self.refused("LOAD_CHECK gave no answer", attempts.Deferred):
-                    self.do(h, run_id, 2)
+                    self.do(h, run_id, 3)
             self.assertFalse((self.worker_home / "argv").exists() or (self.tmp / "asked").exists())
 
     def test_the_disk_gets_full_meanwhile(self):
@@ -798,12 +805,19 @@ class Children(Sessions):
     def test_what_stays_behind_is_ended(self):
         """In its group, in another one, and in a session of its own whose parents are gone. And nobody else, however alike."""
         with self.working() as (h, run_id, _), self.bystanders(run_id):
-            a = self.do(h, run_id, 1, self.says(claude(), "sleep 60 & echo $! > $HOME/pid1", "set -m; sleep 60 & echo $! > $HOME/pid2", self.daemon("pid3")))[1]
-            self.assertEqual((a["end"]["outcome"], a["end"]["stopped"]), ("done", 3))
-            for n in (1, 2, 3):
+            a = self.do(h, run_id, 1, self.says(claude(), "sleep 60 & echo $! > $HOME/pid1", "set -m; sleep 60 & echo $! > $HOME/pid2", self.daemon("pid3"), "set +m; (sleep 60 & echo $! > $HOME/pid4)"))[1]  # the parent of the last one is gone before anybody looks
+            self.assertEqual((a["end"]["outcome"], a["end"]["stopped"]), ("done", 4))
+            for n in (1, 2, 3, 4):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
             known = json.loads((self.artifacts(run_id) / "1.processes").read_text())
-            self.assertEqual({k: v for k, v in known.items() if k not in ("sessions", "unique", "mark")}, {"boot": supervisor.boot(), "pids": {}, "over": True})
+            self.assertEqual({k: v for k, v in known.items() if k not in ("sessions", "unique", "before", "mark")}, {"boot": supervisor.boot(), "pids": {}, "over": True})
+
+    @unittest.skipUnless(supervisor.LINUX, "macOS does not give an orphan to whoever started its parents: there this one gets away (#47)")
+    def test_who_hides_in_every_way(self):
+        """A session of its own, nothing of what the provider was given, no mark, and parents that are gone at once. The supervisor has adopted it."""
+        with self.working() as (h, run_id, _), self.bystanders(run_id):
+            a = self.do(h, run_id, 1, self.says(claude(), f"/usr/bin/env -i HOME=$HOME {self.daemon(stay=0).replace('$PY', PYTHON)} </dev/null >/dev/null 2>&1", "while [ ! -s $HOME/pid ]; do sleep 0.02; done"))[1]
+            self.assertEqual((a["end"]["outcome"], a["end"]["stopped"], self.alive(self.pid())), ("done", 1, False))
 
     def test_two_supervisors_at_the_same_time(self):
         """Each ends its own, also when both sessions are the same program with the same prompt."""
@@ -835,6 +849,13 @@ class Children(Sessions):
             a = attempts.settle(h, run_id, self.env)
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["usage"]["cost_usd"]), ("done", 0, 0.254))  # what is known of it is not lost
 
+    def test_a_supervisor_that_fails(self):
+        """It ends the session before it goes, and says nothing of its end."""
+        with self.working() as (h, run_id, _):
+            with self.supervised_with("real, looks = supervisor.born, []; supervisor.born = lambda now: looks.append(1) or (real(now) if len(looks) < 4 else {}['a mistake'])"), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                self.do(h, run_id, 1, self.WORK)
+            self.gone(self.pid())
+
     def test_somebody_who_got_away(self):
         """Nobody sees it. It still has the output of the session, and that is enough to know that somebody is there."""
         with self.working() as (h, run_id, _):
@@ -860,18 +881,19 @@ class Children(Sessions):
             h.confirm(run_id, "it is gone")
             self.assertEqual(attempts.settle(h, run_id, self.env)["end"]["outcome"], "done")
 
+    def test_no_two_marks_are_the_same(self):
+        with unittest.mock.patch.object(attempts.os, "urandom", side_effect=[b"a" * 16, b"b" * 16]) as given:
+            self.assertEqual([attempts._mark("run_x", 1) for _ in range(2)], [f"run_x.1.{'61' * 16}", f"run_x.1.{'62' * 16}"])
+        self.assertEqual(given.call_args_list, [unittest.mock.call(16)] * 2)
+
     def test_the_lock_is_not_given_to_a_provider(self):
         """Whoever has it could let go of it, or keep it for ever."""
-        theirs = "import fcntl, os, stat; got = []\nfor fd in range(3, 256):\n    try: stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(-1); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); got.append(fd)\n    except OSError: pass\nopen(os.environ['HOME'] + '/got', 'w').write(repr(got))"
+        theirs = "import fcntl, os, stat; got = []\nfor fd in range(3, 256):\n    try: stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(-1); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); got.append(fd)\n    except OSError: pass\nopen(os.environ['HOME'] + '/WHO', 'w').write(repr(got))"
         with self.working() as (h, run_id, _):
-            self.env["LOAD_CHECK"] = f'{PYTHON} -I -S -c "{theirs}"'
+            self.env["LOAD_CHECK"] = f'{PYTHON} -I -S -c "{theirs.replace("WHO", "load")}"'
             self.env["HOME"] = str(self.worker_home)
-            for n in (1, 2):
-                self.assertEqual(self.do(h, run_id, n, self.says(claude(), f"$PY -I -S - <<'END'\n{theirs}\nEND"))[1]["end"]["outcome"], "done")
-                self.assertEqual((self.worker_home / "got").read_text(), "[]")
-                (self.worker_home / "got").unlink()
-                if n == 1:
-                    self.env.pop("LOAD_CHECK")
+            self.assertEqual(self.do(h, run_id, 1, self.says(claude(), f"$PY -I -S - <<'END'\n{theirs.replace('WHO', 'provider')}\nEND"))[1]["end"]["outcome"], "done")
+            self.assertEqual([(self.worker_home / who).read_text() for who in ("load", "provider")], ["[]", "[]"])
 
     def test_a_confirmation(self):
         """It is of one session of one run, needs a reason, and stays."""
@@ -1077,7 +1099,9 @@ class Children(Sessions):
         self.finish(self.pid())
         known = self.artifacts(run_id) / "1.processes"
         text = known.read_text()
-        for bad in ("", "{}", "[]", text.replace('"pids": {"', '"pids": {"x'), text + "x"):
+        good = json.loads(text)
+        others = ({"boot": 5}, {"boot": None}, {"over": 1}, {"over": "true"}, {"mark": None}, {"unique": ["x"]}, {"before": 1}, {"more": 1}, {"pids": {"10": 5}}, {"pids": []}, {"sessions": {"10": "x"}}, {"sessions": {"10": ["x", True]}}, {"sessions": {"10": ["x"]}})  # one of them could be taken for a proof
+        for bad in ("", "{}", "[]", text.replace('"pids": {"', '"pids": {"x'), text + "x", *(json.dumps({**good, **other}) for other in others), json.dumps(without(good, "before"))):
             with self.subTest(bad), self.nothing():
                 known.write_text(bad)
                 self.assertIn(f"what {run_id} started cannot be told", self.reconcile()["web"])
@@ -1114,8 +1138,8 @@ class Supervisor(unittest.TestCase):
 
     def follow(self, known, now, parent=None, **sessions):
         now = {p: (*row, None, None)[:5] for p, row in now.items()}
-        found = supervisor.follow({"pids": known, "sessions": {int(s[1:]): [when, 0] for s, when in sessions.items()}, "unique": [], "mark": "nobody"}, now, parent)
-        self.assertEqual((found.pop("mark"), found.pop("unique")), ("nobody", []))
+        found = supervisor.follow({"pids": known, "sessions": {int(s[1:]): [when, 0] for s, when in sessions.items()}, "unique": [], "before": [], "mark": "nobody"}, now, parent)
+        self.assertEqual((found.pop("mark"), found.pop("unique"), found.pop("before")), ("nobody", [], []))
         return {"pids": found["pids"], "sessions": {s: when for s, (when, _) in found["sessions"].items()}}
 
     def test_who_belongs_to_it(self):
@@ -1134,14 +1158,14 @@ class Supervisor(unittest.TestCase):
 
     def test_a_session_where_nobody_is_seen_any_more(self):
         """Its number can be of a session of somebody else after a while. So it is forgotten at the second look that shows nobody in it."""
-        known, looks = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "mark": "nobody"}, []
+        known, looks = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "before": [], "mark": "nobody"}, []
         others = {5: (1, 5, "a", None, None)}
         for now in (others, {**others, 11: (1, 10, "c", None, None)}, others, others, {**others, 11: (1, 10, "z", None, None)}):  # nobody; one of its own; nobody, twice; and then a session of somebody else, whose leader is gone too
             known = supervisor.follow(known, now)
             looks.append((known["pids"], sorted(known["sessions"])))
         self.assertEqual(looks, [({}, [10]), ({11: "c"}, [10]), ({}, [10]), ({}, []), ({}, [])])
         unsaid = {**others, 12: (1, None, "d", None, None)}  # it can be in any session, so this look does not count
-        known = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "mark": "nobody"}
+        known = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "before": [], "mark": "nobody"}
         for _ in range(4):
             known = supervisor.follow(known, unsaid)
         self.assertEqual(sorted(known["sessions"]), [10])
@@ -1149,11 +1173,14 @@ class Supervisor(unittest.TestCase):
     def test_who_started_it(self):
         """macOS remembers that of every process, also when the one that did is gone: then one look that showed it is enough."""
         now = {10: (1, 10, "b", 100, 1)}
-        known = supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [], "mark": "nobody"}, now)
+        known = supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [], "before": [], "mark": "nobody"}, now)
         self.assertEqual(known["unique"], [100])
         now = {11: (1, 11, "c", 101, 100), 12: (1, 12, "d", 102, 101), 13: (1, 13, "e", 103, 99), 14: (1, 14, "f", None, None)}  # 10 has ended. 12 comes from 11
         known = supervisor.follow(known, now)
         self.assertEqual((known["pids"], known["unique"]), ({11: "c", 12: "d"}, [101, 102]))
+        gone = {5: (1, 5, "x", 50, 1)}
+        known = supervisor.follow(supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [100], "before": [], "mark": "nobody"}, gone), {**gone, 15: (1, 15, "g", 105, 100)})
+        self.assertEqual(known["pids"], {15: "g"})  # it began after the list of a look was made, and its parent ended before its turn came
         code = self.start  # and the provider itself is known from the beginning: it can have ended at the first look
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
         where = os.open(tmp, os.O_RDONLY)
@@ -1162,12 +1189,51 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(code(tmp / "a", where, change=first).wait(20), 0)
         self.assertEqual(len(json.loads((tmp / "a.end.first").read_text())), 0 if supervisor.LINUX else 1)
 
+    def test_numbers_that_came_round(self):
+        """So many processes began between two looks that a number can be of somebody else: neither a parent nor a session says anything then. Who it is does, and who started it."""
+        now = {10: (1, 10, "b", 100, 1), 11: (10, 1, "c", 101, 7), 12: (1, 10, "d", 102, 7), 13: (1, 20, "e", 103, 7), 14: (1, 14, "f", 104, 100), 15: (9, 15, "g", 105, 7)}
+        known = {"pids": {10: "b"}, "sessions": {20: ["z", 0]}, "unique": [100], "before": [], "mark": "nobody"}
+        self.assertEqual(set(supervisor.follow(known, now, 9)["pids"]), {10, 11, 12, 13, 14, 15})
+        found = supervisor.follow(known, now, 9, fresh=False)
+        self.assertEqual((set(found["pids"]), set(found["sessions"])), ({10, 14, 15}, {10, 14, 15}))  # 9 is the supervisor itself, and still there
+
+    def test_how_many_began(self):
+        before = supervisor.born(supervisor.table())
+        for _ in range(3):
+            subprocess.run(["/usr/bin/true"], check=True)
+        child = subprocess.Popen(["/bin/sleep", "5"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertGreaterEqual(supervisor.born(supervisor.table()) - before, 4)
+        self.assertGreater(supervisor.ROUND, 10_000)
+
+    def test_a_session_in_which_the_numbers_came_round(self):
+        """It goes on, and nobody says at its end that nothing is left."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        for name, counts, sure in (("a", "0, 10, 20, 30, 40", True), ("b", "0, 10, 20, supervisor.ROUND + 10, supervisor.ROUND + 20", False), ("c", "0, supervisor.ROUND // 2 + 1, supervisor.ROUND + 1, supervisor.ROUND + 1, supervisor.ROUND + 1", False)):
+            with self.subTest(name):
+                self.assertEqual(self.start(tmp / name, where, change=f"counts = [{counts}]; supervisor.born = lambda _: counts.pop(0) if len(counts) > 1 else counts[0]", argv=["/bin/sleep", "2.2"]).wait(20), 0)
+                self.assertEqual((json.loads((tmp / f"{name}.end").read_text())["why"], json.loads((tmp / f"{name}.processes").read_text())["over"]), ("exited", sure))
+
+    @unittest.skipIf(supervisor.LINUX, "there all of it is in one file")
+    def test_somebody_new_of_whom_nothing_is_said(self):
+        """It could be of the session, so nobody says that nothing is left. One that was there before the session is not."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        for name, since, sure in (("a", 0, True), ("b", 1, False)):
+            change = f"real, looks = supervisor.table, []; supervisor.table = lambda: looks.append(1) or {{**real(), **({{4000001: (None,) * 5}} if len(looks) > {since} else {{}})}}"
+            self.assertEqual(self.start(tmp / name, where, change=change).wait(20), 0)
+            self.assertEqual(json.loads((tmp / f"{name}.processes").read_text())["over"], sure)
+
     def test_the_system_itself_never_belongs_to_it(self):
-        now = {0: (0, 0, "x", 1, 1), 1: (0, 1, "a", 1, 1), 10: (1, 10, "b", 100, 1)}
+        now = {0: (0, 0, "x", 1, 1), 1: (0, 1, "a", 1, 1), 10: (1, 10, "b", 100, 1), 20: (1, 0, "y", 101, 2), 21: (1, 1, "z", 102, 2)}
         for known in ({"pids": {1: "a", 0: "x", 10: "b"}, "sessions": {}}, {"pids": {10: "b"}, "sessions": {0: ["x", 0], 1: ["a", 0]}}):
-            self.assertEqual(supervisor.follow({**known, "unique": [1], "mark": "nobody"}, {k: v for k, v in now.items()})["pids"], {10: "b"})
-        with unittest.mock.patch.object(supervisor, "marked", lambda *_: True):
-            self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "mark": "x"}, now)["pids"], {10: "b"})
+            self.assertEqual(supervisor.follow({**known, "unique": [1], "before": [], "mark": "nobody"}, {k: v for k, v in now.items()})["pids"], {10: "b"})
+        with unittest.mock.patch.object(supervisor, "marked", lambda p, _: p < 11):
+            self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "before": [], "mark": "x"}, now)["pids"], {10: "b"})
 
     def test_one_process_and_no_other_is_ended(self):
         """By its number and by who it is. The kernel is asked for that one: when it is gone meanwhile, whoever has its number now gets nothing."""
@@ -1199,7 +1265,8 @@ class Supervisor(unittest.TestCase):
             self.assertFalse(supervisor.end(second.pid, who, signal.SIGKILL))
         self.assertIsNone(second.poll())
         p, started = child()
-        self.assertTrue(supervisor.end(p.pid, started, signal.SIGTERM))
+        with unittest.mock.patch.object(supervisor.os, "kill", side_effect=AssertionError):  # that one only knows a number
+            self.assertTrue(supervisor.end(p.pid, started, signal.SIGTERM))
         self.assertEqual(p.wait(10), -signal.SIGTERM)
         self.assertFalse(supervisor.end(p.pid, started, signal.SIGTERM))
 
@@ -1276,27 +1343,29 @@ class Supervisor(unittest.TestCase):
 
     def test_one_of_which_nothing_is_said_stays(self):
         """It is not taken for gone, and not for one that could be ended."""
-        known = {"pids": {10: "b"}, "sessions": {10: ["b", 0]}, "unique": [100], "mark": "nobody"}
+        known = {"pids": {10: "b"}, "sessions": {10: ["b", 0]}, "unique": [100], "before": [], "mark": "nobody"}
         now = supervisor.follow(known, {10: (None, None, None, None, None)})
         self.assertEqual((now["pids"], now["sessions"], now["unique"]), ({10: "b"}, {10: ["b", 0]}, [100]))
 
     def test_a_mark(self):
         """It goes from a process to what it starts, whatever became of everybody between them."""
+        its = f"run_{os.getpid()}.1"
+
         def start(**env):
-            p = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()", "GREENLIGHT_SESSION=run_x.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+            p = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()", f"GREENLIGHT_SESSION={its}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
             self.addCleanup(p.communicate)
             p.stdout.readline()
             return p.pid
-        ours, others, none, empty = start(A="1", GREENLIGHT_SESSION="run_x.1", Z="1"), start(GREENLIGHT_SESSION="run_x.10"), start(A="GREENLIGHT_SESSION=run_x.1"), start()
-        self.assertEqual([supervisor.marked(p, "run_x.1") for p in (ours, others, none, empty, 1, 2 ** 22 + 1)], [True, False, False, False, False, False])  # an argument is no mark
+        ours, others, none, empty = start(A="1", GREENLIGHT_SESSION=its, Z="1"), start(GREENLIGHT_SESSION=f"{its}0"), start(A=f"GREENLIGHT_SESSION={its}"), start()
+        self.assertEqual([supervisor.marked(p, its) for p in (ours, others, none, empty, 1, 2 ** 22 + 1)], [True, False, False, False, False, False])  # an argument is no mark
         now = supervisor.table()
-        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "mark": "run_x.1"}, now)["pids"], {ours: now[ours][2]})
+        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "before": [], "mark": its}, now)["pids"], {ours: now[ours][2]})
 
     def test_the_computer_was_started_again(self):
         """Then nobody of before is left, whoever has those numbers now."""
         self.assertEqual(supervisor.boot(), supervisor.boot())
         mine = f"x{os.getpid()}"
-        me = {"boot": supervisor.boot(), "mark": mine, "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "over": False}
+        me = {"boot": supervisor.boot(), "mark": mine, "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "before": [], "over": False}
         self.assertIn(os.getpid(), supervisor.left(me))
         self.assertFalse(supervisor.proved(me))
         for proof in ({"boot": "another"}, {"over": True}):
@@ -1343,7 +1412,7 @@ class Supervisor(unittest.TestCase):
         files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": [PYTHON, "-I", "-S", "-c", f"import os, time\nif os.fork() == 0:\n    os.closerange(0, 256)\n    time.sleep(1.5)\n    os.close(os.open('{tmp}/ran', os.O_CREAT))"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())
@@ -1362,7 +1431,12 @@ class Supervisor(unittest.TestCase):
             self.addCleanup(s.stdin.close)
             return s.wait(20)
         (tmp / "a.processes.new").mkdir()
-        self.assertNotEqual(start(files=str(tmp / "a")), 0)
+        says = f"real = supervisor._start; supervisor._start = lambda *a: (lambda pid: open('{tmp}/pid', 'w').write(str(pid)) and pid)(real(*a))"
+        self.assertNotEqual(self.start(tmp / "a", where, change=says, argv=job["argv"]).wait(20), 0)
+        until = time.monotonic() + 10
+        while int((tmp / "pid").read_text()) in supervisor.table():  # nor does it wait at the gate for ever
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
         (tmp / "other").write_text("of somebody else")
         os.link(tmp / "other", tmp / "e.processes.new")
         self.assertEqual(start(files=str(tmp / "e")), 0)

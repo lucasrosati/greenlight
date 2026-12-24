@@ -88,10 +88,18 @@ def _identity(where, env) -> str:
         raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
 
 
-def _about(where) -> bytes:
-    """Who may do what with a directory, its flags and its attributes."""
-    with _held(where) as fd:
-        return f"{onboarding._access_of(fd)} ".encode() + onboarding._attributes(fd)
+def _about(fd) -> bytes:
+    """Who may do what with an open directory, its flags and its attributes."""
+    return f"{onboarding._access_of(fd)} ".encode() + onboarding._attributes(fd)
+
+
+def _about_both(where) -> list[bytes]:
+    """Of a worktree, and of its .git."""
+    out = []
+    for d in (where, where / ".git"):
+        with _held(d) as fd:
+            out.append(_about(fd))
+    return out
 
 
 def _inventory(where) -> dict:
@@ -114,16 +122,20 @@ def _inventory(where) -> dict:
     return out
 
 
-def _content(where, inventory=None) -> str:
-    """All of its inventory, byte for byte, and who may do what with it.
+def _digest(about, inventory) -> str:
+    """Of all of its inventory, byte for byte, and of who may do what with it.
 
     Only the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these two everything but that time is compared.
     """
-    said = hashlib.sha256(_about(where) + _about(where / ".git"))
-    for name, (mode, changed, inside) in (_inventory(where) if inventory is None else inventory).items():
+    said = hashlib.sha256(b"".join(about))
+    for name, (mode, changed, inside) in inventory.items():
         if name != b".git/index":
             said.update(repr((name, mode, changed if name != b".git" else None, inside)).encode())
     return said.hexdigest()
+
+
+def _content(where) -> str:
+    return _digest(_about_both(where), _inventory(where))
 
 
 def _check(where, made, env):
@@ -148,10 +160,11 @@ def _files(h, where, commit, env) -> tuple[int, int]:
 
 
 def _changed(h, where, run, made, env) -> tuple[str | None, dict]:
-    """(why it is not as it was made, or None: then nothing is lost with it; what was looked at)."""
+    """(why it is not as it was made, or None: then nothing is lost with it; what was looked at, with the directory itself as b"")."""
     _check(where, made, env)
-    seen = _inventory(where)
-    if _content(where, seen) != made.rpartition(" ")[2]:
+    about, seen = _about_both(where), _inventory(where)
+    same, seen[b""] = _digest(about, seen) == made.rpartition(" ")[2], about[0]
+    if not same:
         return "it is not as it was made: something in it was changed, added or taken away", seen
     if _git(h, where, ["diff-index", "--cached", "--name-only", run["base_commit"]], env):
         return "something is staged in it", seen
@@ -170,8 +183,11 @@ def _delete(fd, name, seen, at=b""):
     try:
         if not os.path.samestat(os.fstat(inner), st):
             raise WorktreeError("something in it was replaced after it was looked at")
+        about = _about(inner)
         for n in os.listdir(inner):
             _delete(inner, os.fsencode(n), seen, its + b"/")
+        if _about(inner) != about:
+            raise WorktreeError("a directory in it was changed while it was emptied")
     finally:
         os.close(inner)
     os.rmdir(name, dir_fd=fd)  # refused by the system if something is in it
@@ -326,12 +342,12 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
                         with h._tx():
                             _say(h, run, "removing", made)
                         said = "removing"
-                        if not os.path.samestat(os.fstat(fd), os.lstat(away)):  # somebody moved it: that is a doubt, and it stays
-                            raise WorktreeError(f"{away} was replaced after it was looked at")
+                        if not os.path.samestat(os.fstat(fd), os.lstat(away)) or _about(fd) != seen[b""]:  # somebody moved or changed it: that is a doubt, and it stays
+                            raise WorktreeError(f"{away} was replaced or changed after it was looked at")
                     for name in os.listdir(fd):  # through its descriptor: whatever gets its name meanwhile is not it
                         _delete(fd, os.fsencode(name), seen)
-                    if not os.path.samestat(os.fstat(fd), os.lstat(away)):
-                        raise WorktreeError(f"{away} was replaced while it was deleted")
+                    if not os.path.samestat(os.fstat(fd), os.lstat(away)) or _about(fd) != seen[b""]:
+                        raise WorktreeError(f"{away} was replaced or changed while it was deleted")
                     os.rmdir(away)
         except (WorktreeError, *_FAILURES) as e:
             why = _why(e)

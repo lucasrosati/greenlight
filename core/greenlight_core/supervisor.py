@@ -33,9 +33,10 @@ from . import approvals, executables, providers, statefiles, strictjson
 LOOK = 0.5  # seconds between two looks at the process table
 GRACE = 10  # seconds between asking a process to end and killing it
 PATIENCE = 60  # seconds after that for whoever is still there, or cannot be seen. Then it is for a person
-EMPTY = 2  # looks that have to show nobody: while a process changes its program, macOS does not say for a moment in which session it is
+EMPTY = 2  # looks that have to show nobody: one that begins while the list is made is only in the next one
 MARK = "GREENLIGHT_SESSION"
 LINUX = sys.platform == "linux"
+ROUND = 50_000 if not LINUX else int(pathlib.Path("/proc/sys/kernel/pid_max").read_bytes()) // 2  # so many processes after which a number can be given again: half of what there is
 WHY = ("exited", "timed-out", "printed-too-much", "disk-full", "stopped", "not-written-down", "not-seen")  # why a session was over
 
 
@@ -118,6 +119,13 @@ def table() -> dict:
     return out
 
 
+def born(now) -> int:
+    """How many processes began since the computer started. On macOS as far as the table shows: its numbers for ever are given one after another."""
+    if LINUX:
+        return int(pathlib.Path("/proc/stat").read_bytes().partition(b"\nprocesses ")[2].split(None, 1)[0])
+    return max((row[3] or 0 for row in now.values()), default=0)
+
+
 def marked(pid, mark) -> bool:
     """Whether a process has this mark in its environment. macOS does not show the one of a program that comes with it: then this says no."""
     if LINUX:
@@ -184,39 +192,40 @@ def _can_end():
 # ------------------------------------------------------------------------------------------ who belongs to a provider
 def nobody(mark) -> dict:
     """What is written before anything starts. "over" says that nothing is left, and that this was proved."""
-    return {"boot": boot(), "mark": mark, "pids": {}, "sessions": {}, "unique": [], "over": True}
+    return {"boot": boot(), "mark": mark, "pids": {}, "sessions": {}, "unique": [], "before": [], "over": True}
 
 
-def follow(known, now, parent=None) -> dict:
+def follow(known, now, parent=None, fresh=True) -> dict:
     """What is left in the table `now` of `known`, and all that it started.
 
-    `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: [who that one is, looks in a row that showed nobody in it]}, "unique": the numbers for ever of those pids, "mark": ...}.
-    A process belongs to it that is a child of one that does, was started by one that does or did at the last look, is in a session that one of them began, or is marked. `parent` gets the
-    children of those that ended.
+    `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: [who that one is, looks in a row that showed nobody in it]}, "unique": the numbers for ever of those pids, "before": of those at the look before, "mark": ...}.
+    A process belongs to it that is a child of one that does, was started by one that does or did in the last two looks, is in a session that one of them began, or is marked. `parent`
+    gets the children of those that ended. A look is not one moment. So what a number says of a parent or of a session only counts while it is `fresh`: when no number can have been given
+    again since the last look began.
     """
     began, unsaid = {p: row[2] for p, row in now.items()}, any(row[1] is None for row in now.values())
     pids = {p: s for p, s in known["pids"].items() if p > 1 and p in now and began[p] in (s, None)}  # the same number can be another process now. One of which nothing is said is there
-    sessions, unique = {}, set(known["unique"])
-    for s, (when, empty) in known["sessions"].items():  # and another session: one where nobody is seen any more is forgotten, but not at once (see EMPTY)
+    sessions, unique = {}, {*known["unique"], *known["before"]}
+    for s, (when, empty) in known["sessions"].items() if fresh else ():  # and another session: one where nobody is seen any more is forgotten, but not at once (see EMPTY)
         empty = 0 if any(row[1] == s for row in now.values()) else empty if unsaid else empty + 1
         if s > 1 and began.get(s, when) in (when, None) and empty < EMPTY:
             sessions[s] = [when, empty]
     while True:
         sessions = {**{p: [s, 0] for p, s in pids.items() if now[p][1] == p}, **sessions}  # only those that one of them began: in another one there are others
         unique |= {now[p][3] for p in pids if now[p][3]}
-        more = [p for p, (its, session, _, _, origin) in now.items() if p > 1 and p not in pids and its is not None and (its in pids or its == parent or session in sessions or origin in unique)]
+        more = [p for p, (its, session, _, _, origin) in now.items() if p > 1 and p not in pids and its is not None and (its == parent or origin in unique or fresh and (its in pids or session in sessions))]
         if not more:  # what is left could still have lost everybody who led to it
             more = [p for p in now if p > 1 and p not in pids and began[p] is not None and marked(p, known["mark"])]
         if not more:
-            unique = known["unique"] if unsaid else (now[p][3] for p in pids if now[p][3])
-            return {**known, "pids": pids, "sessions": sessions, "unique": sorted(unique)}
+            its = {now[p][3] for p in pids if now[p][3]}
+            return {**known, "pids": pids, "sessions": sessions, "unique": sorted(its | set(known["unique"]) if unsaid else its), "before": known["before"] if unsaid else known["unique"]}
         pids |= {p: began[p] for p in more}
 
 
 def read(text) -> dict:
     """What was written down of a session. ValueError if it is not that."""
     known = strictjson.loads(text)
-    if not isinstance(known, dict) or not approvals.fits({**known, "pids": [], "sessions": []}, {"boot": str, "mark": str, "pids": [str], "sessions": [str], "unique": [int], "over": bool}):
+    if not isinstance(known, dict) or not approvals.fits({**known, "pids": [], "sessions": []}, {"boot": str, "mark": str, "pids": [str], "sessions": [str], "unique": [int], "before": [int], "over": bool}):
         raise ValueError("it is not what a supervisor writes")
     known = {**known, **{what: {int(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}}
     if not approvals.fits(list(known["pids"].values()), [str]) or any(not isinstance(s, list) or list(map(type, s)) != [str, int] for s in known["sessions"].values()):
@@ -234,7 +243,7 @@ def left(known) -> dict:
     if proved(known):
         return {}
     for _ in range(EMPTY):
-        if found := follow(known, table())["pids"]:
+        if found := follow(known, table(), fresh=False)["pids"]:  # nobody has looked for a while
             return found
         time.sleep(0.05)
     return {}
@@ -271,13 +280,12 @@ def _start(job, streams, kept, gate, opens) -> int:
         os._exit(127)
 
 
-def _disks(job) -> list:
-    """[(a descriptor there, how much is free)] of every place where the provider is expected to write."""
-    out = [(fd, statefiles.free(fd)) for fd in (job["where"], os.open(os.path.dirname(job["files"]), os.O_RDONLY))]
+def _places(job) -> list:
+    """A descriptor for every place where the provider is expected to write."""
+    out = [job["where"], os.open(os.path.dirname(job["files"]), os.O_RDONLY)]
     for name in ("HOME", "TMPDIR"):
         with contextlib.suppress(KeyError, FileNotFoundError):
-            fd = os.open(job["env"][name], os.O_RDONLY | os.O_DIRECTORY)
-            out.append((fd, statefiles.free(fd)))
+            out.append(os.open(job["env"][name], os.O_RDONLY | os.O_DIRECTORY))
     return out
 
 
@@ -316,14 +324,15 @@ def supervise(job):
     signal.set_wakeup_fd(wakes)  # it gets the number of each signal
     for s in (signal.SIGCHLD, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, lambda *_: None)
-    disks, prompt = _disks(job), job["prompt"].encode()
+    places, prompt = _places(job), job["prompt"].encode()
     (gate, opens), (theirs, feed), (out, prints_out), (err, prints_err), (last_one, kept) = (os.pipe() for _ in range(5))
     provider = _start(job, (theirs, prints_out, prints_err), kept, gate, opens)
     for fd in (gate, theirs, prints_out, prints_err, kept):
         os.close(fd)
     for fd in (feed, out, err):
         os.set_blocking(fd, False)
-    *_, who, unique, _ = table()[provider]
+    now = table()
+    *_, who, unique, _ = now[provider]
     if who is None:
         raise OSError("the system does not say who the provider is")
     known = {**nobody(job["mark"]), "pids": {provider: who}, "sessions": {provider: [who, 0]}, "unique": [unique] if unique else [], "over": False}
@@ -334,88 +343,98 @@ def supervise(job):
 
     def full():
         try:
-            return any(statefiles.free(fd) < max(job["spare"], before - job["disk"]) for fd, before in disks)
+            return any(statefiles.free(fd) < before - job["disk"] for fd, before in disks)  # at least what is to be spared was left at the start
         except OSError:
             return True
     written = write_down()  # before it does anything: if this fails, or this process is killed here, it never does
+    counts, strangers, fresh = [born(now)] * 2, {p for p, row in now.items() if row[0] is None}, True  # those of whom nothing was said before it began are not of it
     prints, printed, answer, sources = {out: "out", err: "err"}, {"out": 0, "err": 0}, bytearray(), [0, woken]
     began = looked = time.monotonic()
     why, since, status, told, over = None, began, None, set(), False
     childless = asked = unwritten = late = sure = False
     look, empty = began, 0
+    disks = [(fd, statefiles.free(fd)) for fd in places]  # at the last moment
     if any(free < job["spare"] + job["disk"] for _, free in disks):
         why = "disk-full"  # the gate stays closed: it never begins
     else:
         os.write(opens, b"x")
     os.close(opens)
-    while True:
-        news = False
-        ready, takes, _ = select.select([*sources, *(() if over else prints)], [feed] if prompt else [], [], max(0, look - time.monotonic()))
-        if takes:
+    try:
+        while True:
+            news = False
+            ready, takes, _ = select.select([*sources, *(() if over else prints)], [feed] if prompt else [], [], max(0, look - time.monotonic()))
+            if takes:
+                try:
+                    prompt = prompt[os.write(feed, prompt[:1 << 16]):]
+                except BlockingIOError:
+                    pass
+                except BrokenPipeError:  # it does not read any more
+                    prompt = b""
+            if not prompt and feed is not None:
+                os.close(feed)
+                feed = None
+            for fd in [fd for fd in ready if fd in prints]:
+                room = job["bytes"] - sum(printed.values())
+                part = os.read(fd, min(1 << 16, room + 1))  # one byte more only tells that there is more: it is not kept or counted, and nothing is read after it
+                printed[prints[fd]] += min(len(part), room)
+                if not part:
+                    os.close(fd)
+                    del prints[fd]
+                elif len(part) > room:
+                    over = news = True
+                    answer.clear()
+                    break
+                elif fd == out:
+                    answer += part
+            if 0 in ready and not os.read(0, 4096):
+                sources.remove(0)
+                asked = news = True
+            if not news and woken not in ready and time.monotonic() < look:
+                continue
             try:
-                prompt = prompt[os.write(feed, prompt[:1 << 16]):]
-            except BlockingIOError:
-                pass
-            except BrokenPipeError:  # it does not read any more
-                prompt = b""
-        if not prompt and feed is not None:
-            os.close(feed)
-            feed = None
-        for fd in [fd for fd in ready if fd in prints]:
-            room = job["bytes"] - sum(printed.values())
-            part = os.read(fd, min(1 << 16, room + 1))  # one byte more only tells that there is more: it is not kept or counted, and nothing is read after it
-            printed[prints[fd]] += min(len(part), room)
-            if not part:
-                os.close(fd)
-                del prints[fd]
-            elif len(part) > room:
-                over = news = True
-                answer.clear()
-                break
-            elif fd == out:
-                answer += part
-        if 0 in ready and not os.read(0, 4096):
-            sources.remove(0)
-            asked = news = True
-        if not news and woken not in ready and time.monotonic() < look:
-            continue
-        try:
-            now = table()
-        except (OSError, ValueError):
-            now = None
-        with contextlib.suppress(BlockingIOError):
-            asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
-        try:
-            while (ended := os.waitpid(-1, os.WNOHANG))[0]:
-                (now or {}).pop(ended[0], None)  # its number is free from here on
-                if ended[0] == provider:
-                    status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
-        except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
-            childless = True
-        moment = time.monotonic()
-        if now is not None or own and childless:
-            known, looked = follow(known, now or {}, own), moment
-            empty = 0 if known["pids"] else empty + 1
-        if known != written:
+                now = table()
+                counts = [*counts, born(now)]
+                fresh = fresh and counts[-1] - counts[-3] < ROUND  # since before the last look began. If not, it is for a person in the end
+            except (OSError, ValueError):
+                now = None
+            with contextlib.suppress(BlockingIOError):
+                asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
             try:
-                written = write_down()
-            except OSError:  # whoever comes after this process would not know of them. It is tried again at the next look
-                unwritten = True
-        if why is None:
-            late = late if status is not None else moment - began >= job["timeout_s"]
-            why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
-            since = moment
-        if childless and empty >= EMPTY and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
-            sure = True
-            break
-        if why:
-            if moment - since >= job["grace"] + job["patience"]:
+                while (ended := os.waitpid(-1, os.WNOHANG))[0]:
+                    (now or {}).pop(ended[0], None)  # its number is free from here on
+                    if ended[0] == provider:
+                        status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
+            except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
+                childless = True
+            moment = time.monotonic()
+            if now is not None or own and childless:
+                known, looked = follow(known, now or {}, own, fresh), moment
+                somebody = known["pids"] or any(row[0] is None and p not in strangers for p, row in (now or {}).items())
+                empty = 0 if somebody else empty + 1
+            if known != written:
+                try:
+                    written = write_down()
+                except OSError:  # whoever comes after this process would not know of them. It is tried again at the next look
+                    unwritten = True
+            if why is None:
+                late = late if status is not None else moment - began >= job["timeout_s"]
+                why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
+                since = moment
+            if childless and empty >= EMPTY and fresh and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
+                sure = True
                 break
-            last = over or moment - since >= job["grace"] or full()  # it would fill the disk meanwhile
-            for pid, its in known["pids"].items():
-                if (last or pid not in told) and end(pid, its, signal.SIGKILL if last else signal.SIGTERM):
-                    told.add(pid)
-        look = time.monotonic() + (0.05 if why and moment - since < 2 else LOOK)
+            if why:
+                if moment - since >= job["grace"] + job["patience"]:
+                    break
+                last = over or moment - since >= job["grace"] or full()  # it would fill the disk meanwhile
+                for pid, its in known["pids"].items():
+                    if (last or pid not in told) and end(pid, its, signal.SIGKILL if last else signal.SIGTERM):
+                        told.add(pid)
+            look = time.monotonic() + (0.05 if why and moment - since < 2 else LOOK)
+    except BaseException:  # a mistake here is no reason to leave the provider alone
+        for pid, its in known["pids"].items():
+            end(pid, its, signal.SIGKILL)
+        raise
     if why == "exited" and over:  # what stayed behind went on printing
         why = "printed-too-much"
     known["over"] = sure
