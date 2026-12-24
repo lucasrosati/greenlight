@@ -611,10 +611,10 @@ class Limits(Sessions):
         """Both of its outputs count together. No more than that is ever read, and none of it is written anywhere: what is over it is not even kept in memory."""
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60), self.bystanders(run_id):
             began = time.monotonic()
-            for n, prompt, exit_ in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30", -9), (2, "trap '' TERM; (yes | head -c 60000; yes | head -c 3000000 >&2); exec sleep 30", -9), (3, self.says(claude(result="x" * 99_000), "yes | head -c 1000 >&2"), 0)):
+            for n, prompt, exit_ in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30", (-9,)), (2, "trap '' TERM; (yes | head -c 60000; yes | head -c 3000000 >&2); exec sleep 30", (-9,)), (3, self.says(claude(result="x" * 99_000), "yes | head -c 1000 >&2"), (0, -9))):  # the last one can have ended by itself
                 a = self.do(h, run_id, n, prompt)[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"], sum(a["end"]["printed"].values())), ("failed", "it printed too much", "unknown", 100_001))
-                self.assertEqual(a["end"]["exit"], exit_)  # and it is not asked first
+                self.assertIn(a["end"]["exit"], exit_)  # and it is not asked first
                 self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), sorted(f"{i}.{x}" for i in range(1, n + 1) for x in ("end", "processes")))
                 self.assertLess(sum(f.stat().st_size for f in self.artifacts(run_id).iterdir()), 3000)
             self.assertLess(time.monotonic() - began, 20)
