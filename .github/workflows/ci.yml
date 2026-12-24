@@ -8,7 +8,8 @@ on:
 permissions:
   contents: read
 jobs:
-  # Versioned contracts (schemas/v<N>/): structural check with jq; full validation comes with the core (P1).
+  # What each check proves, and which ones to require: docs/testing.md, "What CI runs".
+  # Versioned contracts (schemas/v<N>/): structural check with jq. The validator and its 57 cases are a part of the core suite.
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -24,10 +25,6 @@ jobs:
           shellcheck -S error tests/contracts/check-schemas.sh
       - name: schemas and examples are structurally consistent
         run: bash tests/contracts/check-schemas.sh
-      - name: Python >= 3.11 for the core
-        run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
-      - name: contract validator and the 57-case conformance matrix (stdlib, no ajv)
-        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest -v tests.core.test_schema
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,16 +47,27 @@ jobs:
         run: bash tests/ci/check-no-persisted-credentials.test.sh
       - name: Python >= 3.11 for the core
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
-      - name: core (Project Registry) tests (temporary HOME, fail-closed gh shim, no network)
-        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest discover -v -s tests/core -t tests/core
+      # Here, and not in a group: whoever changes the groups cannot leave it out
+      - name: every core test is in exactly one group, and each group has its jobs
+        run: PYTHONPATH=core:tests/core "$PY" tests/ci/check_core_groups.py
+      - name: release notes extractable for the current version
+        run: scripts/release-notes.sh "v$(sed -n 's/^GREENLIGHT_VERSION="\(.*\)"$/\1/p' greenlight.sh)" >/dev/null
+  # The unchanged legacy runner against simulated GitHub, under bash 5.
+  harness-ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
       - name: lib/checks.sh unit (stubbed GitHub calls)
         run: bash examples/smoke/checks-unit.sh
       - name: legacy runner end-to-end (offline harness, fail-closed shims, no credentials)
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (XPASS fails the job)
         run: bash tests/harness/findings-xfail.sh
-      - name: release notes extractable for the current version
-        run: scripts/release-notes.sh "v$(sed -n 's/^GREENLIGHT_VERSION="\(.*\)"$/\1/p' greenlight.sh)" >/dev/null
   # The runner targets macOS /bin/bash 3.2; ubuntu only proves bash 5. Same harness, runner under 3.2.
   harness-macos:
     runs-on: macos-latest
@@ -76,22 +84,24 @@ jobs:
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (bash 3.2)
         run: bash tests/harness/findings-xfail.sh
-  # The core suite on macOS, in groups of about the same time, so that none gets near the limit (docs/testing.md).
-  # tests/core/test_groups.py fails if a test is in no group or in two. ubuntu runs the suite whole, in lint.
-  core-macos:
-    name: core-macos (${{ matrix.group }})
-    runs-on: macos-latest
+  # The whole core suite on each system, in three groups that take about the same time on macOS, the slower one (docs/testing.md).
+  # `lint` fails if a test is in no group or in two.
+  core:
+    name: core-${{ matrix.system }} (${{ matrix.group }})
+    runs-on: ${{ matrix.system }}-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        system: [ubuntu, macos]
+        group: [1, 2, 3]
         include:
           - group: 1
-            modules: test_bootstrap_cli test_doctor test_lifecycle test_onboarding test_providers test_worktrees
+            modules: test_bootstrap_cli test_canon test_discover test_groups test_leases test_paths test_policy test_providers test_registry_cli test_schema
           - group: 2
-            modules: test_approval_model test_executables test_integrity test_policy_verification
+            modules: test_config_cli test_doctor test_onboarding test_tickets
           - group: 3
-            modules: test_canon test_config_cli test_discover test_groups test_isolation test_leases test_paths test_policy test_registry_cli test_schema test_tickets
+            modules: test_approval_model test_executables test_integrity test_isolation test_lifecycle test_policy_verification test_worktrees
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -99,8 +109,9 @@ jobs:
       - name: no credentials persisted in the checkout (fail-closed)
         run: bash scripts/check-no-persisted-credentials.sh
       - name: launcher shell is bash 3.2
+        if: matrix.system == 'macos'
         run: /bin/bash -c '[[ "$BASH_VERSION" == 3.2.* ]] && echo "bash $BASH_VERSION"'
       - name: Python >= 3.11 for the core
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
-      - name: core (Project Registry) tests on macOS, one group (bin/greenlight under bash 3.2)
+      - name: core tests, one group (temporary HOME, fail-closed gh shim, no network)
         run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning -m unittest -v ${{ matrix.modules }}

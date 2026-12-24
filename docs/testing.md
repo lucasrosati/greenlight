@@ -63,7 +63,7 @@ overrides of the others are compared byte by byte, also with real concurrent pro
 `approval_model.py` is the approval of a project (ADR-0007) as a small program that Greenlight does not use, and `test_approval_model.py` its cases, which also ask the core and want the same answer for the same reason, with throwaway
 keys and local repositories: what ends an approval, what only stops it, what does not affect it, and what happens at the same time.
 
-`test_groups.py` proves that the groups in which CI runs this suite on macOS are the whole suite ([What CI runs](#what-ci-runs)).
+`test_groups.py` has the cases of the guard of the groups in which CI runs this suite, `tests/ci/check_core_groups.py`, and proves what CI may do and which checks it gives ([What CI runs](#what-ci-runs)).
 `test_tickets.py` covers [tickets.md](tickets.md): the text of an Issue, its approval, dependencies, and the whole answer. GitHub is the `gh` shim. An "eligible" answer needs a ledger and a
 `READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `test_leases.py` covers [leases.md](leases.md): real processes that compete for a lease, with the lock of the kernel and with the database alone; a kill and an error before and after every write of every operation, each followed by the recovery; a clock that
@@ -136,38 +136,58 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives six checks, on every pull request and every push to `main`:
+`.github/workflows/ci.yml` gives ten checks, on every pull request and every push to `main`:
 
-| Check | Machine | What it runs | Limit |
+| Check | Machine | What it proves | Limit |
 |---|---|---|---|
-| `contracts` | Ubuntu | the structure of the contracts, and the validator with the 57-case matrix | 5 min |
-| `lint` | Ubuntu | the scripts, **the whole core suite**, `lib/checks.sh`, the legacy runner end to end, the findings F2–F6, the release notes | 10 min |
-| `harness-macos` | macOS | bash is 3.2, the legacy runner end to end, the findings F2–F6 | 15 min |
-| `core-macos (1)`, `core-macos (2)`, `core-macos (3)` | macOS | bash is 3.2, and one group of the core suite each | 15 min each |
+| `contracts` | Ubuntu | the structure of the contracts and their examples (`jq`). The validator and its 57 cases are in the core suite | 5 min |
+| `lint` | Ubuntu | the scripts parse and pass shellcheck, the credential check works, the release notes can be extracted, and **every core test is in exactly one group, and each group has its jobs** | 10 min |
+| `harness-ubuntu` | Ubuntu, bash 5 | `lib/checks.sh`, the legacy runner end to end, the findings F2–F6 | 10 min |
+| `harness-macos` | macOS, bash 3.2 | the legacy runner end to end, the findings F2–F6 | 15 min |
+| `core-ubuntu (1)` to `(3)` | Ubuntu | one group of the core suite each | 15 min each |
+| `core-macos (1)` to `(3)` | macOS, launcher under bash 3.2 | the same groups | 15 min each |
 
-Whoever makes checks required by name (a ruleset, or `REQUIRED_CHECKS`) has to name all six: until #37 `harness-macos` also ran the core suite, and it no longer does.
+The jobs are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others.
 
-The groups are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others. A group is a list of files, `modules`, in the workflow:
+### Checks to require
 
-| Group | Files in `tests/core/` | Tests in #37 | Before | Now |
+`main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all ten, as GitHub shows them:
+
+```text
+contracts
+lint
+harness-ubuntu
+harness-macos
+core-ubuntu (1)
+core-ubuntu (2)
+core-ubuntu (3)
+core-macos (1)
+core-macos (2)
+core-macos (3)
+```
+
+- **None of them stands for another one.** `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- `lint` has to be one of them: it is the only one that notices a group without a job, or a test in no group.
+- A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
+- GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
+
+### The groups
+
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone, in the nine complete runs until `026e975`: the median, and the longest.
+
+| Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
 |---|---|---|---|---|
-| 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding`, `test_providers` and `test_worktrees` (since #45) | 216 | 201–271 s | 209 s |
-| 2 | `test_approval_model`, `test_executables`, `test_integrity`, `test_policy_verification` | 178 | 193–265 s | 311 s |
-| 3 | `test_canon`, `test_config_cli`, `test_discover`, `test_groups`, `test_isolation`, `test_leases` (since #42), `test_paths`, `test_policy`, `test_registry_cli`, `test_schema`, `test_tickets` | 333 | 179–272 s | 265 s |
+| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 414 | 437 s, 491 s | 131 s, 147 s |
+| 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 421 s, 469 s | 168 s, 186 s |
+| 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 421 s, 474 s | 155 s, 187 s |
 
-"Before" is what the same files took in the last four runs of the single job: about a third of the time for each group, in all four. The jobs, from start to end:
+Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
 
-| Job on macOS | Before, on the pull request (`1e4b3a2`) | Before, the same tree on `main` (`59d5b50`) | Now (`bbb6120`) |
-|---|---|---|---|
-| `harness-macos` | 790 s, 88% of its limit | 597 s | 32 s |
-| `core-macos (1)` | — | — | 217 s |
-| `core-macos (2)` | — | — | 324 s, 36% of its limit |
-| `core-macos (3)` | — | — | 279 s |
-
-The machines differ a lot: the same tree took 790 s on one and 597 s on another. So a group can be the slowest in one run and not in the next.
-
-**A new test file** goes into the group that takes the least time. Until it is in one, `test_groups.py` fails and names its tests; the same if a file is in two groups. When a group gets near its limit, move files between groups or add a
-group. A new group is a new check. GitHub runs at most five macOS jobs of an account at the same time and one run of CI has four, so with two runs at once some jobs start later; the wait does not count in the limit of a job.
+- **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names its tests; the same if a file is in two groups, or if a name in a list is no file.
+- **Each test runs once on each system.** A few are skipped on one of them, because what they test is not there. None is skipped on both.
+- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone is two thirds of its group. A new group is two new checks, and has to be required too.
+- GitHub runs at most five macOS jobs of an account at the same time, and one run of CI has four. With two runs at once some jobs start later; the wait does not count in the limit of a job.
+- No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 
 ## Real-repo smoke
 

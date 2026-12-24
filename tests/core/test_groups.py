@@ -1,4 +1,5 @@
-"""The suite itself: CI runs it on macOS in groups (`core-macos` in ci.yml), which together are the whole of it, and it cannot harm the computer it runs on (docs/testing.md)."""
+"""The suite itself: CI runs it in groups on each system (`core` in ci.yml), which together are the whole of it, and it cannot harm the computer it runs on (docs/testing.md)."""
+import importlib.util
 import os
 import pathlib
 import re
@@ -15,21 +16,72 @@ from support import ROOT
 CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
-def ids(suite):
-    return [i for t in suite for i in (ids(t) if isinstance(t, unittest.TestSuite) else [t.id()])]
+JOBS = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  \S|\Z)", CI.partition("\njobs:\n")[2], re.M | re.S))
+spec = importlib.util.spec_from_file_location("check_core_groups", ROOT / "tests/ci/check_core_groups.py")  # it is a program of CI, and no module of the core
+check_core_groups = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_core_groups)
 
 
 class Groups(unittest.TestCase):
     maxDiff = None  # name every test that is left out
 
     def test_every_test_is_in_exactly_one_group(self):
-        groups = re.findall(r"^ +modules: (\S.*)$", CI, re.M)
-        self.assertEqual(len(groups), CI.count("- group: "))  # with no names, unittest can pass without a test
-        named = " ".join(groups).split()
-        here = str(ROOT / "tests/core")
-        whole = unittest.TestLoader().discover(here, top_level_dir=here)
-        self.assertCountEqual(ids(unittest.TestLoader().loadTestsFromNames(named)), ids(whole))
-        self.assertIn('-m unittest -v ${{ matrix.modules }}\n', CI)
+        self.assertEqual(check_core_groups.problems(CI), [])
+
+    def test_what_is_said_of_wrong_groups(self):
+        """The guard has to notice each way in which a test could be left out, or run twice, or in which there is no job for it."""
+        def change(old, new):
+            self.assertEqual(CI.count(old), 1, old)
+            return CI.replace(old, new)
+        first = re.search(r"modules: (\S+)", CI)[1]
+        for what, text, said in (
+                ("a file in no group", change(f"modules: {first} ", "modules: "), f"{first}."),
+                ("a file in two groups", change("- group: 2\n            modules: ", f"- group: 2\n            modules: {first} "), "2 times"),
+                ("a file that is not there", change(f"modules: {first} ", f"modules: {first} test_nothing "), "test_nothing"),
+                ("a group without files", re.sub(r"(- group: 3\n +modules:) .*", r"\1", CI), "group 3"),
+                ("a group without a job", change("group: [1, 2, 3]", "group: [1, 2]"), "group 3"),
+                ("a job without a group", change("group: [1, 2, 3]", "group: [1, 2, 3, 4]"), "group 4"),
+                ("no job on macOS", change("system: [ubuntu, macos]", "system: [ubuntu]"), "macos"),
+                ("another command", change("-m unittest -v ${{ matrix.modules }}\n", "-m unittest -v test_canon\n"), "the files of its group"),
+                ("the suite once more", change("  lint:\n", "  again:\n    steps:\n      - run: python3 -m unittest discover -s tests/core\n  lint:\n"), "once"),
+                ("only sometimes", change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n"), "condition"),
+                ("under another name", change("\n  core:\n", "\n  tests:\n"), "no job `core`"),
+                ("failures that are ignored", change("      fail-fast: false\n", "      fail-fast: false\n    continue-on-error: true\n"), "continue-on-error")):
+            with self.subTest(what):
+                self.assertIn(said, "\n".join(check_core_groups.problems(text)))
+
+    def test_the_guard_does_not_depend_on_the_groups(self):
+        """Whoever takes this file out of its group does not take the guard away: another job runs it, and it ends with an error."""
+        self.assertIn('run: PYTHONPATH=core:tests/core "$PY" tests/ci/check_core_groups.py\n', JOBS["lint"])
+        for text, code in ((CI, 0), (CI.replace("group: [1, 2, 3]", "group: [1, 2]"), 1)):
+            with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "ci.yml").write_text(text)
+                p = subprocess.run([support.PYTHON, "tests/ci/check_core_groups.py", f"{d}/ci.yml"], cwd=ROOT, env={"PYTHONPATH": "core:tests/core", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+            self.assertEqual((p.returncode, "group 3" in p.stderr), (code, bool(code)), p.stderr)
+
+    def test_each_job_is_about_one_thing(self):
+        self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core"})
+        where = {what: {name for name, text in JOBS.items() if re.search(rf"^ +(?:- )?run: (?!shellcheck).*{re.escape(what)}", text, re.M)} for what in ("-m unittest", "legacy-e2e.sh", "findings-xfail.sh", "checks-unit.sh")}
+        self.assertEqual(where, {"-m unittest": {"core"}, "legacy-e2e.sh": {"harness-ubuntu", "harness-macos"}, "findings-xfail.sh": {"harness-ubuntu", "harness-macos"}, "checks-unit.sh": {"harness-ubuntu"}})
+
+    def test_ci_only_reads(self):
+        """A read-only token that no job widens, none left in the checkout, and nobody else's code but the one action, by its commit."""
+        self.assertEqual(re.findall(r"^( *)permissions:\n((?:\1 +\S.*\n)+)", CI, re.M), [("", "  contents: read\n")])
+        self.assertEqual(CI.count("permissions:"), 1)
+        for word in ("secrets.", "pull_request_target", "github.token", "GITHUB_TOKEN", "id-token", ": write", "write-all", "self-hosted"):
+            self.assertNotIn(word, CI)
+        self.assertEqual(set(re.findall(r"uses: (\S+)", CI)), {"actions/checkout@11d5960a326750d5838078e36cf38b85af677262"})
+        for name, text in JOBS.items():
+            with self.subTest(name):
+                self.assertRegex(text, r"    steps:\n      - uses: actions/checkout@\S+ # v\S+\n        with:\n          persist-credentials: false\n"
+                                       r"      - name: no credentials persisted in the checkout \(fail-closed\)\n        run: bash scripts/check-no-persisted-credentials.sh\n")
+                self.assertEqual((text.count("uses:"), len(re.findall(r"^    timeout-minutes: \d+$", text, re.M))), (1, 1))
+
+    def test_the_checks_to_require_are_written_down(self):
+        """Whoever protects the main branch copies this list. A job that is not in it could fail and be merged."""
+        names = set(JOBS) - {"core"} | {f"core-{system} ({group})" for system in ("ubuntu", "macos") for group in (1, 2, 3)}
+        text = (ROOT / "docs/testing.md").read_text(encoding="utf-8")
+        self.assertEqual(set(re.search(r"### Checks to require\n.*?```text\n(.*?)```", text, re.S)[1].splitlines()), names)
 
 
 class Harmless(unittest.TestCase):
