@@ -1,7 +1,15 @@
-"""CI runs this suite on macOS in groups (`core-macos` in ci.yml): together they are the whole suite, each test once."""
+"""The suite itself: CI runs it on macOS in groups (`core-macos` in ci.yml), which together are the whole of it, and it cannot harm the computer it runs on (docs/testing.md)."""
+import os
+import pathlib
 import re
+import resource
+import signal
+import subprocess
+import tempfile
 import unittest
+import unittest.mock
 
+import support
 from support import ROOT
 
 CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -22,3 +30,63 @@ class Groups(unittest.TestCase):
         whole = unittest.TestLoader().discover(here, top_level_dir=here)
         self.assertCountEqual(ids(unittest.TestLoader().loadTestsFromNames(named)), ids(whole))
         self.assertIn('-m unittest -v ${{ matrix.modules }}\n', CI)
+
+
+class Harmless(unittest.TestCase):
+    """A test can be wrong, and so can the core that it tests. Neither fills the disk, and neither ends a process of somebody else."""
+
+    @staticmethod
+    def code(*names):
+        """{path: text} of the programs of these directories, and not of what is written about them."""
+        found = (p for n in names for p in ([ROOT / n] if (ROOT / n).is_file() else (ROOT / n).rglob("*")))
+        return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found if p.is_file() and "__pycache__" not in p.parts and p.suffix in ("", ".py", ".sh", ".yml") and p.name != "test_groups.py"}
+
+    def test_no_file_of_a_test_gets_large(self):
+        """The kernel keeps to it, also for everything that a test starts, and whatever is taken out of the core."""
+        for what, most in ((resource.RLIMIT_FSIZE, support.FILE), (resource.RLIMIT_CORE, 0)):
+            said = subprocess.run([support.PYTHON, "-I", "-S", "-c", f"import resource; print(*resource.getrlimit({what}))"], capture_output=True, text=True, check=True).stdout
+            self.assertEqual([int(n) for n in said.split()], [most, most])
+        self.assertLessEqual(support.FILE, 64 << 20)
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            out = pathlib.Path(d) / "out"
+            p = subprocess.run(["/bin/sh", "-c", f"head -c 3000000 /dev/zero > {out}"], preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100_000, 100_000)), stderr=subprocess.DEVNULL)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertLessEqual(out.stat().st_size, 100_000)
+
+    def test_what_a_test_leaves_behind(self):
+        d = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-"))
+        (d / "in").mkdir()
+        for n in range(3):
+            (d / "in" / str(n)).write_bytes(b"x" * 100_000)
+        with unittest.mock.patch.object(support, "ALL", 200_000), self.assertRaisesRegex(AssertionError, "a test wrote 3"):
+            support.discard(d)
+        self.assertFalse(d.exists())  # and it goes all the same
+        support.discard(d)
+
+    def test_without_room_nothing_starts(self):
+        with unittest.mock.patch.object(support, "ROOM", 1 << 62), self.assertRaisesRegex(RuntimeError, "not enough room"):
+            support.contain()
+
+    def test_every_module_that_writes_is_contained(self):
+        for name, text in self.code("tests/core").items():
+            if re.search(r"tempfile|write_text|write_bytes", text) and not name.endswith(("support.py", "approval_model.py")):
+                self.assertRegex(text, r"(?m)^(from|import) (support|test_\w+)", name)
+
+    def test_nothing_writes_without_end(self):
+        """What a test takes from an endless source has an end of its own: the limit that it tests can be missing."""
+        for name, text in self.code("tests", "examples").items():
+            for line in text.splitlines():
+                with self.subTest(name, line=line.strip()[:120]):
+                    self.assertNotRegex(line, r"\byes\b(?! \| head -c \d)(?=\s*[|>;&])|/dev/u?random")
+                    self.assertEqual(line.count("/dev/zero"), len(re.findall(r"head -c \d+ /dev/zero", line)))
+
+    def test_nobody_is_ended_by_name(self):
+        """A name, a pattern or everybody are of others too. The core ends one process at a time, in one place, which looks at who it is."""
+        code = self.code("core", "bin", "lib", "scripts", "tests", "examples", "greenlight.sh", ".github")
+        self.assertIn("core/greenlight_core/supervisor.py", code)
+        for name, text in code.items():
+            for n, line in enumerate(text.splitlines(), 1):
+                with self.subTest(f"{name}:{n}"):
+                    self.assertNotRegex(line, r"\b(pkill|killall|killall5|killpg|taskkill)\b|\bkill (-\S+ )*(-- )?-1\b|os\.kill\(\s*(-|0\b)")
+            if name.startswith("core/") and not name.endswith("/supervisor.py"):
+                self.assertNotRegex(text, r"os\.kill|send_signal|\.terminate\(|\.kill\(")

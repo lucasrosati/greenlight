@@ -11,6 +11,7 @@ import unittest
 import unittest.mock
 
 from greenlight_core import bootstrap, policy
+from support import discard
 
 REACT = {"react": "^19.0.0", "react-dom": "^19.0.0"}
 
@@ -44,7 +45,7 @@ GREENFIELD = {
 class Tree(unittest.TestCase):
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-discover-")).resolve()
-        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(discard, self.root)
 
     def write(self, files):
         for path, text in files.items():

@@ -21,7 +21,7 @@ import unittest.mock
 import pathlib
 
 from greenlight_core import approvals, cli, eligibility, identity, ids, intake, leases, policy, registry
-from support import ROOT
+from support import ROOT, discard
 from test_integrity import VALIDATOR
 from test_approval_model import BASE, LEDGER as LEDGER_NODE
 from test_tickets import CLOSED, NODE, Case as TicketCase, body, issue, reopened
@@ -49,7 +49,7 @@ class Host(unittest.TestCase):
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(discard, self.tmp)
         self.db = self.tmp / "state" / "greenlight.db"
         self.clock = START
         p = unittest.mock.patch.object(ids, "lasting", lambda seconds: (stamp(self.clock), stamp(self.clock + seconds)))

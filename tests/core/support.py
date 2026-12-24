@@ -3,6 +3,7 @@ git repositories, and a fail-closed `gh` shim. Nothing reads the caller's HOME, 
 import json
 import os
 import pathlib
+import resource
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,30 @@ import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once he
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PYTHON = os.path.realpath(sys.executable)  # of a virtual environment, the Python it was made from
 CLI = ROOT / "bin" / "greenlight"
+# What a test may do to the disk, whatever is wrong with it, or taken out of the core that it tests (docs/testing.md)
+FILE = 32 << 20  # bytes of one file: the kernel keeps to it, in this process and in all that it starts
+ALL = 256 << 20  # bytes that one test may leave in its directory
+ROOM = 6 << 30  # bytes that have to be free before anything begins
+
+
+def contain():
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    if free < ROOM:
+        raise RuntimeError(f"not enough room for the tests: {free} bytes are free, and {ROOM} are needed")
+    for what, most in ((resource.RLIMIT_FSIZE, FILE), (resource.RLIMIT_CORE, 0)):
+        hard = resource.getrlimit(what)[1]
+        most = most if hard == resource.RLIM_INFINITY else min(most, hard)
+        resource.setrlimit(what, (most, most))
+
+
+contain()
+
+
+def discard(tmp):
+    """Delete the directory of a test, which fails if it wrote more than a test should."""
+    size = sum(os.lstat(os.path.join(d, n)).st_blocks * 512 for d, _, names in os.walk(tmp) for n in names)
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert size <= ALL, f"a test wrote {size} bytes"
 
 GH_SHIM = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -130,7 +155,7 @@ class World:
                                   "[init]\n\tdefaultBranch = main\n")
 
     def close(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        discard(self.tmp)
 
     # ------------------------------------------------------------------ environment
     def env(self, **extra):
