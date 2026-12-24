@@ -619,21 +619,21 @@ class Resume(Runs):
     def test_what_changes_right_before_the_session(self):
         """AC5: the approvals were found, the worktree is looked at once more, and only then the attempt is recorded. What is asked for again finds what is so now."""
         def another_ledger():
-            before, self.heads = self.heads, ("5" * 40, self.heads[1])
+            """A revocation. Another project is the first that sees it."""
+            self.heads, self.wrong = ("5" * 40, self.heads[1]), {"web": {"ticket": ("failed", None)}}
             with self.at("api") as h, self.assertRaises(leases.Held):  # what it has seen counts, also if it gets no place
                 h.claim(ids.new_run_id(), 12)
-            self.heads = before
 
         def doctor():
             with self.store() as s:
                 s.record_doctor(s.get("web"), ["synthetic"])
-        whole = self.saved()
+        whole, heads = self.saved(), self.heads
         for what, look, change, words in (("the ledger", 2, another_ledger, "seen of the ledger changed"), ("the project", 2, doctor, "the project changed"), ("its configuration", 2, lambda: self.limit(max_attempts=2), "the project changed"),
                                           ("a file of the policy, or the overrides", 2, lambda: setattr(self, "reread", (["overrides: drift"], [])), "overrides: drift"), ("a file that cannot be read", 2, lambda: setattr(self, "reread", ([], ["cannot be read"])), "cannot be read"),
                                           ("its configuration, before they were asked for", 1, lambda: self.limit(max_attempts=2), "not the one of the claim")):
             with self.subTest(what):
                 self.restore(whole)
-                self.reread = ([], [])
+                self.reread, self.heads, self.wrong = ([], []), heads, {}
                 run_id = self.crashed("echo x >> $HOME/times", WORK)
                 (self.place(run_id) / "code/a.txt").write_text("by hand\n")
                 looks = []
@@ -647,14 +647,22 @@ class Resume(Runs):
                     with unittest.mock.patch.object(attempts, "_not_again", looked), self.assertRaisesRegex(registry.RegistryError, words):
                         self.implement(h, run_id, "echo x >> $HOME/times", number=2)
                     self.assertEqual((len(looks), len(attempts.of(h.store.db, run_id))), (2, 1))
-                    if what == "the ledger":  # it was a revocation
-                        self.wrong = {"web": {"ticket": ("failed", None)}}
+                    if what == "the ledger":
                         with self.assertRaises(leases.Blocked):
                             self.implement(h, run_id, number=2)
-                        self.wrong = {}
                     h.release(run_id, "abandoned")
                 self.assertEqual((self.worker_home / "times").read_text(), "x\n")
                 (self.worker_home / "times").unlink()
+        self.restore(whole)
+        with self.working() as (h, run_id, _):  # it is one transaction, so nothing fits between looking and recording
+            said = []
+            h.ask = lambda *a, ask=h.ask: (*ask(*a)[:2], lambda: said.append("the files") or self.reread)
+            h.store.db.set_trace_callback(said.append)
+            self.implement(h, run_id)
+            h.store.db.set_trace_callback(None)
+        said = said[:next(n for n, s in enumerate(said) if s.startswith("INSERT INTO attempts "))]
+        self.assertNotIn("COMMIT", said[max(n for n, s in enumerate(said) if s == "the files"):])
+        self.assertIn("COMMIT", said)
 
     def test_a_checkpoint_that_is_stale(self):
         """AC6, AC7: somebody changed the work after it was written down. It proves nothing any more, and what they did stays."""

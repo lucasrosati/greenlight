@@ -182,7 +182,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 | 2 | `test_checkpoints` (215 s), `test_onboarding` (193), `test_doctor` (56), `test_registry_cli` (33) | 262 | about 497 s |
 | 3 | `test_approval_model` (113 s), `test_isolation` (92), `test_policy_verification` (76), `test_integrity` (62), `test_worktrees` (61), `test_leases` (50), `test_executables` (49), `test_lifecycle` (8) | 325 | about 511 s |
 
-Before #48 one of the three groups took 656 s on macOS (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ. The three are about equal now, so when one takes more than two thirds of its limit again, moving files does not help much, and a fourth is needed.
+Before #48 one of the three groups took 656 s on macOS (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),
