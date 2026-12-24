@@ -390,7 +390,16 @@ class Holder:
                 if resumed:
                     self._event(run_id, "resumed")
                 self._renew(run_id, now, until)
+            self._found = rec, reread, answer, mark
             return answer["ledger"]["commit"]
+
+    @contextlib.contextmanager
+    def as_found(self):
+        """A transaction in which all is as the last go_on() found it, for what has to be looked at in between and takes its time."""
+        rec, reread, answer, mark = self._found
+        with self._still(rec, reread):
+            self._nothing_new(answer, mark)
+            yield
 
     @staticmethod
     def _refusal(run, answer) -> list[str]:

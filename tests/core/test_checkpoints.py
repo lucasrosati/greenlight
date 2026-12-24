@@ -628,16 +628,19 @@ class Resume(Runs):
             with self.store() as s:
                 s.record_doctor(s.get("web"), ["synthetic"])
         whole = self.saved()
-        for what, change, words in (("the ledger", another_ledger, "seen of the ledger changed"), ("the project", doctor, "the project changed"), ("its configuration", lambda: self.limit(max_attempts=2), "not the one of the claim")):
+        for what, look, change, words in (("the ledger", 2, another_ledger, "seen of the ledger changed"), ("the project", 2, doctor, "the project changed"), ("its configuration", 2, lambda: self.limit(max_attempts=2), "the project changed"),
+                                          ("a file of the policy, or the overrides", 2, lambda: setattr(self, "reread", (["overrides: drift"], [])), "overrides: drift"), ("a file that cannot be read", 2, lambda: setattr(self, "reread", ([], ["cannot be read"])), "cannot be read"),
+                                          ("its configuration, before they were asked for", 1, lambda: self.limit(max_attempts=2), "not the one of the claim")):
             with self.subTest(what):
                 self.restore(whole)
+                self.reread = ([], [])
                 run_id = self.crashed("echo x >> $HOME/times", WORK)
                 (self.place(run_id) / "code/a.txt").write_text("by hand\n")
                 looks = []
 
                 def looked(*a, real=attempts._not_again):
                     looks.append(real(*a))
-                    if len(looks) == 2:  # the one after the approvals
+                    if len(looks) == look:  # the second is the one after the approvals
                         change()
                 with self.at("web") as h:
                     self.assertEqual(self.next(h, run_id)["next"], "implement")

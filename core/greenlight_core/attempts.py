@@ -193,17 +193,14 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
         _not_again(h, run, env)
-        rec, seen = _as_claimed(h, run), h._mark()
         commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
         if number > 1:
             _not_again(h, run, env)  # that took its time, and somebody can have put the work back
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
-        with h._tx():
+        with h.as_found():  # looking at the work took its time too
             h.at_work(run_id)
-            if not registry._same_json(_as_claimed(h, run), rec):  # as go_on() does when it is over: looking at the work took its time too
-                raise registry.RegistryError("the project changed after the approvals were found; nothing was started")
-            h._nothing_new({"ledger": {"node_id": run["ledger"], "commit": commit}}, seen)
+            _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
         try:
             _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,

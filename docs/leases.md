@@ -63,6 +63,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 answer, such as GitHub not being reachable. That is the rule of the spec for a run. If the approval only could not be used, nothing is said about it: a new claim can use it when that is over.
 
 - An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not, nor if a run of another project saw another commit of the ledger meanwhile: the run stays as it was, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
+- What takes its time between that answer and the effect makes it old. So the effect is recorded in a transaction (`as_found`) that looks once more at the same things: the project's record, the policy and the overrides, and what this host has seen of the ledger.
 - If an answer that blocks cannot be recorded, this process does not go on, whatever it is told later. If the process ends before it is recorded, nobody knows that answer: no effect was started after it, and whoever goes on with the run asks again.
 
 **What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
