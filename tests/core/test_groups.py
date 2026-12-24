@@ -41,10 +41,20 @@ class Groups(unittest.TestCase):
                 ("a group without files", re.sub(r"(- group: 3\n +modules:) .*", r"\1", CI), "group 3"),
                 ("a group without a job", change("group: [1, 2, 3]", "group: [1, 2]"), "group 3"),
                 ("a job without a group", change("group: [1, 2, 3]", "group: [1, 2, 3, 4]"), "group 4"),
-                ("no job on macOS", change("system: [ubuntu, macos]", "system: [ubuntu]"), "macos"),
-                ("another command", change("-m unittest -v ${{ matrix.modules }}\n", "-m unittest -v test_canon\n"), "the files of its group"),
+                ("two jobs for a group", change("group: [1, 2, 3]", "group: [1, 2, 3, 3]"), "group 3"),
+                ("no job on macOS", change("system: [ubuntu, macos]", "system: [ubuntu]"), "matrix"),
+                ("other files on one system", change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            system: macos\n            modules: test_canon\n    steps:\n"), "matrix"),
+                ("other files for a group", change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            modules: test_canon\n    steps:\n"), "group 2"),
+                ("a group left out", change("        include:\n", "        exclude:\n          - group: 2\n        include:\n"), "matrix"),
+                ("both systems on one machine", change("runs-on: ${{ matrix.system }}-latest", "runs-on: ubuntu-latest"), "runs-on"),
+                ("another command", change("-m unittest -v ${{ matrix.modules }}\n", "-m unittest -v test_canon\n"), "last step"),
+                ("a step that is skipped", change("      - name: core tests, one group", "      - if: matrix.group != 2\n        name: core tests, one group"), "`if:`"),
+                ("and with its condition at the end", CI + "        if: matrix.group != 2\n", "last step"),
+                ("a guard that is skipped", change('"$PY" tests/ci/check_core_groups.py\n', '"$PY" tests/ci/check_core_groups.py\n        if: false\n'), "`if:`"),
+                ("no guard", change('"$PY" tests/ci/check_core_groups.py\n', '"$PY" --version\n'), "`lint` does not run"),
+                ("a job that waits for another", change("\n  core:\n", "\n  core:\n    needs: lint\n"), "`needs:`"),
                 ("the suite once more", change("  lint:\n", "  again:\n    steps:\n      - run: python3 -m unittest discover -s tests/core\n  lint:\n"), "once"),
-                ("only sometimes", change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n"), "condition"),
+                ("only sometimes", change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n"), "`if:`"),
                 ("under another name", change("\n  core:\n", "\n  tests:\n"), "no job `core`"),
                 ("failures that are ignored", change("      fail-fast: false\n", "      fail-fast: false\n    continue-on-error: true\n"), "continue-on-error")):
             with self.subTest(what):
@@ -52,7 +62,6 @@ class Groups(unittest.TestCase):
 
     def test_the_guard_does_not_depend_on_the_groups(self):
         """Whoever takes this file out of its group does not take the guard away: another job runs it, and it ends with an error."""
-        self.assertIn('run: PYTHONPATH=core:tests/core "$PY" tests/ci/check_core_groups.py\n', JOBS["lint"])
         for text, code in ((CI, 0), (CI.replace("group: [1, 2, 3]", "group: [1, 2]"), 1)):
             with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "ci.yml").write_text(text)
@@ -79,7 +88,11 @@ class Groups(unittest.TestCase):
 
     def test_the_checks_to_require_are_written_down(self):
         """Whoever protects the main branch copies this list. A job that is not in it could fail and be merged."""
-        names = set(JOBS) - {"core"} | {f"core-{system} ({group})" for system in ("ubuntu", "macos") for group in (1, 2, 3)}
+        names, (systems, groups) = set(), (re.search(rf"^ +{what}: \[(.*)\]$", JOBS["core"], re.M)[1].split(", ") for what in ("system", "group"))
+        for job, text_ in JOBS.items():
+            shown = (re.search(r"^    name: (.*)$", text_, re.M) or [None, job])[1]  # as GitHub shows it
+            names |= {shown.replace("${{ matrix.system }}", system).replace("${{ matrix.group }}", group) for system in systems for group in groups}
+        self.assertEqual(len(names), 10)
         text = (ROOT / "docs/testing.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.search(r"### Checks to require\n.*?```text\n(.*?)```", text, re.S)[1].splitlines()), names)
 

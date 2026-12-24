@@ -184,6 +184,8 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names its tests; the same if a file is in two groups, or if a name in a list is no file.
+- **The guard knows the exact form** of the matrix, of the step that runs the tests and of its own step, and the one condition (`if:`) that the workflow has. GitHub counts a job or a step that was skipped as passed, and an extra entry in the matrix can replace the files of a group on one system. So any other form fails, also a harmless one:
+  whoever needs it changes `tests/ci/check_core_groups.py` with it.
 - **Each test runs once on each system.** A few are skipped on one of them, because what they test is not there. None is skipped on both.
 - When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone is two thirds of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most five macOS jobs of an account at the same time, and one run of CI has four. With two runs at once some jobs start later; the wait does not count in the limit of a job.
