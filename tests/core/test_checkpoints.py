@@ -117,6 +117,11 @@ class Written(Runs):
             end = self.implement(h, run_id, "git init -q inner", "echo x > inner/x", after="exit 3")["end"]
             self.assertEqual((end["outcome"], end["reason"], end["work"]["added"]), ("failed", "it ended with 3", 1))
 
+    def test_work_that_is_only_staged(self):
+        with self.working() as (h, run_id, _):
+            self.implement(h, run_id, "cp code/a.txt $HOME/a; echo staged > code/a.txt; git add code/a.txt; cp $HOME/a code/a.txt")
+            self.assertEqual((self.next(h, run_id)["next"], self.kept(h, run_id)[0]["git"]["uncommitted"]["changed_files"]), ("verify", 1))
+
     def test_an_attempt_that_was_stopped(self):
         """AC3: the run is at work all the time, and only its session was interrupted."""
         with self.working() as (h, run_id, _):
@@ -131,18 +136,46 @@ class Written(Runs):
             with self.nothing():
                 self.next(h, run_id)
 
+    def test_a_step_that_is_asked_for_directly(self):
+        """§9.2: what happened before is written down first, also by whoever does not ask what comes next. If that fails, nothing is made and nothing is started."""
+        run_id = self.interrupted()
+        stopped = self.crashed(None, alias="api")
+        with unittest.mock.patch.dict(self.env, LOAD_CHECK=f"/usr/bin/touch {self.tmp}/asked"):
+            for alias, its, do in (("web", run_id, lambda h: worktrees.create(h, run_id, self.env)), ("api", stopped, lambda h: self.implement(h, stopped))):
+                self.sql("CREATE TRIGGER full BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'no room'); END")
+                with self.at(alias) as h:
+                    h.go_on(its)
+                    with self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "no room"):
+                        do(h)
+                    self.assertFalse((self.tmp / "asked").exists() or alias == "web" and self.place(run_id).parent.exists())
+                    self.sql("DROP TRIGGER full")
+                    do(h)
+                    self.assertEqual(self.kept(h, its)[0]["classification"], "INTERRUPTED")
+                    h.release(its, "abandoned")
+        self.assertTrue((self.tmp / "asked").exists())
+
     def test_a_disk_that_does_not_answer(self):
         """That the computer cannot look says nothing about the work. The attempt has no end until somebody could, and then it is what it was."""
-        for error in (OSError(5, "Input/output error"), OSError(28, "No space left on device")):
-            with self.subTest(str(error)), self.working() as (h, run_id, _):
-                with unittest.mock.patch.object(worktrees, "_inside", side_effect=error), self.assertRaises(worktrees.Unavailable):
+        real = os.open
+
+        def broken(name, error):
+            def its(path, *a, **kw):
+                if os.fspath(path) in (name, name.encode()) or str(path).endswith(f"/{name}"):
+                    raise error
+                return real(path, *a, **kw)
+            return its
+        for name, error in (("a.txt", OSError(5, "Input/output error")), ("new.txt", OSError(28, "No space left on device")), ("1.end", OSError(5, "Input/output error")), ("config", OSError(5, "Input/output error"))):
+            with self.subTest(name), self.working() as (h, run_id, _):
+                with unittest.mock.patch.object(attempts, "settle", side_effect=[None, KeyboardInterrupt]), contextlib.suppress(KeyboardInterrupt):
                     self.implement(h, run_id)
+                with unittest.mock.patch.object(os, "open", broken(name, error)), self.nothing(), self.assertRaises(worktrees.Unavailable):
+                    self.next(h, run_id)
                 with unittest.mock.patch.object(statefiles, "free", lambda _: 0), self.nothing(), self.assertRaises(worktrees.Unavailable):
                     self.next(h, run_id)
                 self.assertEqual(attempts.of(h.store.db, run_id)[0]["end"], None)
                 self.assertEqual(self.next(h, run_id)["next"], "verify")
                 h.release(run_id, "abandoned")
-            self.wrong = {"web": {"ticket": policy.digest(["another", str(error)])}}
+            self.wrong = {"web": {"ticket": policy.digest(["another", name])}}
 
     def test_what_somebody_changed_before_the_end_was_written_down(self):
         """The provider had ended, and Greenlight was gone. What was changed since then is not its work."""
@@ -161,6 +194,14 @@ class Written(Runs):
                     self.assertEqual([c["classification"] for c in self.kept(h, run_id)], ["INTERRUPTED"])
                 h.release(run_id, "abandoned")
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
+    def test_what_somebody_changed_while_the_end_was_being_told(self):
+        """Nothing was left of the session, and its supervisor had not said so yet. Greenlight is there all the time."""
+        with self.working() as (h, run_id, where):
+            change = f"told = supervisor.write; supervisor.write = lambda p, v: (str(p).endswith('.end') and open('{where}/code/a.txt', 'w').write('by hand'), told(p, v))"
+            with self.supervised_with(change):
+                a = self.implement(h, run_id)
+            self.assertEqual((a["end"]["outcome"], a["end"]["reason"], (where / "code/a.txt").read_text()), ("interrupted", "its work was changed after it ended, and before that was written down", "by hand"))
 
     @staticmethod
     def same_size(where):
@@ -319,6 +360,15 @@ class Evidence(Runs):
         self.bases["web"] = self.git("rev-parse", "HEAD", cwd=checkout)
         with self.working() as (h, run_id, where):
             self.implement(h, run_id)
+            self.assertEqual(self.next(h, run_id)["next"], "verify")
+            seen = self.kept(h, run_id)[0]["git"]
+            (where / "sub").rmdir()  # git says nothing about that either
+            self.assertEqual((self.next(h, run_id)["next"], worktrees.evidence(h, h.run(run_id), self.env).git), ("implement", seen))
+            (where / "sub").symlink_to(inner)
+            with self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):
+                self.next(h, run_id)
+            (where / "sub").unlink()
+            (where / "sub").mkdir()
             self.assertEqual(self.next(h, run_id)["next"], "verify")
             (where / "sub/x").write_text("x")
             with self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):
@@ -697,8 +747,9 @@ class Apart(unittest.TestCase):
         return {a.name for node in ast.walk(ast.parse(self.CODE[name])) if isinstance(node, (ast.Import, ast.ImportFrom)) for a in node.names}
 
     def test_who_reads_them(self):
-        """What decides on an approval, on who may work, or on a release does not even know them."""
-        self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume"})
+        """What decides on an approval, on who may work, or on a release does not even know them. The worktrees only ask that what happened is written down before one is made or deleted."""
+        self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume", "worktrees"})
+        self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["worktrees"])), {"noted"})
         self.assertEqual({n for n in self.CODE if "resume" in self.imports(n)}, set())  # no command uses it yet
         for table in ("checkpoints", "events"):
             self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, {"checkpoints"})

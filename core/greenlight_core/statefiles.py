@@ -9,6 +9,7 @@ between this check and SQLite's own open() is outside what P1 can detect.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import pathlib
 import stat
@@ -19,6 +20,15 @@ SPARE = 10 << 30  # bytes that Greenlight always leaves free on a disk
 
 class StateError(RuntimeError):
     """The state directory is not safe to use (exit code 2)."""
+
+
+def of_the_computer(e) -> bool:
+    """Whether an error, or the one that it was made of, is about a disk or a limit of this computer, and not about what is there. Then nothing is known, and it can be asked again."""
+    while e is not None:
+        if isinstance(e, OSError) and e.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT, errno.ENFILE, errno.EMFILE, errno.ENOMEM):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def _refuse(path, st):

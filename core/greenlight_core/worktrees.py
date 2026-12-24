@@ -36,11 +36,8 @@ class Unavailable(WorktreeError):
     """It could not be looked at now, because of this computer and not of what is in it. So nothing is known of it, and it can be asked again."""
 
 
-_OF_THE_COMPUTER = (errno.EIO, errno.ENOSPC, errno.EDQUOT, errno.ENFILE, errno.EMFILE, errno.ENOMEM)
-
-
 def _unexamined(e) -> WorktreeError:
-    return (Unavailable if isinstance(e, OSError) and e.errno in _OF_THE_COMPUTER else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
+    return (Unavailable if statefiles.of_the_computer(e) else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
 
 
 def _why(e) -> str:
@@ -182,10 +179,10 @@ def _entries(h, where, commit, env) -> tuple[list, list, list]:
         return entries, _git(h, where, ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", commit], env, **limits).split(b"\0")[:-1], [f.partition(b"\t")[2] for f in files if f.startswith(b"160000 ")]
 
 
-def _files(entries) -> tuple[int, int]:
-    """(files that are not as in the commit, files that are not in it)."""
-    added = sum(e.startswith(b"??") for e in entries)
-    return len(entries) - added, added
+def _files(entries, staged) -> tuple[list, list]:
+    """The names of (files that are not as in the commit, also if that is only staged; files that are not in it, and not staged)."""
+    names = set(staged[1::2])  # after each a line about it
+    return sorted(names | {e[3:] for e in entries if not e.startswith(b"??")}), sorted({e[3:] for e in entries if e.startswith(b"??")} - names)
 
 
 def _changed(h, where, run, made, env) -> tuple[str | None, dict]:
@@ -265,7 +262,7 @@ def _look(h, run, env) -> tuple[dict, tuple]:
         if any(_git(h, where, ["rev-list", "--max-count=1", base, "--not", c], env) for c in (head, its)):
             raise WorktreeError("the work in it does not come from the commit of the claim")
         entries = _entries(h, where, head, env)
-        changed, added = _files(entries[0])
+        changed, added = map(len, _files(*entries[:2]))
         return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}, entries
     except WorktreeError:
         raise
@@ -273,25 +270,50 @@ def _look(h, run, env) -> tuple[dict, tuple]:
         raise _unexamined(e) from None
 
 
-def _inside(fd, name) -> tuple[bytes, bytes]:
-    """The mode of a file of a worktree as git would have it, and the digest of what is in it. Of one that is gone, or that something else took the place of, there is neither: also if a link took the
-    place of a directory that it was in, wherever that leads."""
+_GONE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+
+@contextlib.contextmanager
+def _in(fd, name):
+    """(the directory of a worktree that a file is in, its last name). No link is followed on the way: then it is gone, wherever that leads."""
     *way, last = name.split(b"/")
     with contextlib.ExitStack() as held:
-        try:
-            for part in way:
-                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                held.callback(os.close, fd)
-            st = os.lstat(last, dir_fd=fd)
+        for part in way:
+            fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            held.callback(os.close, fd)
+        yield fd, last
+
+
+def _listed(fd, name) -> list | None:
+    """What is in a directory of a worktree, or None if there is no such directory. Something else that has its name counts as full."""
+    try:
+        with _in(fd, name) as (d, last):
+            if not stat.S_ISDIR(os.lstat(last, dir_fd=d).st_mode):
+                return [last]
+            its = os.open(last, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+            try:
+                return os.listdir(its)
+            finally:
+                os.close(its)
+    except OSError as e:
+        if e.errno not in _GONE:
+            raise
+        return None
+
+
+def _inside(fd, name) -> tuple[bytes, bytes]:
+    """The mode of a file of a worktree as git would have it, and the digest of what is in it. Of one that is gone, or that something else took the place of, there is neither."""
+    try:
+        with _in(fd, name) as (d, last):
+            st = os.lstat(last, dir_fd=d)
             if stat.S_ISLNK(st.st_mode):
-                return b"120000", hashlib.sha256(os.readlink(last, dir_fd=fd)).hexdigest().encode()
+                return b"120000", hashlib.sha256(os.readlink(last, dir_fd=d)).hexdigest().encode()
             if stat.S_ISREG(st.st_mode):
-                its = os.open(last, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                with open(its, "rb") as f:
+                with open(os.open(last, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d), "rb") as f:
                     return b"100755" if st.st_mode & 0o100 else b"100644", hashlib.file_digest(f, "sha256").hexdigest().encode()
-        except OSError as e:
-            if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                raise
+    except OSError as e:
+        if e.errno not in _GONE:
+            raise
     return b"-", b"-"
 
 
@@ -317,13 +339,10 @@ def evidence(h, run, env) -> Evidence:
     where, (seen, (entries, staged, submodules)), base = path(h.store, run), _look(h, run, env), nothing(h, run)
     try:
         own = _git(h, where, ["rev-parse", "--symbolic-full-name", "HEAD"], env).decode("utf-8", "replace").strip() == f"refs/heads/{branch(run)}"
-        names = set(staged[1::2])  # after each a line about it
-        added = sorted({e[3:] for e in entries if e.startswith(b"??")} - names)
-        changed = sorted(names | {e[3:] for e in entries if not e.startswith(b"??")})
-        since = _git(h, where, ["diff-tree", "-r", "--raw", "-z", "--no-renames", run["base_commit"], seen["head"]], env).split(b"\0")[:-1:2]
+        changed, added = _files(entries, staged)
         with _held(where) as fd:
-            if any(n.endswith(b"/") for n in added) or any(b"160000" in line for line in (*since, *staged[::2])) \
-                    or any(os.path.lexists(at := os.path.join(os.fsencode(where), n)) and not (stat.S_ISDIR(os.lstat(at).st_mode) and not os.listdir(at)) for n in submodules):
+            inner = {n: _listed(fd, n) for n in submodules}
+            if any(n.endswith(b"/") for n in added) or any(inner.values()):
                 raise WorktreeError("there is another repository in it")  # git does not say what changes in there
             tracked = b"".join(b"%s %s %s\n" % (n, *_inside(fd, n)) for n in changed) + b"\0" + b"\0".join(staged)
             new = [(n, *_inside(fd, n)) for n in added]
@@ -332,7 +351,7 @@ def evidence(h, run, env) -> Evidence:
     git = {**base.git, "head_sha": None if seen["head"] == run["base_commit"] else seen["head"],
            "uncommitted": {"diff_sha256": _digest_of(tracked) if changed else None, "untracked_sha256": _digest_of(b"".join(b"%s %s\n" % (n, inside) for n, _, inside in new)) if added else None,
                            "changed_files": len(changed), "untracked_files": len(added)}}
-    return Evidence(git, own, _digest_of(b"\0\0".join((str(own).encode(), seen["head"].encode(), tracked, *(b"%s %s %s" % n for n in new)))))
+    return Evidence(git, own, _digest_of(b"\0\0".join((str(own).encode(), seen["head"].encode(), repr(inner).encode(), tracked, *(b"%s %s %s" % n for n in new)))))
 
 
 def changed_after(h, run, moment) -> bool:
@@ -372,18 +391,20 @@ def _build(h, run, where, env) -> tuple[pathlib.Path, str]:
     _git(h, new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
          env, most, GIT_ALLOW_PROTOCOL="file")
     _git(h, new, ["read-tree", "-m", "-u", "HEAD"], env, most)
-    if _files(_entries(h, new, base, env)[0]) != (0, 0):
+    if any(_files(*_entries(h, new, base, env)[:2])):
         raise WorktreeError("it did not become the commit of the claim")
     return new, f"{_identity(new, env)} {_content(new)}"
 
 
 def create(h, run_id, env) -> tuple[str, pathlib.Path]:
     """("created", its path), or ("unchanged", its path) when it was there. Only for the run that this process has the lease of."""
+    from . import attempts, checkpoints
     run = h.at_work(run_id)
     where = path(h.store, run)
     if _last(h, run)[0]:
         look(h, run, env)
         return "unchanged", where
+    checkpoints.noted(h, run_id, attempts.of(h.store.db, run_id), env)  # an interruption is written down before anything goes on (spec §9.2)
     try:
         statefiles.directory(where.parent.parent)
         statefiles.directory(where.parent)

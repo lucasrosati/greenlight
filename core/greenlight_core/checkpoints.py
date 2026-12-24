@@ -21,9 +21,9 @@ _NOTHING = {"provider": "none", "model": None, "quality": "unknown", "input_toke
 
 
 def implements(a) -> bool:
-    """Whether an attempt implemented the ticket: it ended well, and its work is on the branch of the run. That a provider says that it is done is not enough."""
+    """Whether an attempt implemented the ticket: it ended well, and there is work. That a provider says that it is done is not enough."""
     work = a["end"] and a["end"]["outcome"] == "done" and a["end"]["work"]
-    return bool(work and work["head"] == work["branch"] and (work["commits"] or work["changed"] or work["added"]))
+    return bool(work and (work["commits"] or work["changed"] or work["added"]))
 
 
 def _stopped(a) -> bool:

@@ -29,9 +29,9 @@ It is not a git commit either. Nothing is committed, staged, stashed or reset fo
 
 - **The end of an implementation and its checkpoint are written together, or not at all.** So there is no moment in which work is known to be implemented and has no checkpoint, and no verification can come first. If the disk fails, the attempt has no end: the run is not closed and nothing goes on until it is written.
 - **That a provider says that it is done is not enough.** Without a change there is no checkpoint, and what comes next is another attempt. With another branch checked out, or none, the attempt failed.
-- **Only what the provider left is its work.** If Greenlight was gone when the session ended, and anything in the worktree was changed after that end, nobody can say what of it is whose: the attempt counts as interrupted, and what is there stays. The system keeps the time of the last change of every file, and nobody can set it back.
+- **Only what the provider left is its work.** If anything in the worktree was changed after it was seen that nothing is left of the session, and before the checkpoint was made, nobody can say what of it is whose: the attempt counts as interrupted, and what is there stays. The system keeps the time of the last change of every file, and nobody can set it back.
 - **A computer that cannot look says nothing about the work.** Without room on the disk, or with an error of it, the attempt keeps having no end, and it is asked again. It does not fail for that.
-- An interruption or a block is written down before anything else begins, also when somebody starts an attempt without asking what comes next, and **before the worktree of the run is deleted**. The run can be closed without it.
+- An interruption or a block is written down before anything else begins, also when somebody makes the worktree or starts an attempt without asking what comes next, and **before the worktree of the run is deleted**. The run can be closed without it.
 - The other classifications of the contract belong to steps that do not exist yet. One that says `VERIFIED` or `MERGED` is refused, whoever wrote it.
 - The same fact has one checkpoint: its `idempotency_key` names the attempt or the event of the claim. To write it again changes nothing.
 
@@ -49,7 +49,7 @@ What is not committed is there as counts and two digests:
 - `diff_sha256`: of the lines `<path> <mode> <sha256 of the content>`, sorted, of the files that differ from the head or are staged (`- -` if one is gone), a zero byte, and what is staged as `git diff-index --cached --raw -z` says it. It is not the text of a patch, which two versions of git can write differently.
 
 So any other work has another digest or another fingerprint, also if the head, the counts, the sizes and the dates are the same. A file that git ignores is in neither. No link is followed, also not one that took the place of a directory. Git does not say what changes in a repository inside of the worktree, so an attempt that leaves one, committed or not, failed, and
-a submodule of the project has to stay the empty directory that it is.
+a submodule of the project has to stay the empty directory that it is: with something in it, the run cannot go on until a person has looked.
 
 No name and no content of a file, no prompt, nothing that a provider printed and no value of the environment is in a checkpoint. The reason for a block can name anything, so it stays in the ledger, and the checkpoint has words of its own.
 

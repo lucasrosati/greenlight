@@ -173,6 +173,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
         raise registry.RegistryError(f"this host has no worker for {provider}, the provider of this project; the owner has to set it up (spec §17). No other one is used")
     program = executables.given(provider, worker.program)
     limits = allowed(h, run)
+    checkpoints.noted(h, run_id, of(h.store.db, run_id), env)
     files = _place(h, run_id)
     for d in (files.parent.parent, files.parent, files):
         statefiles.directory(d)
@@ -180,7 +181,6 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     _room(h, run_id, env)
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
-        checkpoints.noted(h, run_id, of(h.store.db, run_id), env)
         commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
@@ -239,12 +239,15 @@ _ENDS = {  # what is said of a session that did not end by itself
 
 
 def _told(files) -> dict | None:
-    """What the supervisor wrote when a session was over, only if it has exactly that form. Nobody saw it end if not."""
-    with contextlib.suppress(OSError, statefiles.StateError, ValueError):
+    """What the supervisor wrote when a session was over, only if it has exactly that form. Nobody saw it end if not. That the disk does not answer now is something else."""
+    try:
         end = strictjson.loads(statefiles.read(files.with_name(f"{files.name}.end")).decode())
-        if strictjson.fits(end, {"why": str, "exit": (int, type(None)), "duration_ms": int, "stopped": int, "printed": {"out": int, "err": int}, "said": object}) \
+        if strictjson.fits(end, {"why": str, "gone": (int, type(None)), "exit": (int, type(None)), "duration_ms": int, "stopped": int, "printed": {"out": int, "err": int}, "said": object}) \
                 and end["why"] in supervisor.WHY and min(end["duration_ms"], end["stopped"], *end["printed"].values()) >= 0:
             return end
+    except (OSError, statefiles.StateError, ValueError) as e:
+        if statefiles.of_the_computer(e):
+            raise worktrees.Unavailable("how the session ended cannot be read now: it is asked again, and until then the attempt has no end") from None
     return None
 
 
@@ -271,10 +274,10 @@ def _end(h, run, a, env) -> tuple[str, dict, worktrees.Evidence | None]:
     if None in counts.values() and outcome == "done":
         outcome, reason = "failed", "it had a budget, and does not say what it used"
     try:
-        later = outcome == "done" and worktrees.changed_after(h, run, os.stat(f"{files}.end").st_ctime_ns)  # before git looks there
         work = worktrees.look(h, run, env)
         proof = worktrees.evidence(h, run, env) if outcome == "done" else None
-        if later:  # Greenlight was gone meanwhile, and nobody can say whose work it is
+        # after the last look, so that nothing in it is of later either. Nobody can say whose work that is. If it was a person who saw that nothing is left, it is since the supervisor gave up
+        if proof and worktrees.changed_after(h, run, end["gone"] or os.stat(f"{files}.end").st_ctime_ns):
             outcome, reason = "interrupted", "its work was changed after it ended, and before that was written down"
         elif proof and not proof.own:
             outcome, reason = "failed", "its work is not on the branch of the run"

@@ -19,7 +19,7 @@ import tracemalloc
 import unittest
 import unittest.mock
 
-from greenlight_core import attempts, cli, eligibility, executables, ids, leases, policy, providers, registry, statefiles, supervisor, worktrees
+from greenlight_core import attempts, checkpoints, cli, eligibility, executables, ids, leases, policy, providers, registry, statefiles, supervisor, worktrees
 from support import PYTHON
 from test_integrity import VALIDATOR
 from test_leases import START, Host, Whole, stamp
@@ -757,6 +757,7 @@ class Limits(Sessions):
                 self.assertEqual(self.do(h, run_id, 2)[1]["end"]["reason"], "the disk was getting full")
             with self.supervised_with(f"supervisor.statefiles.free = lambda _: {(5 << 30) - 1}"):
                 self.env["LOAD_CHECK"] = self.program("asked", f"touch {self.tmp}/asked")
+                checkpoints.noted(h, run_id, attempts.of(h.store.db, run_id), self.env)  # the end of the second one, which would be written down now
                 with self.refused("LOAD_CHECK gave no answer", attempts.Deferred):
                     self.do(h, run_id, 3)
             self.assertFalse((self.worker_home / "argv").exists() or (self.tmp / "asked").exists())
