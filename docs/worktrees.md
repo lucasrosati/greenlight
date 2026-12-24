@@ -37,7 +37,7 @@ shares the branches, the hooks and the configuration of that repository with the
 - **its metadata**: an owner, a permission, an ACL, a flag, an extended attribute, a date or another hard link, also if it was changed and given back. That something was only touched is a doubt, and it stays;
 - anything that could not be examined.
 
-Only the index of git is not compared as a file, because git writes it anew when it only looks; what is staged in it is. The dates of two directories are not compared either, because they change with that index and with the name of the worktree: `.git`, and the worktree itself. Their owner, permissions, ACL, flags and attributes are.
+Of the index of git only the metadata and what is staged in it are compared, because git writes it anew when it only looks. The dates of two directories are not compared either, because they change with that index and with the name of the worktree: `.git`, and the worktree itself. Their owner, permissions, ACL, flags and attributes are.
 
 First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. Each entry is compared once more right before it is deleted: what was added or changed meanwhile stays, with all that it is in, for a person. No move ever takes a name that something has. An interruption leaves it in one of these places, and `remove` goes on
 from there. If the deletion itself was interrupted, nobody can tell any more whether something was added: what is left stays in `.removing`, for a person.
@@ -49,7 +49,7 @@ In B3 nobody pushes the work, so a worktree with work in it always stays. Deleti
 A worker wrote it. Git runs there without the hooks, and without the configuration of the user and of the system. The repository's own configuration has to be the one it was made with, except for `user.name` and `user.email`. With any other setting the worktree is refused,
 because it could name a program or another place, or hide a change. A `.git` that is a link or a file, has a link in it, or takes objects from another repository is refused too.
 
-Nor may it cost more than it should. What git writes to look at it has a limit that the kernel keeps, 64 MiB for each file, and there has to be room for four of them where temporary files are; and a configuration one of 1 MiB. A tree that a worker made without end is noticed before git opens it. More than that is refused, and stays for a person.
+Nor may it cost more than it should. What git writes to look at it has a limit that the kernel keeps, 64 MiB for each file, and there has to be room for four of them. It is written next to the worktree, in `.<ticket>-<run_id>.looking-…`, because it has names of its files in it; and a configuration one of 1 MiB. A tree that a worker made without end is noticed before git opens it. More than that is refused, and stays for a person.
 
 The messages say what is wrong, and not the names that a worker gave to files. An attempt records only that its worktree could not be used.
 

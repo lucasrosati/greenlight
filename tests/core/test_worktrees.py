@@ -25,7 +25,7 @@ def git(*args, cwd=None):
     """As a person or a worker, with a configuration of the test."""
     e = {"PATH": f"{os.path.dirname(GIT)}:/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
          **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "somebody"), ("EMAIL", "somebody@example.invalid"), ("DATE", "1800000000 +0000"))}}
-    return subprocess.run([GIT, *args], cwd=cwd, env=e, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run([GIT, "-c", "maintenance.auto=false", *args], cwd=cwd, env=e, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout.strip()
 
 
 @functools.cache
@@ -545,10 +545,10 @@ class Hostile(Repositories):
                     worktrees.use(h, run_id, self.env)
                 self.assertEqual(asked[-1], "ls-tree")
                 asked.clear()
-                with unittest.mock.patch.object(statefiles, "free", lambda place: 4 * worktrees.LISTING - 1 if str(place).startswith(str(self.tmp / "tmp")) else 1 << 40), self.refused("no room", worktrees.WorktreeError):  # where git writes for a look
+                with unittest.mock.patch.object(statefiles, "free", lambda place: 4 * worktrees.LISTING - 1), self.refused("no room", worktrees.WorktreeError):  # where git writes for a look
                     worktrees.use(h, run_id, self.env)
                 self.assertNotIn("ls-tree", asked)
-            self.assertEqual(os.listdir(self.tmp / "tmp"), [])
+            self.assertEqual((os.listdir(self.tmp / "tmp"), os.listdir(where.parent)), ([], [where.name]))
             self.assertLessEqual(worktrees.LISTING, 64 << 20)
 
     def test_a_configuration_without_end(self):
@@ -626,6 +626,9 @@ class Remove(Repositories):
             "an attribute of a directory": lambda w: attribute(w / "code"),
             "an attribute of its directory": attribute,
             "an attribute of its repository": lambda w: attribute(w / ".git"),
+            "an attribute of its index": lambda w: attribute(w / ".git/index"),
+            "who may read its index": lambda w: (w / ".git/index").chmod(0o600),
+            "another name of its index": lambda w: os.link(w / ".git/index", self.tmp / f"{w.name}.index"),
             **({"a flag of its directory": lambda w: os.chflags(w, stat.UF_NODUMP), "a flag of its repository": lambda w: os.chflags(w / ".git", stat.UF_NODUMP),
                 "who may read its directory": lambda w: subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(w)], check=True)} if hasattr(os, "chflags") else {}),
         }

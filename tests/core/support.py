@@ -39,11 +39,11 @@ def contain():
     def look(*_):
         free_now = shutil.disk_usage(tempfile.gettempdir()).free
         if free_now < START - LOST:
-            said = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
-            for pid, parent in (map(int, line.split()) for line in said.splitlines()):
-                if parent == os.getpid():  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(pid, signal.SIGTERM)
+            with subprocess.Popen(["/bin/ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True) as ps:
+                for pid, parent in (map(int, line.split()) for line in ps.stdout.read().splitlines()):
+                    if parent == os.getpid() and pid != ps.pid:  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGTERM)
             raise RuntimeError(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
     signal.signal(signal.SIGALRM, look)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it

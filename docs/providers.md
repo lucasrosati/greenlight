@@ -94,7 +94,7 @@ A run keeps its lease, and the place on the host, **until it is proved that noth
 ### Who is ended
 
 **Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later. So a process is written down with who it is: on macOS by a number that no other process gets until the computer starts again, and on Linux by when it was started, to a hundredth of a second (Linux gives
-no number a second time before it has given all the others). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
+no number a second time before it has given all the others, and one with fewer than 32,768 numbers is refused). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
 
 A process belongs to a session only if one of these proves it: on macOS, that one of the session started it (a number for ever, too), or that it is in a session that one of them began, and so few processes began between both that this number cannot be of another one; on Linux, that it is the child of one of them, looked at once more
 after the table was read, or that the supervisor has adopted it; on both, the mark. A program of the same user could copy that mark to somebody else on purpose; that is closed with #47. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.

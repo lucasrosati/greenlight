@@ -79,8 +79,10 @@ class Harmless(unittest.TestCase):
             try:
                 while not os.path.exists(f"{d}/20"):
                     self.assertIsNone(writes.poll())
-                with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"):
+                with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"), \
+                        unittest.mock.patch.object(support.os, "kill", side_effect=os.kill) as asked:
                     handler(signal.SIGALRM, None)
+                self.assertEqual(asked.call_args_list, [unittest.mock.call(writes.pid, signal.SIGTERM)])  # and not the program that told who there is, whose number can be of somebody else
                 self.assertEqual(writes.wait(10), -signal.SIGTERM)
             finally:
                 writes.kill()

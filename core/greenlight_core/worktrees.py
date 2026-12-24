@@ -89,17 +89,21 @@ def _identity(where, env) -> str:
 
 
 def _about(fd) -> bytes:
-    """Who may do what with an open directory, its flags and its attributes."""
+    """Who may do what with an open file or directory, its flags and its attributes."""
     return f"{onboarding._access_of(fd)} ".encode() + onboarding._attributes(fd)
 
 
-def _about_both(where) -> list[bytes]:
-    """Of a worktree, and of its .git."""
+def _abouts(where) -> list[bytes]:
+    """Of a worktree, of its .git, and of the index of git with how many names it has."""
     out = []
     for d in (where, where / ".git"):
         with _held(d) as fd:
             out.append(_about(fd))
-    return out
+    index = os.open(where / ".git" / "index", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        return [*out, _about(index) + f" {os.fstat(index).st_nlink}".encode()]
+    finally:
+        os.close(index)
 
 
 def _inventory(where) -> dict:
@@ -125,7 +129,7 @@ def _inventory(where) -> dict:
 def _digest(about, inventory) -> str:
     """Of all of its inventory, byte for byte, and of who may do what with it.
 
-    Only the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these two everything but that time is compared.
+    Only what is in the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these three everything but that time is compared.
     """
     said = hashlib.sha256(b"".join(about))
     for name, (mode, changed, inside) in inventory.items():
@@ -135,7 +139,7 @@ def _digest(about, inventory) -> str:
 
 
 def _content(where) -> str:
-    return _digest(_about_both(where), _inventory(where))
+    return _digest(_abouts(where), _inventory(where))
 
 
 def _check(where, made, env):
@@ -148,10 +152,11 @@ def _check(where, made, env):
 
 
 def _files(h, where, commit, env) -> tuple[int, int]:
-    """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change."""
-    with tempfile.TemporaryDirectory(prefix="greenlight-index-", dir=registry.private_tmp(where.parents[2])) as tmp:
+    """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change. It has names in it that a worker gave,
+    so it is next to the worktree, and stays there if this process is killed."""
+    with tempfile.TemporaryDirectory(prefix=f".{where.name}.looking-", dir=where.parent) as tmp:
         if (free := statefiles.free(tmp)) < 4 * LISTING:
-            raise WorktreeError(f"there is no room on the disk to look at a worktree: {free} bytes are free where temporary files are")
+            raise WorktreeError(f"there is no room on the disk to look at a worktree: {free} bytes are free")
         limits = {"most": LISTING, "spool": tmp, "GIT_INDEX_FILE": f"{tmp}/index"}
         _git(h, where, ["ls-tree", "-r", "-z", "--name-only", commit], env, **limits)  # a worker can make a tree without end: this one stops at the limit, and read-tree would first have all of it in memory
         _git(h, where, ["read-tree", commit], env, **limits)
@@ -164,7 +169,7 @@ def _files(h, where, commit, env) -> tuple[int, int]:
 def _changed(h, where, run, made, env) -> tuple[str | None, dict]:
     """(why it is not as it was made, or None: then nothing is lost with it; what was looked at, with the directory itself as b"")."""
     _check(where, made, env)
-    about, seen = _about_both(where), _inventory(where)
+    about, seen = _abouts(where), _inventory(where)
     same, seen[b""] = _digest(about, seen) == made.rpartition(" ")[2], about[0]
     if not same:
         return "it is not as it was made: something in it was changed, added or taken away", seen

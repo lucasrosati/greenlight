@@ -75,8 +75,9 @@ def free(place) -> int:
 
 
 def places(env) -> list[str]:
-    """Where a program with this environment is expected to write, besides where it is started: its home, and for what is temporary /tmp if nothing else is said."""
-    return [p for p in (env.get("HOME"), env.get("TMPDIR") or "/tmp") if p and os.path.isdir(p)]
+    """Where a program with this environment is expected to write, besides where it is started: its home, and what is said for temporary files, or /tmp if that cannot be used."""
+    home, tmp = (p if p.startswith("/") and os.path.isdir(p) else None for p in (env.get(k, "") for k in ("HOME", "TMPDIR")))
+    return [p for p in (home, tmp or "/tmp") if p]
 
 
 def directory(path):
