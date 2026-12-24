@@ -183,8 +183,8 @@ the second in `unverified`. The remote is compared before GitHub is asked, so a 
 - `$GREENLIGHT_HOME/greenlight.db` is SQLite in WAL mode. The directory is `0700` and the file `0600`.
 - A file lock (`greenlight.db.init.lock`) serializes the schema initialization across processes.
 - `project-<project_id>.lock` keeps two operations on one project apart ([bootstrap.md](bootstrap.md#applying-a-plan-p4)). It
-  is empty and stays there.
-- State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, the project locks, and `config.json`)
+  is empty and stays there. `lease-<project_id>.lock` is held by whoever is at work on the project ([leases.md](leases.md)).
+- State files (`greenlight.db`, its `-wal`, `-shm`, `-journal` and `.init.lock`, the locks of projects and leases, and `config.json`)
   must be regular files of `$GREENLIGHT_HOME`. A symlink (dangling or not), a FIFO, a directory or a
   file with a second hard link is refused before anything opens it or changes its mode.
 - `config.json` is strict JSON: no duplicate keys, and `schema_version` is the integer `1`.
@@ -210,7 +210,8 @@ of their repository, not by separate files. What is done to one project does not
 | effective configuration and plan | both contain the identity of the project, so equal projects have different hashes |
 | a stored bootstrap operation | its plan has to name the project, alias, checkout, base branch and repository of the record it is stored under |
 | files | written only through the open directory of the checkout whose identity was just checked |
-| mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time |
+| claims, what happened to them, and the lease ([leases.md](leases.md)) | every row has the `project_id`, and is read back only if it agrees with the others and with the repository of the record |
+| mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time. `lease-<project_id>.lock`: who is at work on it |
 
 - A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.
 - A plan hash, an unfinished operation or an overrides file of another project is refused, and nothing is written, except that the refused operation may leave the empty lock file of its own project.
@@ -227,6 +228,9 @@ of their repository, not by separate files. What is done to one project does not
 - **The documents ever used.** A configuration is judged against every policy document used on the host. If the global policy or the profile stored in the
   history of one project cannot be read back, `config apply`, `init --plan`, `--apply` and `--verify` are refused for **all**, and nothing changes; `doctor`, `bootstrap status` and `--rollback` of the others go on.
 - **Looking at every project.** `projects list` and `register` read all records, and are refused while one is inconsistent.
+- **The place for an implementation.** One run at a time is at work on the host, whatever its project. One that was interrupted gives it back as soon as it is [reconciled](leases.md#after-an-interruption).
+  A claim that has to wait says only that another run is at work, not whose it is.
+- **How far the ledger of approvals has been seen.** A commit of it that a run of one project was given is one that this host has seen, for all of them.
 - **The database file.** The first command of a newer Greenlight that opens it adds the tables that are missing, and changes no row. Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
   the project and for each write, is of up to about 15 seconds; then the command fails, and never leaves half a write.
 

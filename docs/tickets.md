@@ -51,7 +51,8 @@ If the commit is not in the checkout, run `git fetch` there. Greenlight asks Git
 
 ## Limits
 
-- One Issue at a time, by number. Choosing among Issues, taking the work and recording it are later phases.
+- One Issue at a time, by number. Choosing among Issues is a later phase. Taking the work and recording it is in [leases.md](leases.md), which no command uses yet.
+- "Eligible" does not say that the work is free: it does not look at who has the lease of the repository, or whether another run is at work on the host. A claim does.
 - Dependencies between repositories are refused. Two Issues that depend on each other just wait for each other: each says that the other is open.
 - A dependency that was merged, reopened and then closed by hand still counts as met: the old merge is there, and it is not asked whether it is older than the last reopening (#41). This has to be solved before the first real run.
 - It believes the history that GitHub gives when it is consistent. If GitHub gives a whole older state of an Issue, nothing in the answer shows it. That is one reason why a run will ask again before each effect.

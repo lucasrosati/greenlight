@@ -22,5 +22,15 @@ def new_operation_id() -> str:
     return "bop_" + _ulid_like()
 
 
+def new_run_id() -> str:
+    return "run_" + _ulid_like()
+
+
 def now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return lasting(0)[0]
+
+
+def lasting(seconds) -> tuple[str, str]:
+    """(this moment, that many seconds later), of one look at the clock. As text, the later of two is also the greater."""
+    t = datetime.datetime.now(datetime.timezone.utc)
+    return tuple(x.strftime("%Y-%m-%dT%H:%M:%SZ") for x in (t, t + datetime.timedelta(seconds=seconds)))

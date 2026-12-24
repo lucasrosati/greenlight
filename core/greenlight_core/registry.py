@@ -100,14 +100,75 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   access       TEXT,  -- staged: mode, owner, group, flags and ACL (its digest) of the file
   recorded_at  TEXT NOT NULL
 )""",
+# The execution ledger (B2, leases.py): what each claim was made of, and what happened to it. Not the Event Journal either.
+"""CREATE TABLE IF NOT EXISTS claims (
+  seq                   INTEGER PRIMARY KEY,
+  run_id                TEXT NOT NULL UNIQUE,
+  project_id            TEXT NOT NULL,
+  repository            TEXT NOT NULL,  -- its node_id
+  issue                 INTEGER NOT NULL CHECK (issue >= 1),
+  revision              INTEGER NOT NULL,  -- of the project's record
+  base_commit           TEXT NOT NULL,  -- where the work starts from
+  spec_hash             TEXT NOT NULL,
+  effective_config_hash TEXT NOT NULL,
+  policy_hash           TEXT NOT NULL,
+  project_approval      TEXT NOT NULL,
+  ticket_approval       TEXT NOT NULL,
+  ledger                TEXT NOT NULL,  -- where both were found: the node_id of its repository, and its commit
+  ledger_commit         TEXT NOT NULL,
+  actor                 TEXT NOT NULL,
+  claimed_at            TEXT NOT NULL,
+  UNIQUE (run_id, project_id),
+  FOREIGN KEY (project_id, revision) REFERENCES project_revisions(project_id, revision)
+)""",
+"""CREATE TABLE IF NOT EXISTS claim_events (
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('claimed', 'interrupted', 'resumed', 'blocked', 'finished', 'abandoned')),
+  reason      TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+# What this host has seen when it looked for the approvals of a project, and does not take back whatever it is shown later (spec §5): those that
+# have ended, and the last commits of the two protected branches
+"""CREATE TABLE IF NOT EXISTS approval_ends (
+  seq         INTEGER PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES projects(project_id),
+  approval    TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+)""",
+"""CREATE TABLE IF NOT EXISTS seen_commits (
+  seq         INTEGER PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES projects(project_id),
+  branch      TEXT NOT NULL CHECK (branch IN ('ledger', 'base branch')),
+  repository  TEXT NOT NULL,  -- its node_id
+  commit_id   TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+)""",
+# Who has a repository now. `slot` is the one place on the host for an implementation: taken while there is a holder
+"""CREATE TABLE IF NOT EXISTS leases (
+  run_id       TEXT PRIMARY KEY,
+  project_id   TEXT NOT NULL UNIQUE,
+  repository   TEXT NOT NULL UNIQUE,
+  slot         INTEGER UNIQUE CHECK (slot = 1),
+  holder       TEXT,
+  pid          INTEGER,
+  heartbeat_at TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  CHECK ((slot IS NULL) = (holder IS NULL) AND (slot IS NULL) = (pid IS NULL)),
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+"""CREATE TRIGGER IF NOT EXISTS leases_no_replace BEFORE INSERT ON leases
+  WHEN EXISTS (SELECT 1 FROM leases WHERE run_id = NEW.run_id OR project_id = NEW.project_id OR repository = NEW.repository OR slot = NEW.slot)
+  BEGIN SELECT RAISE(ABORT, 'a lease is never replaced'); END""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events") for op in ("UPDATE", "DELETE")),
-"""CREATE TRIGGER IF NOT EXISTS bootstrap_operations_no_replace BEFORE INSERT ON bootstrap_operations
-  WHEN EXISTS (SELECT 1 FROM bootstrap_operations WHERE operation_id = NEW.operation_id OR seq = NEW.seq)
-  BEGIN SELECT RAISE(ABORT, 'bootstrap_operations is append-only'); END""",
-"""CREATE TRIGGER IF NOT EXISTS bootstrap_events_no_replace BEFORE INSERT ON bootstrap_events
-  WHEN EXISTS (SELECT 1 FROM bootstrap_events WHERE seq = NEW.seq)
-  BEGIN SELECT RAISE(ABORT, 'bootstrap_events is append-only'); END""",
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits") for op in ("UPDATE", "DELETE")),
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"))),
 ]
 
 
@@ -205,11 +266,11 @@ class Store:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
-        else:
             self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:  # a COMMIT that failed can have ended it, or not
+                self.db.execute("ROLLBACK")
+            raise
 
     # ---------------------------------------------------------------- reads
     def list(self):
