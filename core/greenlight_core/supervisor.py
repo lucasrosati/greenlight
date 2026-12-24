@@ -428,7 +428,6 @@ def supervise(job):
                 now = table()
             except (OSError, ValueError):
                 now = None
-            seen = time.time_ns()  # right after the look, and not before: until then the provider can write
             with contextlib.suppress(BlockingIOError):
                 asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
             try:
@@ -441,11 +440,11 @@ def supervise(job):
                         status = ended[1]
             except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
                 childless = True
-            moment = time.monotonic()
+            moment, seen = time.monotonic(), time.time_ns()  # after both looks, and not before: until then somebody of it could write
             if now is not None or own and childless:
                 known, looked = follow(known, now or {}, own, ever), moment
                 empty = 0 if known["pids"] or doubtful(known, now or {}, strangers) else empty + 1
-                gone = seen if empty == 1 else gone  # the first of the looks that prove it: what is changed from here on is of somebody else
+                gone = None if not (childless and empty) else gone or seen  # the first of the looks that prove it: what is changed from here on is of somebody else
             if known != written:
                 try:
                     written = write_down()

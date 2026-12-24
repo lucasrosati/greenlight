@@ -162,11 +162,11 @@ class Written(Runs):
 
         def broken(name, error):
             def its(path, *a, **kw):
-                if os.fspath(path) in (name, name.encode()) or str(path).endswith(f"/{name}"):
+                if os.fspath(path) in (name, name.encode()) or str(path).endswith(f"/{name}") or name.startswith("/") and str(path).startswith(name) and "/." not in str(path):
                     raise error
                 return real(path, *a, **kw)
             return its
-        for name, error in (("a.txt", OSError(5, "Input/output error")), ("new.txt", OSError(28, "No space left on device")), ("1.end", OSError(5, "Input/output error")), ("config", OSError(5, "Input/output error"))):
+        for name, error in (("a.txt", OSError(5, "Input/output error")), ("new.txt", OSError(28, "No space left on device")), ("1.end", OSError(5, "Input/output error")), ("config", OSError(5, "Input/output error")), (str(self.db.parent / "worktrees"), OSError(5, "Input/output error"))):
             with self.subTest(name), self.working() as (h, run_id, _):
                 with unittest.mock.patch.object(attempts, "settle", side_effect=[None, KeyboardInterrupt]), contextlib.suppress(KeyboardInterrupt):
                     self.implement(h, run_id)
@@ -174,11 +174,12 @@ class Written(Runs):
                     self.next(h, run_id)
                 with unittest.mock.patch.object(statefiles, "free", lambda _: 0), self.nothing(), self.assertRaises(worktrees.Unavailable):
                     self.next(h, run_id)
-                for what in ("a full disk", "an object that cannot be read"):  # git fails, and only says that
+                for what in ("a full disk", "an object that cannot be read", "a disk that takes nothing"):  # git fails, and only says that
                     git = self.tmp / "git-that-fails"
                     git.write_text("#!/bin/sh\nexit 128\n")
                     git.chmod(0o755)
-                    broken_ = unittest.mock.patch.object(statefiles, "free", side_effect=lambda _, left=[1 << 40]: left.pop() if left else 0) if what == "a full disk" else unittest.mock.patch.object(worktrees, "_inventory", side_effect=OSError(5, "I/O"))
+                    broken_ = {"a full disk": lambda: unittest.mock.patch.object(statefiles, "free", side_effect=lambda _, left=[1 << 40]: left.pop() if left else 0), "an object that cannot be read": lambda: unittest.mock.patch.object(worktrees, "_inventory", side_effect=OSError(5, "I/O")),
+                               "a disk that takes nothing": lambda: unittest.mock.patch.object(os, "fsync", side_effect=OSError(5, "I/O"))}[what]()
                     real_git = worktrees._git
                     with broken_, unittest.mock.patch.object(worktrees, "_git", lambda h_, where, args, env, *a, **kw: real_git(h_, where, args, {**env, **({"GREENLIGHT_GIT": str(git)} if args[0] == "status" else {})}, *a, **kw)):
                         with self.nothing(), self.assertRaises(worktrees.Unavailable):
@@ -382,6 +383,8 @@ class Evidence(Runs):
             (where / "sub").mkdir()
             self.assertEqual(self.next(h, run_id)["next"], "verify")
             (where / "sub/x").write_text("x")
+            with self.nothing(), self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):  # nor for whoever does not ask what comes next
+                self.implement(h, run_id, number=2)
             with self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):
                 self.next(h, run_id)
 
@@ -603,6 +606,18 @@ class Resume(Runs):
         self.assertEqual((self.worker_home / "times").read_text(), "x\n")
 
     program = test_providers.Limits.program
+
+    def test_another_configuration_right_before_the_session(self):
+        """The approvals were found, and the configuration is changed before the attempt is recorded."""
+        with self.working() as (h, run_id, _):
+            def going_on(*a, real=checkpoints.going_on):
+                commit = real(*a)
+                self.limit(max_attempts=2)
+                return commit
+            with unittest.mock.patch.object(checkpoints, "going_on", going_on), self.assertRaisesRegex(registry.RegistryError, "not the one of the claim"):
+                self.implement(h, run_id)
+            self.assertEqual(attempts.of(h.store.db, run_id), [])
+        self.assertFalse((self.worker_home / "argv").exists())
 
     def test_a_checkpoint_that_is_stale(self):
         """AC6, AC7: somebody changed the work after it was written down. It proves nothing any more, and what they did stays."""

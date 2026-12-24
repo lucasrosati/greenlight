@@ -37,12 +37,17 @@ class Unavailable(WorktreeError):
 
 
 def _unexamined(e, where) -> WorktreeError:
-    """What to say of a worktree when something failed while it was looked at. git only says that it failed. So before that is held against what is there, everything that it reads is read here."""
+    """What to say of a worktree when something failed while it was looked at. git only says that it failed. So before that is held against what is there, everything that it reads is read here,
+    and something is written where it writes."""
     computer = statefiles.of_the_computer(e)
     if isinstance(e, gitio.GitError) and not computer:
         try:
             computer = statefiles.free(where) < 4 * LISTING
             _inventory(where / ".git")
+            with tempfile.TemporaryFile(dir=where.parent) as f:  # where its index is, while it looks
+                f.write(bytes(SLACK))
+                f.flush()
+                os.fsync(f.fileno())
         except OSError as its:
             computer = statefiles.of_the_computer(its)
     return (Unavailable if computer else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
@@ -235,7 +240,7 @@ def _held(where):
     try:
         fd = os.open(where, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
-        raise WorktreeError(f"{where} is not a directory that can be opened ({e.strerror})") from None
+        raise (Unavailable if statefiles.of_the_computer(e) else WorktreeError)(f"{where} is not a directory that can be opened ({e.strerror})") from None
     try:
         yield fd
     finally:

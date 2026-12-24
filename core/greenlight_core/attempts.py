@@ -161,10 +161,16 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
     return "ended", _session(h, run, number, prompt, prompt_hash, env)
 
 
-def _session(h, run, number, prompt, prompt_hash, env) -> dict:
-    run_id, rec = run["run_id"], h.store.get(h.project_id)
+def _as_claimed(h, run) -> dict:
+    """The record of the project, if it is configured as it was when the work was claimed."""
+    rec = h.store.get(h.project_id)
     if (rec["config"]["effective_config_hash"], rec["policy"]["policy_hash"]) != (run["effective_config_hash"], run["policy_hash"]):
         raise registry.RegistryError("the configuration is not the one of the claim")
+    return rec
+
+
+def _session(h, run, number, prompt, prompt_hash, env) -> dict:
+    run_id, rec = run["run_id"], _as_claimed(h, run)
     provider = rec["agents"]["implementer"]
     worker = providers.workers().get(provider)
     if worker is None:
@@ -179,14 +185,15 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     _room(h, run_id, env)
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
-        commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
-        made = of(h.store.db, run_id)
-        if made and checkpoints.implements(made[-1]) and checkpoints.holds(h, run, made, checkpoints.observed(h, run, env)):  # as late as this: somebody can have put it back meanwhile
+        made, proof = of(h.store.db, run_id), checkpoints.observed(h, run, env)  # refused if no checkpoint could say what is there
+        if checkpoints.holds(h, run, made, proof):  # as late as this: somebody can have put it back meanwhile
             raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
+        commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():
             h.at_work(run_id)
+            _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
         try:
             _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
