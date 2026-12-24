@@ -6,6 +6,7 @@ import re
 import resource
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -17,9 +18,17 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
 JOBS = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  \S|\Z)", CI.partition("\njobs:\n")[2], re.M | re.S))
-spec = importlib.util.spec_from_file_location("check_core_groups", ROOT / "tests/ci/check_core_groups.py")  # it is a program of CI, and no module of the core
-check_core_groups = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check_core_groups)
+
+
+def program(name):
+    """A program of CI, which is no module of the core."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"tests/ci/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check_core_groups, run_core_group = program("check_core_groups"), program("run_core_group")
 
 
 class Groups(unittest.TestCase):
@@ -37,8 +46,9 @@ class Groups(unittest.TestCase):
         """The guard has to notice each way in which a test could be left out, or run twice."""
         first = re.search(r"modules: (\S+)", CI)[1]
         for what, text, said in (
-                ("a file in no group", self.change(f"modules: {first} ", "modules: "), f"{first}."),
+                ("a file in no group", self.change(f"modules: {first} ", "modules: "), f"{first} is in no group"),
                 ("a file in two groups", self.change("- group: 2\n            modules: ", f"- group: 2\n            modules: {first} "), "2 times"),
+                ("an option", self.change(f"modules: {first} ", f"modules: {first} -k "), "-k is in a group"),
                 ("a file that is not there", self.change(f"modules: {first} ", f"modules: {first} test_nothing "), "test_nothing"),
                 ("a group without files", re.sub(r"(- group: 3\n +modules:) .*", r"\1", CI), "group 3")):
             with self.subTest(what):
@@ -49,12 +59,13 @@ class Groups(unittest.TestCase):
     def test_anything_else_in_the_workflow(self):
         """A condition, an entry of the matrix, a job that waits, another command: there is no end to the ways in which GitHub skips something and calls it passed. So nothing changes without the guard."""
         probe = "      - name: launcher shell is bash 3.2\n        if: matrix.system == 'macos'\n"
+        last = re.search(r"- group: 3\n.*\n(?=    steps:\n)", CI)[0]
         guard = "      - name: every core test is in exactly one group, and each group has its jobs\n"
         for what, text in (
                 ("a group without a job", self.change("group: [1, 2, 3]", "group: [1, 2]")),
                 ("no job on macOS", self.change("system: [ubuntu, macos]", "system: [ubuntu]")),
-                ("other files on one system", self.change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            system: macos\n            modules: test_canon\n    steps:\n")),
-                ("the same, on one line", self.change("test_worktrees\n    steps:\n", "test_worktrees\n          - {group: 2, system: macos, modules: test_canon}\n    steps:\n")),
+                ("other files on one system", self.change(last, last + "          - group: 2\n            system: macos\n            modules: test_canon\n")),
+                ("the same, on one line", self.change(last, last + "          - {group: 2, system: macos, modules: test_canon}\n")),
                 ("a condition", self.change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n")),
                 ("the same, in quotes", self.change("\n  core:\n", "\n  core:\n    \"if\": github.event_name == 'push'\n")),
                 ("a condition that moved to the guard", self.change(probe, "      - name: launcher shell is bash 3.2\n").replace(guard, guard + "        if: matrix.system == 'macos'\n")),
@@ -64,13 +75,44 @@ class Groups(unittest.TestCase):
             with self.subTest(what):
                 self.assertIn("the workflow is not the one", "\n".join(check_core_groups.problems(text)))
 
-    def test_a_file_where_nobody_looks(self):
-        """unittest does not go into a directory that is no package, and says nothing about it."""
-        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
-            for at in ("core/test_here.py", "core/new/test_there.py", "ci/test_elsewhere.py", "core/new/helper.py"):
+    def files(self, files):
+        """What the guard says of a suite of these files, in the groups of CI."""
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d, unittest.mock.patch.object(sys, "path", [f"{d}/core", *sys.path]):
+            for at, text in files.items():
                 (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
-                (pathlib.Path(d) / at).write_text("")
-            self.assertEqual([p.split()[0] for p in check_core_groups.problems(CI, pathlib.Path(d))], ["ci/test_elsewhere.py", "core/new/test_there.py"])
+                (pathlib.Path(d) / at).write_text(text)
+            return check_core_groups.problems(CI, pathlib.Path(d))
+
+    def test_a_file_where_nobody_looks(self):
+        """unittest does not go into a directory that is no package, nor into a file whose name is no name of a module, and says nothing about it."""
+        lost = {"ci/test_elsewhere.py": "", "core/Test_upper.py": "", "core/feature_test.py": "class T:\n    def test_it(self): ...\n", "core/new/test_here.py": "", "core/new/test_there.py": "", "core/testNew.py": "", "core/test_new-feature.py": ""}
+        found = self.files({**lost, "core/test_here.py": "", "core/new/helper.py": "", "core/-k.py": ""})
+        self.assertEqual([p.split()[0] for p in found if "nobody looks" in p], sorted(lost))
+        self.assertEqual([p for p in found if "in no group" in p], ["test_here is in no group"])
+
+    def test_a_test_that_two_files_have(self):
+        """Whoever imports the class of another file to use it runs its tests too."""
+        found = self.files({"core/test_lender_.py": "import unittest\nclass T(unittest.TestCase):\n    def test_it(self): ...\n", "core/test_user_.py": "from test_lender_ import T\n"})
+        self.assertEqual([p for p in found if "times" in p], ["test_lender_.T.test_it runs 2 times"])
+
+    def test_a_skipped_test_is_no_success(self):
+        """unittest says OK for it. If nobody looked, a test could be skipped on both systems, for something that neither machine has."""
+        text = "import unittest\nclass T(unittest.TestCase):\n    def test_it(self): {}\n"
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            for what, body, more, code in (
+                    ("it runs", "...", (), 0), ("it fails", "self.fail()", (), 1), ("it is skipped", "self.skipTest('nothing here')", (), 1), ("a part of it is skipped", "\n        with self.subTest(1): self.skipTest('nothing here')", (), 1),
+                    ("an option", "...", ("-k", "test_it"), 1)):
+                with self.subTest(what):
+                    (pathlib.Path(d) / "test_it_.py").write_text(text.format(body))
+                    p = subprocess.run([support.PYTHON, "-B", "tests/ci/run_core_group.py", "test_it_", *more], cwd=ROOT, env={"PYTHONPATH": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                    self.assertEqual((p.returncode, "test_it_.T.test_it" in p.stdout), (code, "skipped" in what), p.stderr)
+            p = subprocess.run([support.PYTHON, "-B", "tests/ci/run_core_group.py"], cwd=ROOT, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1, "nothing ran")
+
+    def test_what_is_skipped_on_one_system_runs_on_the_other(self):
+        darwin, linux = run_core_group.SKIPPED["darwin"], run_core_group.SKIPPED["linux"]
+        self.assertEqual(darwin & linux, set())
+        self.assertEqual(check_core_groups.ids(unittest.TestLoader().loadTestsFromNames(sorted(darwin | linux))), sorted(darwin | linux))  # and each is a test
 
     def test_the_guard_does_not_depend_on_the_groups(self):
         """Whoever takes this file out of its group does not take the guard away: another job runs it, and it ends with an error."""
@@ -82,8 +124,8 @@ class Groups(unittest.TestCase):
 
     def test_each_job_is_about_one_thing(self):
         self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core"})
-        where = {what: {name for name, text in JOBS.items() if re.search(rf"^ +(?:- )?run: (?!shellcheck).*{re.escape(what)}", text, re.M)} for what in ("-m unittest", "legacy-e2e.sh", "findings-xfail.sh", "checks-unit.sh")}
-        self.assertEqual(where, {"-m unittest": {"core"}, "legacy-e2e.sh": {"harness-ubuntu", "harness-macos"}, "findings-xfail.sh": {"harness-ubuntu", "harness-macos"}, "checks-unit.sh": {"harness-ubuntu"}})
+        where = {what: {name for name, text in JOBS.items() if re.search(rf"^ +(?:- )?run: (?!shellcheck).*{re.escape(what)}", text, re.M)} for what in ("run_core_group.py", "legacy-e2e.sh", "findings-xfail.sh", "checks-unit.sh")}
+        self.assertEqual(where, {"run_core_group.py": {"core"}, "legacy-e2e.sh": {"harness-ubuntu", "harness-macos"}, "findings-xfail.sh": {"harness-ubuntu", "harness-macos"}, "checks-unit.sh": {"harness-ubuntu"}})
 
     def test_ci_only_reads(self):
         """A read-only token that no job widens, none left in the checkout, and nobody else's code but the one action, by its commit."""

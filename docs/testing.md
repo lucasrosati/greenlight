@@ -63,7 +63,7 @@ overrides of the others are compared byte by byte, also with real concurrent pro
 `approval_model.py` is the approval of a project (ADR-0007) as a small program that Greenlight does not use, and `test_approval_model.py` its cases, which also ask the core and want the same answer for the same reason, with throwaway
 keys and local repositories: what ends an approval, what only stops it, what does not affect it, and what happens at the same time.
 
-`test_groups.py` has the cases of the guard of the groups in which CI runs this suite, `tests/ci/check_core_groups.py`, and proves what CI may do and which checks it gives ([What CI runs](#what-ci-runs)).
+`test_groups.py` has the cases of the guard of the groups in which CI runs this suite, `tests/ci/check_core_groups.py`, and of the program that runs a group, `tests/ci/run_core_group.py`, and proves what CI may do and which checks it gives ([What CI runs](#what-ci-runs)).
 `test_tickets.py` covers [tickets.md](tickets.md): the text of an Issue, its approval, dependencies, and the whole answer. GitHub is the `gh` shim. An "eligible" answer needs a ledger and a
 `READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `test_leases.py` covers [leases.md](leases.md): real processes that compete for a lease, with the lock of the kernel and with the database alone; a kill and an error before and after every write of every operation, each followed by the recovery; a clock that
@@ -141,7 +141,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|
 | `contracts` | Ubuntu | the structure of the contracts and their examples (`jq`). The validator and its 57 cases are in the core suite | 5 min |
-| `lint` | Ubuntu | the scripts parse and pass shellcheck, the credential check works, the release notes can be extracted, and **every core test is in exactly one group, and each group has its jobs** | 10 min |
+| `lint` | Ubuntu | the scripts parse and pass shellcheck, the credential check works, the release notes can be extracted, and **every core test is in exactly one group, and the workflow is the one that was looked at** | 10 min |
 | `harness-ubuntu` | Ubuntu, bash 5 | `lib/checks.sh`, the legacy runner end to end, the findings F2–F6 | 10 min |
 | `harness-macos` | macOS, bash 3.2 | the legacy runner end to end, the findings F2–F6 | 15 min |
 | `core-ubuntu (1)` to `(3)` | Ubuntu | one group of the core suite each | 15 min each |
@@ -167,7 +167,7 @@ core-macos (3)
 ```
 
 - **None of them stands for another one.** `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
-- `lint` has to be one of them: it is the only one that notices a group without a job, or a test in no group.
+- `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
 
@@ -177,7 +177,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
 |---|---|---|---|---|
-| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 416 | 437 s, 491 s | 131 s, 147 s |
+| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 419 | 437 s, 491 s | 131 s, 147 s |
 | 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 421 s, 469 s | 168 s, 186 s |
 | 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 421 s, 474 s | 155 s, 187 s |
 
@@ -186,8 +186,8 @@ Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 90
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names its tests; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one,
   and says the new digest. Whoever changes the workflow looks at whether every job, step and test still runs, and then writes the digest into `tests/ci/check_core_groups.py`.
-- **A `test_*.py` in any other place than `tests/core/` fails too.** unittest does not go into a directory that is no package, and says nothing about it.
-- **Each test runs once on each system.** A few are skipped on one of them, because what they test is not there. None is skipped on both.
+- **Tests in a file that unittest does not find fail too:** they are in `tests/core/test_<name>.py`, and the name is one that Python can import. unittest says nothing about the others.
+- **Each test runs once on each system.** A few have nothing to test on one of them. Those are named in `tests/ci/run_core_group.py`, which runs the groups, and none is there for both systems. Any other test that is skipped in CI fails its job, because unittest counts it as passed.
 - When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone is two thirds of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most five macOS jobs of an account at the same time, and one run of CI has four. With two runs at once some jobs start later; the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.

@@ -13,7 +13,7 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-REVIEWED = "6cbd528542cf914e4beefe77216d4a261c7e88d924ded917f22657e5b2252758"  # of the workflow without its lists
+REVIEWED = "9b07c56270f5d2170c3ba9f46630b23b674f1bb130b432344d0e303edb7f08f1"  # of the workflow without its lists
 LISTS = re.compile(r"^( +- group: (\d+)\n +modules:)(.*)$", re.M)
 
 
@@ -27,13 +27,15 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
         out.append(f"the workflow is not the one that was looked at with this guard. Look at whether every job, step and test still runs, and whose failure counts. Then REVIEWED is {now}")
     files = {n: names.split() for _, n, names in LISTS.findall(workflow)}
     out += [f"group {n} has no files" for n, names in files.items() if not names]  # unittest without a name can pass without a test
-    here = str(ROOT / "tests/core")
-    whole = ids(unittest.TestLoader().discover(here, top_level_dir=here))
-    ran = collections.Counter(i for names in files.values() if names for i in ids(unittest.TestLoader().loadTestsFromNames(names)))
-    out += [f"{i} is in no group" for i in whole if not ran[i]]
-    out += [f"{i} is in the groups {n} times" for i, n in ran.items() if n > 1]
-    out += [f"{i.removeprefix('unittest.loader._FailedTest.')} is in a group, and is no test" for i in ran if i not in set(whole)]
-    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core" for p in sorted(tests.rglob("test_*.py")) if p.parent != tests / "core"]
+    suite = {p.stem for p in (tests / "core").glob("test_*.py") if p.stem.isidentifier()}
+    named = collections.Counter(n for names in files.values() for n in names)
+    out += [f"{n} is in no group" for n in sorted(suite - set(named))]
+    out += [f"{n} is in the groups {times} times" for n, times in named.items() if times > 1]
+    out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
+    ran = collections.Counter(ids(unittest.TestLoader().loadTestsFromNames(sorted(suite))))
+    out += [f"{i} runs {times} times" for i, times in ran.items() if times > 1]  # a file can import the tests of another one
+    lost = (p for p in sorted(tests.rglob("*.py")) if p.parent != tests / "core" or p.stem not in suite)
+    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in lost if p.name.lower().startswith("test") or re.search(r"^\s*(async )?def test", p.read_text(encoding="utf-8"), re.M)]
 
 
 if __name__ == "__main__":
