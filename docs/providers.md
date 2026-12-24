@@ -76,7 +76,7 @@ With it: the reason, the exit, the time it took, how many other processes had to
 
 - The supervisor reads the answer and writes down **numbers, and words that are known here**: an outcome, one of a fixed list of reasons, and the names of models, which are made of a family that is listed here (`claude-opus`, for example) and the numbers of a version and a date. A model with another name is unknown, and so is its name. The name that the provider gives to its session is not kept. The core checks all of that again when it reads it.
 - `artifacts/<project_id>/<run_id>/` has two small files for each attempt: `<number>.processes`, with numbers of processes, and `<number>.end`. Neither has a text of the provider.
-- No copy of the memory of a session, of its supervisor or of Greenlight is written when it crashes (`RLIMIT_CORE`). On Linux a host can have a program that collects crashes, and that one gets the memory of a provider whatever its limits: what is done about it is a part of #47.
+- No copy of the memory of a session, of its supervisor or of Greenlight is written when it crashes (`RLIMIT_CORE`). For Greenlight that begins when it takes the lease, so a prompt is made after that. On Linux a host can have a program that collects crashes, and that one gets the memory of a provider whatever its limits: what is done about it is a part of #47.
 - There is no option to keep the raw output. A phase that needs one has to ask for that decision, and to say who removes the secrets.
 - What a later phase shows, sends or writes elsewhere (the journal, a page, a pull request, notes) can only come from these records. The worktree does have what the worker wrote, and stays on this host.
 

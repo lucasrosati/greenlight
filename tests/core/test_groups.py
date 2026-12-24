@@ -76,14 +76,17 @@ class Harmless(unittest.TestCase):
             handler(signal.SIGALRM, None)
         self.assertLessEqual(support.LOST, 16 << 30)
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:  # and whoever writes is stopped, not only whoever waits
+            gone = subprocess.Popen(["/bin/sleep", "60"])  # it ends before its turn, and that keeps nobody else from being asked
+            self.addCleanup(gone.wait)
+            self.addCleanup(gone.kill)
             writes = subprocess.Popen(["/bin/sh", "-c", f"i=0; while [ $i -lt 3000 ]; do head -c 1000 /dev/zero > {d}/$i; i=$((i + 1)); done"])
             try:
                 while not os.path.exists(f"{d}/20"):
                     self.assertIsNone(writes.poll())
                 with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(KeyboardInterrupt, "the disk lost"), \
-                        unittest.mock.patch.object(support.os, "kill", side_effect=os.kill) as asked:
+                        unittest.mock.patch.object(support.os, "kill", side_effect=lambda pid, number, real=os.kill: real(4000001 if pid == gone.pid else pid, number)) as asked:
                     handler(signal.SIGALRM, None)
-                self.assertEqual(asked.call_args_list, [unittest.mock.call(writes.pid, signal.SIGTERM)])  # and not the program that told who there is, whose number can be of somebody else
+                self.assertCountEqual(asked.call_args_list, [unittest.mock.call(p.pid, signal.SIGTERM) for p in (gone, writes)])  # and not the program that told who there is, whose number can be of somebody else
                 self.assertEqual(writes.wait(10), -signal.SIGTERM)
             finally:
                 writes.kill()

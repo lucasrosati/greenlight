@@ -141,7 +141,6 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
 
     The caller says which one it is, counting from 1, and repeats that when it does not know whether it was made.
     """
-    supervisor.private()
     run, prompt_hash = h.run(run_id), "sha256:" + hashlib.sha256(prompt.encode()).hexdigest()
     settle(h, run_id, env)
     made = of(h.store.db, run_id)

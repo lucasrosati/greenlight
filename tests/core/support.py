@@ -44,11 +44,12 @@ def contain():
         free_now = shutil.disk_usage(tempfile.gettempdir()).free
         if free_now < START - LOST:
             signal.setitimer(signal.ITIMER_REAL, 0)
-            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # as far as that goes
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # as far as they are told
                 with subprocess.Popen(["/bin/ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True) as ps:
                     for pid, parent in (map(int, line.split()) for line in ps.stdout.read().splitlines()):
                         if parent == os.getpid() and pid != ps.pid:  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
-                            os.kill(pid, signal.SIGTERM)
+                            with contextlib.suppress(OSError):
+                                os.kill(pid, signal.SIGTERM)
             raise DiskLost(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
     signal.signal(signal.SIGALRM, look)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it

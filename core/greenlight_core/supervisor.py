@@ -316,7 +316,7 @@ def _places(job) -> list:
     """A descriptor for every place where the provider is expected to write."""
     out = [job["where"], os.open(os.path.dirname(job["files"]), os.O_RDONLY)]
     for place in statefiles.places(job["env"]):
-        out.append(os.open(place, os.O_RDONLY | os.O_DIRECTORY))
+        out.append(os.open(place, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY))  # only to ask for its disk
     return out
 
 

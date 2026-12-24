@@ -114,10 +114,12 @@ _UNRECORDED = {}  # run_id -> (why it is blocked, the answer, _mark() before it)
 # ------------------------------------------------------------------------------------------ the lease
 @contextlib.contextmanager
 def holding(store, ref, ask):
-    """Be the one process at work on a project, or Held. Leaving it without a release() is what a crash is: an interruption.
+    """Be the one process at work on a project, or Held. Leaving it without a release() is what a crash is: an interruption. Whoever makes a prompt does so in here, where nobody gets a
+    copy of the memory of this process.
 
     `ask(project_id, issue, going_on)` gives (record, answer, reread) as cli._evaluate() does.
     """
+    supervisor.private()
     with _locked(store, store.get(ref)["project_id"], ask) as holder:
         yield holder
 
