@@ -54,6 +54,7 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
     out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
     code = {p: found_in(p) for p in sorted(tests.rglob("*.py"))}
     found = {p for p in code if p.parent == tests / "core" and p.stem in suite}
+    out += [f"{p.stem} has no test" for p in code if p in found and not code[p]]
     there = collections.Counter(i for p in found for i in code[p])
     runs = collections.Counter(ids(unittest.TestLoader().loadTestsFromNames(sorted(suite))))
     out += [f"{i} is there {there[i]} times and runs {runs[i]} times" for i in sorted({*there, *runs}) if (there[i], runs[i]) != (1, 1)]  # an inherited one is not there

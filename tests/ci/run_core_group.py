@@ -36,8 +36,11 @@ SKIPPED = {
 
 if __name__ == "__main__":
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
-    result = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False).result  # after `--` nothing is an option
+    program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
+    result, tests = program.result, program.test.countTestCases()
     unknown = sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])
     for i in unknown:
         print(f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED")
-    sys.exit(not result.testsRun or not result.wasSuccessful() or bool(unknown))
+    if result.testsRun != tests:  # a method called `run` takes the place of the one of TestCase
+        print(f"{result.testsRun} of {tests} tests ran")
+    sys.exit(not tests or result.testsRun != tests or not result.wasSuccessful() or bool(unknown))

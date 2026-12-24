@@ -88,7 +88,7 @@ class Groups(unittest.TestCase):
         lost = {"ci/test_elsewhere.py": "", "core/Test_upper.py": "", "core/feature_test.py": "class T:\n    def test_it(self): ...\n", "core/new/test_here.py": "", "core/new/test_there.py": "", "core/testNew.py": "", "core/test_new-feature.py": ""}
         found = self.files({**lost, "core/test_here.py": "", "core/new/helper.py": "", "core/-k.py": ""})
         self.assertEqual([p.split()[0] for p in found if "nobody looks" in p], sorted(lost))
-        self.assertEqual([p for p in found if "in no group" in p], ["test_here is in no group"])
+        self.assertEqual([p for p in found if p.startswith("test_here ")], ["test_here is in no group", "test_here has no test"])
 
     def test_a_test_that_is_written_and_does_not_run_once(self):
         """A copy whose name was not changed takes the place of the first one, and a directory with the name of a file takes the place of the file. A class that inherits a test runs it again. unittest says nothing about either."""
@@ -106,7 +106,7 @@ class Groups(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
             for what, body, more, code in (
                     ("it runs", "...", (), 0), ("it fails", "self.fail()", (), 1), ("it is skipped", "self.skipTest('nothing here')", (), 1), ("a part of it is skipped", "\n        with self.subTest(1): self.skipTest('nothing here')", (), 1),
-                    ("nobody waits for it", "...", ("async",), 1), ("it has a yield", "yield", (), 1), ("an option", "...", ("-k", "test_it"), 1)):
+                    ("nobody waits for it", "...", ("async",), 1), ("it has a yield", "yield", (), 1), ("the class has a method of its own called run", "...\n    def run(self, check=True): ...\nclass U(unittest.TestCase):\n    def test_it(self): ...", (), 1), ("an option", "...", ("-k", "test_it"), 1)):
                 with self.subTest(what):
                     (pathlib.Path(d) / "test_it_.py").write_text(text.format(body).replace("    def", "    async def" if more == ("async",) else "    def"))
                     p = subprocess.run([support.PYTHON, "-B", "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_", *(m for m in more if m != "async")], cwd=ROOT, env={"PYTHONPATH": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
