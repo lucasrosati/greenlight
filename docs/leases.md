@@ -51,10 +51,10 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 | `release(run_id, …)` | closes the run as `finished` or `abandoned`, and removes the lease | unchanged; as the other one, refused |
 | `reconcile()` | records that the holder is gone or was late, and frees the place on the host | nothing |
 
-`release` and `reconcile` are refused while something that the run started is alive ([providers.md](providers.md#what-is-still-alive)).
+`release` and `reconcile` are refused while something that the run started is alive ([providers.md](providers.md#what-is-still-alive)), and `release` while an attempt has no end in the ledger: `settle` it first.
 
 - **Work that was finished is not taken again** under the same approval of the ticket. Doing it again needs a new signed approval. After `abandoned` the same approval serves, if it is still in force.
-- `finished` needs a run that is active and in time. `abandoned` is always possible, once the holder is this process or nobody.
+- `finished` needs a run that is active and in time. `abandoned` is always possible, once the holder is this process or nobody and its attempts are settled.
 
 ### Approvals during a run
 

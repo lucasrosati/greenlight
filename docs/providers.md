@@ -11,7 +11,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | | Claude Code | Codex |
 |---|---|---|
 | Started as | `claude -p --output-format json --restricted --strict-mcp-config --permission-mode acceptEdits --permission-prompts none --no-session-persistence`, and `--max-budget-usd` with a budget | `codex exec --json --sandbox workspace-write --ephemeral --ignore-user-config --ignore-rules -` |
-| What it may do | edit files of the worktree. It runs no commands | what its sandbox allows |
+| What it may do | edit files of the worktree. It runs no commands | what its sandbox allows. Spec §11 names `read-only`, for the reviewer (D8); who implements has to write |
 | It is done when | it ends with 0, `subtype` is `success` **and** `is_error` is false | it ends with 0, after exactly one `turn.completed` |
 | Tokens | the sum of `modelUsage`, with subagents and the cache | `usage` of `turn.completed` |
 | Cost | `total_cost_usd`: its own **estimate** at API prices, not a bill | not reported: unknown |
@@ -24,7 +24,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 `attempt(run_id, number, prompt)` is one session, from start to end. The caller says which number it is and repeats it when it does not know whether it was made: the same one is not made twice. In this order:
 
-1. The run has its lease here and now, its worktree is provably its own, and the configuration is the one of the claim.
+1. The run has its lease here and now, its worktree is provably its own, and the configuration is the one of the claim. The directory stays open from here on, so the session is in the one that was looked at.
 2. The provider has a worker, and what is left of the attempts and of the budget allows one more.
 3. `LOAD_CHECK` says that there is room.
 4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)).
@@ -46,7 +46,8 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 - **A budget is per provider**, for each attempt, each run and each approval of a ticket, in `tokens` (in and out) and `cents`. An attempt may use the least of what is left in each.
 - **What is not known is never 0.** An attempt whose usage is not known counts for all that it was allowed. If it had no limit, nothing says what is left, and there is no other attempt.
 - **A budget of something that the provider does not report is refused** before anything starts: cents with Codex.
-- A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then its outcome is `over-budget`, and it is not `done`.
+- A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then its outcome is `over-budget`, and it is not `done`. Nor is one that had a budget and does not say what it used.
+- Money is counted to the next whole cent.
 - `HEAVY_WRAPPER` is for the phase that validates.
 
 ## What is recorded
@@ -60,7 +61,7 @@ Both rows are only added. The first is written before anything starts: the provi
 | `timed-out`, `over-budget` | it reached that limit |
 | `interrupted` | Greenlight went away, or lost its lease, or nobody saw it end |
 
-With it: the reason, the exit, the time it took, how many processes had to be ended after it, its turns and session, its usage with quality and source as in the v1 checkpoint contract, what is in the worktree (commits and counts), and the SHA-256 of what it printed.
+With it: the reason, the exit, the time it took, how many processes had to be ended after it, its turns and session, its usage with quality and source as in the v1 checkpoint contract, which amounts were more than allowed, what is in the worktree (commits and counts), and the SHA-256 of what it printed.
 
 What it printed stays in `artifacts/<project_id>/<run_id>/<number>.out` and `.err`, private files for the operator. **They are as the provider wrote them, and nobody has removed secrets from them**: no phase may show or copy them before it does.
 
@@ -73,14 +74,18 @@ A run keeps its lease, and the place on the host, for as long as anything that i
    writes that down, and the provider does not begin before its own number is written.
 3. **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force, and only then says how the session ended. `reconcile` and `release` are refused while a process that was written down is alive.
 
-**When Greenlight is gone**, the supervisor notices at once and ends the session. A new process reconciles, goes on with the same approvals, and `settle(run_id)` records how that attempt ended. The next one works in the same worktree, with whatever the last one left.
+**When Greenlight is gone**, the supervisor notices at once and ends the session. A new process reconciles, goes on with the same approvals, and `settle(run_id)` records how that attempt ended. A run with an attempt that has no end cannot be closed. The next one works in the same worktree, with whatever the last one left.
+
+**When the computer was started again**, nothing of before is left, and the record says of which start it is.
 
 **When the supervisor is killed too**, nobody ends the provider. It keeps the lock, and `reconcile` says `held`, or names the processes that are left. Nothing kills them: a person looks, and ends them.
 
 ## Limits
 
-- **On macOS a process can still get away**: one that begins a session of its own, does not keep the lock, whose parents end within half a second, and that either comes with macOS, which hides the environment of its own programs, or has cleared its environment. Closing that takes
-  workers that run as another user, where "none is left" can be asked of the system ([spec §12](spec/v1.md#12-security-model-and-autonomy)).
+- **A process can still get away**: one that begins a session of its own, does not keep the lock, whose parents end within half a second, **and** whose environment does not have the mark, because it was cleared, or because on macOS the program comes with the system, which hides it. On Linux
+  the supervisor adopts it all the same, so it only gets away if the supervisor is killed in that half second. Closing that takes workers that run as another user, where "none is left" can be asked of the system ([spec §12](spec/v1.md#12-security-model-and-autonomy)).
+- A process is told from another one with the same number by when it started, a moment before it is ended. No system call of macOS does both at once.
+- `LOAD_CHECK` is a program of the operator, not of the run. It is not followed: after a minute it is ended, and what it started is not.
 - The provider has the descriptor of the lock, and could unlock it. As the same user it could do worse. The process table does not depend on that.
 - If the process table cannot be read, the supervisor waits, and keeps the lease. If what was written of the processes cannot be read, the run cannot be reconciled until a person has looked.
 - Codex does not document whether its input tokens include the cached ones, nor its exit when it fails. The number is taken as it is.

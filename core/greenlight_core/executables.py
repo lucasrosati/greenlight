@@ -1,4 +1,4 @@
-"""Which programs Greenlight may start, and the only place that starts one (P3.1), except for the supervisor of a provider (attempts.py).
+"""Which programs Greenlight may start, and the only place that starts one (P3.1).
 
 A program is looked for in a fixed list of directories, never in the caller's PATH, or named by an absolute
 path in its own variable. Either way it must pass the same rule: every file, directory and link on the way to
@@ -117,6 +117,16 @@ def given(what, path) -> str:
     if why:
         raise ProgramError(f"{what} ({path!r}) {why}; it is not run")
     return path
+
+
+def start(argv, env, **options) -> subprocess.Popen:
+    """Start a program that find() or given() accepted, and do not wait for it. It gets this environment, and no other."""
+    return subprocess.Popen(argv, env=env, **options)
+
+
+def become(argv, env):
+    """The same, in the place of this process."""
+    os.execve(argv[0], argv, env)
 
 
 def run_given(what, argv, env, input="", **options) -> subprocess.CompletedProcess:

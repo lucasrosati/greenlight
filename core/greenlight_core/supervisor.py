@@ -1,21 +1,21 @@
 """The process between Greenlight and a provider, and what it knows of the processes that provider started (B3; docs/providers.md).
 
-attempts.py starts this file as a program of its own. It starts the provider, ends it when its time is over, when it prints too much
-and when Greenlight is gone, and does not end before everything the provider started has. All that time it holds the lock of the lease, which it
-inherited, so nobody else can work on the project.
+attempts.py starts command() as a program of its own. It starts the provider, ends it when its time is over, when it prints too much and when
+Greenlight is gone, and does not end before everything the provider started has. All that time it holds the lock of the lease, which it inherited, so nobody else can
+work on the project.
 
 That lock alone is not enough: some programs, such as Node, do not give what they inherited to what they start. So this process also looks at the
 process table twice a second, and writes down who belongs to the provider: by its parent, its session, or a mark in its environment, which every process
-gets from the one that starts it. left() reads that when this process was killed too.
+gets from the one that starts it. left() goes on from there when this process was killed too.
 
-It needs nothing of the rest of the core, and gets what it has to do on its standard input, never as an argument or in a file.
+It gets what it has to do on its standard input, never as an argument or in a file.
 """
 from __future__ import annotations
 
 import contextlib
 import ctypes
-import json
 import os
+import pathlib
 import select
 import signal
 import subprocess
@@ -23,22 +23,45 @@ import sys
 import tempfile
 import time
 
+from . import executables, strictjson
+
 LOOK = 0.5  # seconds between two looks at the process table
 GRACE = 10  # seconds between asking a process to end and killing it
 MARK = "GREENLIGHT_SESSION"
+LINUX = sys.platform == "linux"
+
+
+def command() -> list:
+    return [executables.PYTHON, "-I", "-S", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from greenlight_core import supervisor; supervisor.main()", str(pathlib.Path(__file__).resolve().parents[1])]
+
+
+# ------------------------------------------------------------------------------------------ what the system says
+def _sysctl(name) -> bytes:
+    """What macOS says of one name, or of one number after another; empty if it does not."""
+    size, text, libc = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20), ctypes.CDLL(None)
+    failed = libc.sysctlbyname(name, text, ctypes.byref(size), None, 0) if isinstance(name, bytes) else libc.sysctl((ctypes.c_int * len(name))(*name), len(name), text, ctypes.byref(size), None, 0)
+    return b"" if failed else ctypes.string_at(text, size.value)
+
+
+def boot() -> str:
+    """Another one each time the computer starts: then no process of before is left, whatever its number."""
+    said = pathlib.Path("/proc/sys/kernel/random/boot_id").read_bytes() if LINUX else _sysctl(b"kern.bootsessionuuid")
+    if not said.strip(b"\0\n"):
+        raise OSError("the system does not say when it was started")
+    return said.strip(b"\0\n").decode()
 
 
 def table() -> dict:
     """{pid: (its parent, its session, when it started)} of every process that has not ended."""
     out = {}
-    if sys.platform == "linux":
+    if LINUX:
         for pid in filter(str.isdigit, os.listdir("/proc")):
             with contextlib.suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{pid}/stat", encoding="latin-1") as f:
                 state, parent, _, session, *rest = f.read().rpartition(")")[2].split()
                 if state not in "ZX":
                     out[int(pid)] = (int(parent), int(session), rest[15])
         return out
-    said = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], env={"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True, check=True, timeout=30).stdout
+    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
     for line in said.splitlines():
         pid, parent, state, started = line.split(None, 3)
         if not state.startswith("Z"):
@@ -49,59 +72,55 @@ def table() -> dict:
 
 def marked(pid, mark) -> bool:
     """Whether a process has this mark in its environment. macOS does not show the one of a program that comes with it: then this says no."""
-    said = b""
-    if sys.platform == "linux":
-        with contextlib.suppress(OSError), open(f"/proc/{pid}/environ", "rb") as f:
-            said = f.read()
-    else:
-        size, text = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
-        if ctypes.CDLL(None).sysctl((ctypes.c_int * 3)(1, 49, pid), 3, text, ctypes.byref(size), None, 0) == 0:  # KERN_PROCARGS2
-            said = ctypes.string_at(text, size.value)
-    return f"\0{MARK}={mark}\0".encode() in b"\0" + said
+    if LINUX:
+        env = []
+        with contextlib.suppress(OSError):
+            env = pathlib.Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    else:  # KERN_PROCARGS2: how many arguments, the program, zeros, the arguments, and then the environment
+        said = _sysctl((1, 49, pid))
+        env = said[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")[int.from_bytes(said[:4], sys.byteorder):]
+    return f"{MARK}={mark}".encode() in env
 
 
+# ------------------------------------------------------------------------------------------ who belongs to a provider
 def follow(known, now, parent=None) -> dict:
-    """What is left of `known`, {"pids": {pid: when it started}, "sessions": [...], "mark": ...}, in the table `now`, and everything that it started.
+    """What is left of `known`, {"pids": {pid: when it started}, "sessions": {pid of who began it: when that one started}, "mark": ...}, in the table `now`, and all that it started.
 
     A process belongs to it that is a child of one that does, in a session that one of them began, or marked. `parent` gets the children of those that ended.
     """
-    pids = {p: s for p, s in known["pids"].items() if p in now and now[p][2] == s}  # the same number can be another process now
-    sessions = set(known["sessions"]) & {session for _, session, _ in now.values()}
+    began = {p: started for p, (_, _, started) in now.items()}
+    pids = {p: s for p, s in known["pids"].items() if began.get(p) == s}  # the same number can be another process now
+    used = {session for _, session, _ in now.values()}
+    sessions = {s: when for s, when in known["sessions"].items() if s in used and began.get(s, when) == when}  # and another session
     while True:
-        sessions |= {now[p][1] for p in pids} - {os.getsid(0)}  # whoever looks is not one of them
-        more = {p: started for p, (its, session, started) in now.items() if p not in pids and (its in pids or its == parent or session in sessions)}
+        sessions = {**{now[p][1]: began.get(now[p][1]) for p in pids if now[p][1] != os.getsid(0)}, **sessions}  # whoever looks is not one of them
+        more = [p for p, (its, session, _) in now.items() if p not in pids and (its in pids or its == parent or session in sessions)]
         if not more:  # what is left could still have lost everybody who led to it
-            more = {p: started for p, (_, _, started) in now.items() if p not in pids and p != os.getpid() and marked(p, known["mark"])}
+            more = [p for p in now if p not in pids and p != os.getpid() and marked(p, known["mark"])]
         if not more:
-            return {**known, "pids": pids, "sessions": sorted(sessions)}
-        pids |= more
+            return {**known, "pids": pids, "sessions": sessions}
+        pids |= {p: began[p] for p in more}
 
 
-def left(directory) -> list[int]:
-    """The processes that are alive of all that was started for a run. OSError if that cannot be told: it is never "none"."""
-    found = set()
-    try:
-        for name in os.listdir(directory) if os.path.lexists(directory) else ():
-            if name.endswith(".processes"):
-                with open(os.path.join(directory, name), encoding="utf-8") as f:
-                    known = json.load(f)
-                if known["pids"] or known["sessions"]:
-                    found |= set(follow({**known, "pids": {int(p): s for p, s in known["pids"].items()}}, table())["pids"])
-    except (LookupError, TypeError, ValueError, AttributeError, subprocess.SubprocessError) as e:
-        raise OSError(f"what was started for this run cannot be told ({type(e).__name__})") from None
-    return sorted(found)
+def left(known) -> set:
+    """The processes that are alive of those that were written down, and of all that they started."""
+    known = {**known, **{what: {int(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}}
+    if known["boot"] != boot() or not known["pids"] and not known["sessions"]:
+        return set()
+    return set(follow(known, table())["pids"])
 
 
+# ------------------------------------------------------------------------------------------ the program
 def _write(path, value):
     """All of it or nothing, also when this process is killed meanwhile."""
     with open(f"{path}.new", "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as f:
-        json.dump(value, f)
+        f.write(strictjson.dumps(value))
     os.replace(f"{path}.new", path)
 
 
-def _start(job, files, prompt, gate, opens) -> int:
+def _start(job, prompt, gate, opens) -> int:
     """The provider, in a session of its own. It waits at the gate, and ends there if this process does."""
-    out, err = (os.open(f"{files}.{x}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600) for x in ("out", "err"))
+    out, err = (os.open(f"{job['files']}.{x}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600) for x in ("out", "err"))
     pid = os.fork()
     if pid:
         os.close(out)
@@ -114,15 +133,19 @@ def _start(job, files, prompt, gate, opens) -> int:
         if os.read(gate, 1):
             for theirs, own in enumerate((prompt, out, err)):
                 os.dup2(own, theirs)
-            os.chdir(job["cwd"])
-            os.execve(job["argv"][0], job["argv"], {**job["env"], MARK: job["mark"]})
+            os.fchdir(job["where"])
+            executables.become(job["argv"], {**job["env"], MARK: job["mark"]})
     finally:
         os._exit(127)
 
 
 def supervise(job):
-    """`job`: files, mark, argv, env, cwd, prompt, timeout_s, the grace, and the most bytes it may print. Standard input stays open for as long as Greenlight is there."""
-    files, own = job["files"], os.getpid() if sys.platform == "linux" else None
+    """`job`: files, mark, argv, env, prompt, timeout_s, the grace, the most bytes it may print, and `where`, the descriptor of its directory.
+
+    Standard input stays open for as long as Greenlight is there.
+    """
+    files, own = job["files"], os.getpid() if LINUX else None
+    os.set_inheritable(job["where"], False)
     if own:
         ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
     woken, wakes = os.pipe()
@@ -135,9 +158,13 @@ def supervise(job):
         prompt.write(job["prompt"].encode())
         prompt.flush()
         prompt.seek(0)
-        provider = _start(job, files, prompt.fileno(), gate, opens)
-    known = {"pids": {provider: table()[provider][2]}, "sessions": [provider], "mark": job["mark"]}
-    _write(f"{files}.processes", known)  # before it does anything: if this fails, or this process is killed here, it never does
+        provider = _start(job, prompt.fileno(), gate, opens)
+    started = table()[provider][2]
+    known = {"boot": boot(), "mark": job["mark"], "pids": {provider: started}, "sessions": {provider: started}}
+
+    def write_down():
+        _write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
+    write_down()  # before it does anything: if this fails, or this process is killed here, it never does
     began, why, since, status, told, stopped, sources = time.monotonic(), None, None, None, set(), 0, [0, woken]
     os.write(opens, b"x")
     while True:
@@ -152,17 +179,17 @@ def supervise(job):
                 status = ended[1] if ended[0] == provider else status
         try:
             now = table()
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
             continue  # not to know is not that nobody is left
         before, known = known, follow(known, now, own)
         if known != before:
             with contextlib.suppress(OSError):
-                _write(f"{files}.processes", known)
+                write_down()
         if why is None:
             printed = sum(os.stat(f"{files}.{x}").st_size for x in ("out", "err"))
-            why = "exited" if status is not None else "stopped" if asked else "timed-out" if time.monotonic() - began >= job["timeout_s"] else "printed-too-much" if printed > job["bytes"] else None
+            why = "printed-too-much" if printed > job["bytes"] else "exited" if status is not None else "stopped" if asked else "timed-out" if time.monotonic() - began >= job["timeout_s"] else None
             if why:
-                since, stopped = time.monotonic(), len(known["pids"]) if why == "exited" else 0
+                since, stopped = time.monotonic(), len(known["pids"]) if status is not None else 0
         if status is not None and not known["pids"]:
             break
         if why:
@@ -182,8 +209,4 @@ def main():
         if not part:
             return  # Greenlight was gone before it had said everything
         said += part
-    supervise(json.loads(said))
-
-
-if __name__ == "__main__":
-    main()
+    supervise(strictjson.loads(said.decode()))

@@ -17,7 +17,7 @@ import os
 import re
 import sqlite3
 
-from . import ids, registry, statefiles, supervisor
+from . import ids, registry, statefiles, strictjson, supervisor
 
 SECONDS = 120  # how long a lease lasts without a sign of its holder
 CLOSED = ("finished", "abandoned")
@@ -222,7 +222,13 @@ class Holder:
 
     def quiet(self, run_id):
         """Refuse while something that the run started is alive. Its lease, and the place on the host, stay taken until then."""
-        alive = supervisor.left(self.store.path.parent / "artifacts" / self.project_id / run_id)
+        where, alive = self.store.path.parent / "artifacts" / self.project_id / run_id, set()
+        try:
+            for name in sorted(os.listdir(where)) if os.path.lexists(where) else ():
+                if name.endswith(".processes"):
+                    alive |= supervisor.left(strictjson.loads(statefiles.read(where / name).decode()))
+        except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError) as e:  # that nothing is known is not that nothing is left
+            raise Alive(f"what {run_id} started cannot be told ({e}): a person has to look") from None
         if alive:
             raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): nothing goes on until it has ended")
 
@@ -385,6 +391,8 @@ class Holder:
                 return "unchanged", run
             run = self._open(run_id)
             self.quiet(run_id)
+            if self.store.db.execute("SELECT 1 FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ? AND outcome IS NULL", (run_id,)).fetchone():
+                raise registry.RegistryError(f"an attempt of {run_id} has no end: settle it first")
             if status == "finished":
                 if run["state"] == "blocked" or unrecorded:
                     raise Blocked(f"{run_id} is blocked: it cannot be finished")

@@ -8,20 +8,20 @@ No command uses this yet: nothing is eligible, and no host has a worker (provide
 from __future__ import annotations
 
 import contextlib
+import decimal
 import hashlib
-import math
 import os
 import shlex
 import subprocess
 import time
 
-from . import executables, ids, leases, policy, providers, registry, statefiles, strictjson, supervisor, worktrees
+from . import approvals, executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
 BYTES = 64 << 20  # the most that a session may print
 _MEASURES = {"tokens": lambda u: None if u["quality"] == "unknown" else u["input_tokens"] + u["output_tokens"],
-             "cents": lambda u: None if u["cost_quality"] == "unknown" else math.ceil(round(u["cost_usd"] * 100, 6))}
+             "cents": lambda u: None if u["cost_quality"] == "unknown" else int((decimal.Decimal(str(u["cost_usd"])) * 100).to_integral_value(decimal.ROUND_CEILING))}
 
 
 class Deferred(registry.RegistryError):
@@ -117,8 +117,13 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
         return "unchanged", made[number - 1]
     if number != len(made) + 1:
         raise ValueError(f"the next attempt of {run_id} is number {len(made) + 1}")
-    where, _ = worktrees.use(h, run_id, env)
-    rec = h.store.get(h.project_id)
+    with worktrees.opened(h, run_id, env) as where:
+        return "ended", _session(h, run, number, prompt, prompt_hash, where, env)
+
+
+def _session(h, run, number, prompt, prompt_hash, where, env) -> dict:
+    """The attempt itself, in the directory that is open as `where`."""
+    run_id, rec = run["run_id"], h.store.get(h.project_id)
     if (rec["config"]["effective_config_hash"], rec["policy"]["policy_hash"]) != (run["effective_config_hash"], run["policy_hash"]):
         raise registry.RegistryError("the configuration is not the one of the claim")
     provider = rec["agents"]["implementer"]
@@ -136,16 +141,16 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
         h.at_work(run_id)
         h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *allowed.values(), ids.now()))
     try:
-        _supervise(h, run_id, {"files": str(files / str(number)), "mark": f"{run_id}.{number}", "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "cwd": str(where), "prompt": prompt,
+        _supervise(h, run_id, {"files": str(files / str(number)), "mark": f"{run_id}.{number}", "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt,
                                "timeout_s": allowed["timeout_s"], "grace": supervisor.GRACE, "bytes": BYTES})
     finally:
         done = settle(h, run_id, env)
-    return "ended", done
+    return done
 
 
 def _supervise(h, run_id, job):
     """Start the supervisor, and give signs for as long as it is there. Whatever goes wrong here ends the session."""
-    s = subprocess.Popen([executables.PYTHON, "-I", "-S", "-B", supervisor.__file__], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", env={}, pass_fds=(h.lock,), start_new_session=True)
+    s = executables.start(supervisor.command(), {}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", pass_fds=(h.lock, job["where"]), start_new_session=True)
     try:
         with contextlib.suppress(BrokenPipeError):  # it is gone, and settle() sees that
             s.stdin.write(strictjson.dumps(job).encode() + b"\n")
@@ -180,15 +185,17 @@ def _end(h, run, a, env) -> tuple[str, dict]:
     """(its outcome, everything else there is to know). It is only "done" if everybody who can tell says so."""
     files, provider = _place(h, run["run_id"]) / str(a["number"]), a["provider"]
     end = said = work = None
-    with contextlib.suppress(FileNotFoundError, ValueError):  # nobody saw it end
+    unreadable = FileNotFoundError, statefiles.StateError, LookupError, TypeError, ValueError, AttributeError
+    with contextlib.suppress(*unreadable):  # nobody saw it end
         end = strictjson.loads(statefiles.read(files.with_name(f"{files.name}.end")).decode())
+        end = end if approvals.fits(end, {"why": str, "exit": int, "duration_ms": int, "stopped": int}) else None
     printed = {}
     for x in ("out", "err"):
-        with contextlib.suppress(FileNotFoundError):  # it never started
+        with contextlib.suppress(FileNotFoundError, statefiles.StateError):  # it never started, or somebody put something else there
             data = statefiles.read(files.with_name(f"{files.name}.{x}"))
             printed[x] = "sha256:" + hashlib.sha256(data).hexdigest()
             if x == "out" and len(data) <= BYTES:
-                with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
+                with contextlib.suppress(*unreadable):
                     said = providers.ADAPTERS[provider].read(data.decode())
     why = end and end["why"]
     if why == "exited":
@@ -198,12 +205,15 @@ def _end(h, run, a, env) -> tuple[str, dict]:
     else:
         outcome, reason = {"timed-out": ("timed-out", "its time was over"), "printed-too-much": ("failed", "it printed too much")}.get(why, ("interrupted", "it was stopped" if end else "nobody saw it end"))
     used = said.usage if said else providers.usage(provider)
-    over = [m for m, of_ in _MEASURES.items() if a[m] is not None and of_(used) is not None and of_(used) > a[m]]
+    counts = {m: count(used) for m, count in _MEASURES.items() if a[m] is not None}
+    over = [m for m, n in counts.items() if n is not None and n > a[m]]
     if over and outcome == "done":
         outcome, reason = "over-budget", f"it used more {' and '.join(over)} than it was allowed"
+    if None in counts.values() and outcome == "done":
+        outcome, reason = "failed", "it had a budget, and does not say what it used"
     try:
-        work = worktrees.look(h.store, run, env)
+        work = worktrees.look(h, run, env)
     except worktrees.WorktreeError as e:
         outcome, reason = ("failed", str(e)) if outcome == "done" else (outcome, f"{reason}; {e}")
     return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns, "session": said and said.session,
-                     "usage": used, "work": work, "printed": printed}
+                     "usage": used, "over": over, "work": work, "printed": printed}

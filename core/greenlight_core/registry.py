@@ -163,14 +163,15 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 """CREATE TRIGGER IF NOT EXISTS leases_no_replace BEFORE INSERT ON leases
   WHEN EXISTS (SELECT 1 FROM leases WHERE run_id = NEW.run_id OR project_id = NEW.project_id OR repository = NEW.repository OR slot = NEW.slot)
   BEGIN SELECT RAISE(ABORT, 'a lease is never replaced'); END""",
-# What became of the worktree of a run (B3, worktrees.py). `removing`: it was proved that nothing would be lost
+# What became of the worktree of a run (B3, worktrees.py). `building`: it is whole, and gets its name next; `removing`: it was proved that nothing
+# would be lost. `identity` tells the directory that Greenlight made from any other one
 """CREATE TABLE IF NOT EXISTS worktree_events (
   seq         INTEGER PRIMARY KEY,
   run_id      TEXT NOT NULL,
   project_id  TEXT NOT NULL,
-  status      TEXT NOT NULL CHECK (status IN ('ready', 'removing', 'removed')),
+  status      TEXT NOT NULL CHECK (status IN ('building', 'ready', 'removing', 'removed')),
+  identity    TEXT NOT NULL,
   recorded_at TEXT NOT NULL,
-  UNIQUE (run_id, status),
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
 # Every session of a provider (B3, attempts.py): what it was allowed, written before it starts, and how it ended
@@ -205,10 +206,10 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"))),
+  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"), ("worktree_events", "seq"))),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE run_id = NEW.run_id AND {key} = NEW.{key} OR seq = NEW.seq)
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("worktree_events", "status"), ("attempts", "number"), ("attempt_ends", "number"))),
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("attempts", "number"), ("attempt_ends", "number"))),
 ]
 
 

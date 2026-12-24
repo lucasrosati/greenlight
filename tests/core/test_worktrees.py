@@ -145,7 +145,7 @@ class Create(Repositories):
             with self.nothing(), self.nothing_moves(where):
                 self.assertEqual(worktrees.create(h, run_id, self.env), ("unchanged", where))
                 self.assertEqual(worktrees.use(h, run_id, self.env), (where, {"head": self.bases["web"], "branch": self.bases["web"], "commits": 0, "changed": 0, "added": 0}))
-            self.assertEqual((self.events(run_id), os.listdir(where.parent)), (["ready"], [where.name]))
+            self.assertEqual((self.events(run_id), os.listdir(where.parent)), (["building", "ready"], [where.name]))
         self.assertFalse(self.mark.exists())
         self.assertEqual(os.stat(checkout / "code/a.txt").st_nlink, 1)
         self.assertEqual([f for f in self.files(where) if self.files(where)[f][2] in {v[2] for v in self.files(checkout).values()}], [])  # no file is shared
@@ -194,12 +194,22 @@ class Create(Repositories):
         real = worktrees._build
 
         def slow(*a):
-            real(*a)
+            out = real(*a)
             self.clock += leases.SECONDS
+            return out
         with self.working(made=False) as (h, run_id, where):
             with unittest.mock.patch.object(worktrees, "_build", slow), self.refused("expired", leases.Stale):
                 worktrees.create(h, run_id, self.env)
-            self.assertEqual(self.events(run_id), [])
+            self.assertEqual((self.events(run_id), where.exists()), ([], False))
+            h.reconcile()
+            h.go_on(run_id)
+
+            def late(*a):
+                os.rename(*a)
+                self.clock += leases.SECONDS
+            with unittest.mock.patch.object(worktrees, "os", unittest.mock.Mock(wraps=os, rename=late)), self.assertRaisesRegex(leases.Stale, "expired"):
+                worktrees.create(h, run_id, self.env)
+            self.assertEqual((self.events(run_id), where.exists()), (["building"], True))
             with self.refused("expired", leases.Stale):
                 worktrees.use(h, run_id, self.env)
             h.reconcile()
@@ -225,6 +235,14 @@ class Create(Repositories):
                     worktrees.create(h, run_id, self.env)
                 self.assertEqual(self.events(run_id), [])
                 h.release(run_id, "abandoned")
+        with self.working(made=False) as (h, run_id, where):  # also when it is the same commit, with the same branch
+            where.parent.mkdir(parents=True, exist_ok=True)
+            self.git("clone", "-q", "--branch=main", str(self.tmp / "dev" / "web"), str(where))
+            self.git("checkout", "-q", "-b", worktrees.branch({"issue": 12, "run_id": run_id}), cwd=where)
+            self.git("remote", "remove", "origin", cwd=where)
+            with self.nothing_moves(where.parent), self.refused("Greenlight did not make", worktrees.WorktreeError):
+                worktrees.create(h, run_id, self.env)
+            h.release(run_id, "abandoned")
         for d in ("worktrees", f"worktrees/{self.ids['tool']}"):
             (self.db.parent / "worktrees").mkdir(exist_ok=True)
             with self.working("tool", made=False) as (h, run_id, where):
@@ -247,6 +265,11 @@ class Create(Repositories):
             for do in (worktrees.create, worktrees.use):
                 with self.refused("is not a directory", worktrees.WorktreeError):
                     do(h, run_id, self.env)
+            shutil.copytree(self.tmp / "aside", where, symlinks=True)  # and a copy is not it
+            for do in (worktrees.create, worktrees.use):
+                with self.refused("is not the directory that Greenlight made", worktrees.WorktreeError):
+                    do(h, run_id, self.env)
+            shutil.rmtree(where)
             (self.tmp / "aside").rename(where)
             self.assertEqual(worktrees.create(h, run_id, self.env)[0], "unchanged")
 
@@ -315,7 +338,7 @@ class Create(Repositories):
                     h.go_on(self.run_id)
                     worktrees.create(h, self.run_id, self.env)
                     self.assertEqual(worktrees.use(h, self.run_id, self.env)[1], {"head": self.bases["web"], "branch": self.bases["web"], "commits": 0, "changed": 0, "added": 0})
-                self.assertEqual(self.events(self.run_id), ["ready"])
+                self.assertEqual(self.events(self.run_id)[-2:], ["building", "ready"])
 
 
 class OtherHash(Repositories):
@@ -340,7 +363,7 @@ class Hostile(Repositories):
         with self.working() as (h, run_id, where):
             config = (where / ".git/config").read_text()
             for name in ("filter.evil.clean", "filter.evil.process", "core.fsmonitor", "core.hooksPath", "core.worktree", "core.sshCommand", "core.attributesFile", "diff.external", "diff.evil.textconv", "include.path", "includeIf.gitdir:/.path",
-                         "extensions.worktreeConfig", "extensions.partialClone", "url.x.insteadOf", "core.sparseCheckout", "alias.status", "core.pager", "remote.origin.url"):
+                         "extensions.worktreeConfig", "extensions.partialClone", "url.x.insteadOf", "core.sparseCheckout", "alias.status", "core.pager", "remote.origin.url", "core.filemode", "user.signingKey"):
                 with self.subTest(name):
                     self.git("config", name, self.evil, cwd=where)
                     self.refuse(h, run_id, where)
@@ -385,8 +408,12 @@ class Hostile(Repositories):
                                "an empty one": lambda: self.git("init", "-q", str(where))}.items():
                 with self.subTest(what):
                     swap(make)
-            for name, text in (("commondir", f"{other}/.git\n"), ("HEAD", "ref: refs/heads/nowhere\n")):
+            (git / "refs/heads/elsewhere").symlink_to(other / ".git/refs/heads/main")
+            self.refuse(h, run_id, where)
+            (git / "refs/heads/elsewhere").unlink()
+            for name, text in (("commondir", f"{other}/.git\n"), ("HEAD", "ref: refs/heads/nowhere\n"), ("objects/info/alternates", f"{other}/.git/objects\n")):
                 before = (git / name).read_text() if (git / name).exists() else None
+                (git / name).parent.mkdir(exist_ok=True)
                 (git / name).write_text(text)
                 self.refuse(h, run_id, where)
                 (git / name).unlink() if before is None else (git / name).write_text(before)
@@ -437,7 +464,7 @@ class Remove(Repositories):
                 worktrees.remove(h, run_id, self.env)
             h.release(run_id, "finished")
             self.assertEqual(worktrees.remove(h, run_id, self.env), ("removed", None))
-            self.assertEqual((os.listdir(where.parent), self.events(run_id)), ([], ["ready", "removing", "removed"]))
+            self.assertEqual((os.listdir(where.parent), self.events(run_id)), ([], ["building", "ready", "removing", "removed"]))
             with self.nothing():
                 self.assertEqual(worktrees.remove(h, run_id, self.env), ("unchanged", None))
             second = ids.new_run_id()
@@ -462,6 +489,9 @@ class Remove(Repositories):
             "a commit": lambda w: self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w),
             "a commit on another branch": lambda w: (self.git("checkout", "-q", "-b", "mine", cwd=w), self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("checkout", "-q", "-", cwd=w)),
             "a commit that no branch has": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w)),
+            "a commit that nothing names": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w), self.git("reflog", "expire", "--expire=now", "--all", cwd=w)),
+            "a mode that a setting hides": lambda w: (self.git("config", "core.filemode", "false", cwd=w), (w / "code/a.txt").chmod(0o755)),
+            "another commit on its branch": lambda w: self.git("reset", "-q", "--soft", "HEAD~1", cwd=w),
             "a stash": lambda w: ((w / "code/a.txt").write_text("mine\n"), self.git("stash", "-q", cwd=w)),
             "something only staged": lambda w: ((w / "code/a.txt").write_text("mine\n"), self.git("add", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("web 2\n")),
             "a change that the index hides": lambda w: (self.git("update-index", "--assume-unchanged", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("mine\n")),
@@ -505,6 +535,27 @@ class Remove(Repositories):
             for error in (OSError("I/O error"), gitio.GitUnavailable("no answer"), executables.ProgramError("no git"), worktrees.WorktreeError("no")):
                 with unittest.mock.patch.object(worktrees, "_more", side_effect=error), self.nothing_moves(where):
                     self.assertEqual(worktrees.remove(h, run_id, self.env), ("kept", str(error)))
+
+    def test_something_else_where_the_deletion_stopped(self):
+        """It was proved that nothing would be lost, and then somebody put another directory there."""
+        with self.working() as (h, run_id, where):
+            h.release(run_id, "abandoned")
+            with unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: self.stop(d) if str(d).endswith(".removing") else real(d, *a, **kw)), self.assertRaises(OSError):
+                worktrees.remove(h, run_id, self.env)
+            self.assertEqual(self.events(run_id)[-1], "removing")
+            away = where.with_name(f".{where.name}.removing")
+            away.rename(self.tmp / "aside")
+            away.mkdir()
+            (away / "mine.txt").write_text("mine\n")
+            with self.nothing_moves(where.parent), self.refused("is not the directory that Greenlight made", worktrees.WorktreeError):
+                worktrees.remove(h, run_id, self.env)
+            shutil.rmtree(away)
+            (self.tmp / "aside").rename(away)
+            self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
+
+    @staticmethod
+    def stop(_):
+        raise OSError("the disk went away")
 
     def test_one_that_is_gone_or_there_twice(self):
         with self.working() as (h, run_id, where):
@@ -562,26 +613,25 @@ class Remove(Repositories):
                     with self.at("web") as h:
                         said = worktrees.remove(h, self.run_id, self.env)[0]
                     if mine:
-                        self.assertEqual((said, self.files(where), self.events(self.run_id)), ("kept", before, ["ready"]))
+                        self.assertEqual((said, self.files(where), self.events(self.run_id)), ("kept", before, ["building", "ready"]))
                         real_rmtree(where)
                     else:
                         self.assertIn(said, ("removed", "unchanged"))
-                        self.assertEqual((os.listdir(where.parent), self.events(self.run_id)), ([], ["ready", "removing", "removed"]))
+                        self.assertEqual((os.listdir(where.parent), self.events(self.run_id)), ([], ["building", "ready", "removing", "removed"]))
 
 
 class Record(Repositories):
     def test_what_happened_to_a_worktree_is_only_added(self):
         with self.working() as (h, run_id, _):
             pass
-        for change in ("UPDATE worktree_events SET status = 'removed'", "DELETE FROM worktree_events", "INSERT OR REPLACE INTO worktree_events SELECT * FROM worktree_events",
-                       "INSERT OR REPLACE INTO worktree_events SELECT NULL, run_id, project_id, status, 'later' FROM worktree_events"):
+        for change in ("UPDATE worktree_events SET status = 'removed'", "DELETE FROM worktree_events", "INSERT OR REPLACE INTO worktree_events SELECT * FROM worktree_events"):
             with self.subTest(change), self.nothing(), self.assertRaisesRegex(registry.sqlite3.IntegrityError, "append-only"):
                 self.sql(change)
         with self.nothing(), self.assertRaises(registry.sqlite3.IntegrityError):  # of a run of another project
             self.sql("PRAGMA foreign_keys = ON")
             with contextlib.closing(registry.sqlite3.connect(self.db)) as c:
                 c.execute("PRAGMA foreign_keys = ON")
-                c.execute("INSERT INTO worktree_events VALUES (NULL, ?, ?, 'removed', 'x')", (run_id, self.ids["api"]))
+                c.execute("INSERT INTO worktree_events VALUES (NULL, ?, ?, 'removed', 'x', 'x')", (run_id, self.ids["api"]))
 
 
 if __name__ == "__main__":
