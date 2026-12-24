@@ -82,8 +82,8 @@ PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discove
 A test can be wrong, and so can the core that it tests, above all when somebody takes a rule out of it to see whether a test notices. So the tests have limits of their own, which do not depend on the core:
 
 - **No file gets larger than 32 MiB**, whoever writes it: `support.contain()` sets `RLIMIT_FSIZE` before the first test, and everything that a test starts inherits it. The bash harness has the same with `ulimit -f`, at 64 MiB. There are no core dumps.
-- **All of it together has a limit too.** Nothing starts with less than 6 GiB free. While the core tests run, the disk is looked at every second, and they stop when it lost more than 16 GiB, or half of what was free, whoever used it. A test that leaves more than 256 MiB in its directory fails.
-- `test_groups.py` reads the code of the core, the scripts and the tests, and fails for a source without end (`yes`, `/dev/zero`) that has no `head -c` right after it, and for anything that ends processes by a name, a pattern, a group or all at once.
+- **All of it together has a limit too.** Nothing starts with less than 6 GiB free. While the core tests run, the disk is looked at every second, and they stop, with what they started, when it lost more than 16 GiB, or half of what was free, whoever used it. A test that leaves more than 256 MiB in its directory fails.
+- `test_groups.py` reads the code of the core, the scripts and the tests, and fails for a source without end (`yes`, `/dev/zero`) that has no `head -c` right after it, for a loop without end that does more than wait, and for anything that ends processes by a name, a pattern, a group or all at once.
 
 **Rules for whoever works on this, a person or an agent:**
 

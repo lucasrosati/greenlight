@@ -49,7 +49,7 @@ In B3 nobody pushes the work, so a worktree with work in it always stays. Deleti
 A worker wrote it. Git runs there without the hooks, and without the configuration of the user and of the system. The repository's own configuration has to be the one it was made with, except for `user.name` and `user.email`. With any other setting the worktree is refused,
 because it could name a program or another place, or hide a change. A `.git` that is a link or a file, has a link in it, or takes objects from another repository is refused too.
 
-Nor may it cost more than it should. What git writes to look at it has a limit that the kernel keeps, 64 MiB, and a configuration one of 1 MiB. A tree that a worker made without end is noticed before git opens it. More than that is refused, and stays for a person.
+Nor may it cost more than it should. What git writes to look at it has a limit that the kernel keeps, 64 MiB for each file, and there has to be room for four of them where temporary files are; and a configuration one of 1 MiB. A tree that a worker made without end is noticed before git opens it. More than that is refused, and stays for a person.
 
 The messages say what is wrong, and not the names that a worker gave to files. An attempt records only that its worktree could not be used.
 

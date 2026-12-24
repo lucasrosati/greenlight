@@ -51,8 +51,8 @@ not the login of a person, so what a person did can be told from what a worker d
 | A worker merges or approves with the operator's login (F1) | no worker can be started | it has no such credential, and GitHub refuses its own |
 | It changes the Registry, a lease or a confirmation | what the supervisor wrote is checked for its form; what is false and has the right form is believed | it cannot write there |
 | It ends the supervisor | nothing is taken for ended, and a person has to look | it cannot reach it |
-| A process hides from the supervisor | it is noticed if it kept anything that the provider was given; if not, it is not | the system is asked for everything of that identity |
-| A process of somebody else is ended by mistake | only one that is proved to belong to the session gets a signal, and the kernel is asked for that one | the controller could not do it if it tried |
+| A process hides from the supervisor | on Linux it is adopted, and found. On macOS it is noticed if it kept anything that the provider was given, or if a look showed who started it; if not, it is not | the system is asked for everything of that identity |
+| A process of somebody else is ended by mistake | only one that is proved to belong to the session gets a signal, and the kernel is asked for that one. A program of the same user could give the mark of a session to somebody else on purpose | what ends a session can reach that session only. #47 has to prove that for what it chooses |
 | It fills the disk | the kernel limits each file, and the supervisor what is printed; the whole is only looked at a few times each second | a limit for all of it, kept by the system |
 | A secret gets into a record, a log or a page | nothing that was said is kept, only numbers and known words | the worker does not have secrets of others |
 | It reads or changes another project | nothing prevents it | it cannot |

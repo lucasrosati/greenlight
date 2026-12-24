@@ -88,9 +88,9 @@ def _allowed(limits, provider, run_id, made) -> dict:
 
 def _space(h, worker):
     """Refuse when a disk that a session is expected to write on has no room for it."""
-    for place in (h.store.path.parent, *(worker.env[k] for k in ("HOME", "TMPDIR") if os.path.isdir(worker.env.get(k, "")))):
+    for place in (h.store.path.parent, *statefiles.places(worker.env)):
         if (free := statefiles.free(place)) < statefiles.SPARE + DISK:
-            raise Deferred(f"the disk has no room for a session: {free} bytes are free, and {statefiles.SPARE + DISK} are needed; nothing was started")
+            raise Deferred(f"the disk has no room for a session at {place}: {free} bytes are free, and {statefiles.SPARE + DISK} are needed; nothing was started")
 
 
 def _room(h, run_id, env):

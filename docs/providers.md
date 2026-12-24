@@ -16,7 +16,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | Tokens | the sum of `modelUsage`, with subagents and the cache | `usage` of `turn.completed` |
 | Cost | `total_cost_usd`: its own **estimate** at API prices, not a bill | not reported: unknown |
 
-- The prompt goes in on the standard input, the working directory is the worktree, and the environment is exactly the one that the host set for that worker, plus `GREENLIGHT_SESSION`, which marks the processes of the session with a random value that nobody else can have by chance. Nothing of Greenlight's own environment gets there.
+- The prompt goes in on the standard input, the working directory is the worktree, and the environment is exactly the one that the host set for that worker, plus `GREENLIGHT_SESSION`, which marks the processes of the session with a random value that nobody else can have by chance. Only its digest is written down. Nothing of Greenlight's own environment gets there.
 - **There is one provider: `agents.implementer` of the configuration that the claim names.** If it is missing, cannot be trusted or fails, the attempt is refused or fails. No other one is tried. Changing it takes another configuration, and so another approval.
 - **These permissions are the implementer's.** Whoever reviews only reads: the `--sandbox read-only` of spec §11 is for that role. No reviewer is started here, and it gets an adapter and an identity of its own.
 - What a provider prints decides nothing. It is read for numbers and for a few known words, and is neither repeated nor kept.
@@ -38,7 +38,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 | Limit | From | Kept by | When it is reached |
 |---|---|---|---|
-| room on the disks | 30 GiB free where Greenlight, the home and the temporary directory of the worker are: 10 that always stay free, and 20 for the session | looked at before anything starts, and right before the session. The supervisor looks a last time, where the session will be | deferred. Nothing is recorded. If only the supervisor finds it, the session never begins, and is `interrupted` |
+| room on the disks | 30 GiB free where Greenlight, the home and the temporary directory of the worker are (`/tmp`, if nothing else is said): 10 that always stay free, and 20 for the session | looked at before anything starts, and right before the session. The supervisor looks a last time, where the session will be | deferred. Nothing is recorded. If only the supervisor finds it, the session never begins, and is `interrupted` |
 | room on the host | `LOAD_CHECK` of the operator's environment: an absolute path, and arguments | the supervisor, with a minute and the limits of a session for what it prints and writes | any answer but 0, or none in time, defers it. Nothing is recorded |
 | attempts | `limits.max_attempts`: one, and up to two corrections | the ledger | no more, under this approval of the ticket, in any run |
 | time | `limits.task_timeout_s` | the supervisor | the session is ended: `timed-out` |
@@ -86,7 +86,7 @@ A run keeps its lease, and the place on the host, **until it is proved that noth
 
 1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It inherits the lock of the lease, so the kernel keeps everybody out while it is alive, also when Greenlight is not. The provider does not get the lock: it could let go of it, or keep it for ever.
 2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second on Linux, and four times on macOS, the supervisor looks for everything that comes from the provider: by its parent, by who started it (macOS remembers that also when that one is gone), by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
-   writes that down, and the provider does not begin before its own number is written. On macOS the system does not say for a moment in which session a new process is, so nobody is left only when two looks in a row show nobody. A session where nobody is seen any more is forgotten, because its number can be of somebody else later. If it cannot be written, or the table cannot be read for ten seconds, the session is ended.
+   writes that down, and the provider does not begin before its own number is written. On macOS the system does not say for a moment in which session a new process is, so nobody is left only when two looks in a row show nobody. If it cannot be written, or the table cannot be read for ten seconds, the session is ended.
 3. **What the provider was given.** Its two outputs, and one more pipe that nobody uses. Whoever still has one of them keeps it open, and the kernel says so, also if nobody sees that process.
 
 **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force. When nobody is left by all three, it writes that down as proved. When it cannot get there within another minute, it gives up, and says so.
@@ -96,7 +96,8 @@ A run keeps its lease, and the place on the host, **until it is proved that noth
 **Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later. So a process is written down with who it is: on macOS by a number that no other process gets until the computer starts again, and on Linux by when it was started, to a hundredth of a second (Linux gives
 no number a second time before it has given all the others). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
 
-Whose child a process is, and in which session, is only said by numbers. The supervisor counts how many processes began since the look before. If there were so many that a number could have been given a second time, it takes no such number for a proof, and the end of that session is for a person. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
+A process belongs to a session only if one of these proves it: on macOS, that one of the session started it (a number for ever, too), or that it is in a session that one of them began, and so few processes began between both that this number cannot be of another one; on Linux, that it is the child of one of them, looked at once more
+after the table was read, or that the supervisor has adopted it; on both, the mark. A program of the same user could copy that mark to somebody else on purpose; that is closed with #47. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
 
 `LOAD_CHECK` runs under the same supervisor, with the same rules.
 

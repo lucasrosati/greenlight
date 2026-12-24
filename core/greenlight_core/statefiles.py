@@ -74,6 +74,11 @@ def free(place) -> int:
     return st.f_bavail * st.f_frsize
 
 
+def places(env) -> list[str]:
+    """Where a program with this environment is expected to write, besides where it is started: its home, and for what is temporary /tmp if nothing else is said."""
+    return [p for p in (env.get("HOME"), env.get("TMPDIR") or "/tmp") if p and os.path.isdir(p)]
+
+
 def directory(path):
     """Make a private directory of Greenlight's own, or accept the one that is there: never a link, nor of another user."""
     try:

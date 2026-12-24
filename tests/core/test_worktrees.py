@@ -544,6 +544,10 @@ class Hostile(Repositories):
                 with unittest.mock.patch.object(worktrees, "LISTING", 30_000), self.nothing_moves(where), self.refused("cannot be examined", worktrees.WorktreeError):
                     worktrees.use(h, run_id, self.env)
                 self.assertEqual(asked[-1], "ls-tree")
+                asked.clear()
+                with unittest.mock.patch.object(statefiles, "free", lambda place: 4 * worktrees.LISTING - 1 if str(place).startswith(str(self.tmp / "tmp")) else 1 << 40), self.refused("no room", worktrees.WorktreeError):  # where git writes for a look
+                    worktrees.use(h, run_id, self.env)
+                self.assertNotIn("ls-tree", asked)
             self.assertEqual(os.listdir(self.tmp / "tmp"), [])
             self.assertLessEqual(worktrees.LISTING, 64 << 20)
 
@@ -819,6 +823,21 @@ class Remove(Repositories):
                     self.assertEqual((left["code/a.txt"].read_text(), sum(n.startswith(".git/") for n in left) > 5), ("web 2\n", True))
                     continue
                 self.assertTrue([p for n, p in left.items() if p.name == "mine.txt" or n == "code/a.txt" and p.read_text() == "mine\n" or n == "run.sh" and p.stat().st_mode & 0o777 == 0o700], sorted(left)[:5])
+
+    def test_a_directory_that_is_replaced_while_it_is_emptied(self):
+        """The one that was looked at is emptied, and the one that has its name then stays."""
+        with self.working() as (h, run_id, where):
+            h.release(run_id, "abandoned")
+            away, real = where.with_name(f".{where.name}.removing"), os.unlink
+
+            def unlink(name, **kw):
+                real(name, **kw)
+                if name == b"a.txt":
+                    (away / "code").rename(self.tmp / "aside")
+                    (away / "code").mkdir()
+            with unittest.mock.patch.object(worktrees.os, "unlink", unlink):
+                self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
+            self.assertTrue((away / "code").is_dir())
 
     def test_a_directory_that_changes_while_it_is_emptied(self):
         """An attribute, or who may read it. It was as it should be when its turn came, and what was in it is gone. It stays."""

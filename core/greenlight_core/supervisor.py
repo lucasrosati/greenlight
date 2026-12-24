@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import hashlib
 import os
 import pathlib
 import resource
@@ -32,11 +33,11 @@ from . import approvals, executables, providers, statefiles, strictjson
 
 GRACE = 10  # seconds between asking a process to end and killing it
 PATIENCE = 60  # seconds after that for whoever is still there, or cannot be seen. Then it is for a person
-EMPTY = 2  # looks that have to show nobody: one that begins while the list is made is only in the next one
+EMPTY = 2  # looks in a row that have to show nobody: one that begins while the list is made is only in the next one
 MARK = "GREENLIGHT_SESSION"
 LINUX = sys.platform == "linux"
 LOOK = 0.5 if LINUX else 0.25  # seconds between two looks at the process table. On macOS whoever comes and goes between two of them is not seen, and on Linux it is adopted
-ROUND = 50_000 if not LINUX else int(pathlib.Path("/proc/sys/kernel/pid_max").read_bytes()) // 2  # so many processes after which a number can be given again: half of what there is
+ROUND = 80_000  # macOS gives 99,999 numbers one after another, without those in use: after so many processes none can have been given again
 WHY = ("exited", "timed-out", "printed-too-much", "disk-full", "stopped", "not-written-down", "not-seen")  # why a session was over
 
 
@@ -48,17 +49,17 @@ def command() -> list:
 _LIBC, _TEXT = ctypes.CDLL(None), ctypes.create_string_buffer(1 << 20)  # once: a look asks thousands of times
 
 
-def _sysctl(name) -> bytes:
-    """What macOS says of one name, or of one number after another; empty if it does not."""
+def _sysctl(name) -> bytes | None:
+    """What macOS says of one name, or of one number after another: nothing when there is no such process, and None when it fails."""
     size = ctypes.c_size_t(len(_TEXT))
     failed = _LIBC.sysctlbyname(name, _TEXT, ctypes.byref(size), None, 0) if isinstance(name, bytes) else _LIBC.sysctl((ctypes.c_int * len(name))(*name), len(name), _TEXT, ctypes.byref(size), None, 0)
-    return b"" if failed else ctypes.string_at(_TEXT, size.value)
+    return None if failed else ctypes.string_at(_TEXT, size.value)
 
 
 def boot() -> str:
     """Another one each time the computer starts: then no process of before is left, whatever its number."""
     said = pathlib.Path("/proc/sys/kernel/random/boot_id").read_bytes() if LINUX else _sysctl(b"kern.bootsessionuuid")
-    if not said.strip(b"\0\n"):
+    if not said or not said.strip(b"\0\n"):
         raise OSError("the system does not say when it was started")
     return said.strip(b"\0\n").decode()
 
@@ -91,7 +92,7 @@ def _row(pid) -> tuple | None:
         if who and short and session is not None and _unique(pid)[0] == who:
             return struct.unpack_from("I", short, 4)[0], session, str(who), who, origin
         there = _sysctl((1, 14, 1, pid))  # KERN_PROC_PID, which also shows one that changes its program
-        if not there or there[36] == 5:  # SZOMB: it has ended, and nobody has waited for it yet
+        if there is not None and (not there or there[36] == 5):  # SZOMB: it has ended, and nobody has waited for it yet
             return None
         time.sleep(0.001)
     return None, None, None, None, None
@@ -121,23 +122,21 @@ def table() -> dict:
     return out
 
 
-def born(now) -> int:
-    """How many processes began since the computer started. On macOS as far as the table shows: its numbers for ever are given one after another."""
-    if LINUX:
-        return int(pathlib.Path("/proc/stat").read_bytes().partition(b"\nprocesses ")[2].split(None, 1)[0])
-    return max((row[3] or 0 for row in now.values()), default=0)
+def digest(mark) -> str:
+    """What is written down of a mark: whoever reads that does not have it."""
+    return hashlib.sha256(mark.encode()).hexdigest()
 
 
 def marked(pid, mark) -> bool:
-    """Whether a process has this mark in its environment. macOS does not show the one of a program that comes with it: then this says no."""
+    """Whether a process has the mark with this digest in its environment. macOS does not show the one of a program that comes with it: then this says no."""
     if LINUX:
         env = []
         with contextlib.suppress(OSError):
             env = pathlib.Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     else:  # KERN_PROCARGS2: how many arguments, the program, zeros, the arguments, and then the environment
-        said = _sysctl((1, 49, pid))
+        said = _sysctl((1, 49, pid)) or b"\0" * 4
         env = said[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")[int.from_bytes(said[:4], sys.byteorder):]
-    return f"{MARK}={mark}".encode() in env
+    return any(hashlib.sha256(e.partition(b"=")[2]).hexdigest() == mark for e in env if e.startswith(f"{MARK}=".encode()))
 
 
 # ------------------------------------------------------------------------------------------ one process, and no other
@@ -194,45 +193,53 @@ def _can_end():
 # ------------------------------------------------------------------------------------------ who belongs to a provider
 def nobody(mark) -> dict:
     """What is written before anything starts. "over" says that nothing is left, and that this was proved."""
-    return {"boot": boot(), "mark": mark, "pids": {}, "sessions": {}, "unique": [], "before": [], "over": True}
+    return {"boot": boot(), "mark": digest(mark), "pids": {}, "sessions": {}, "unique": [], "before": [], "over": True}
 
 
-def follow(known, now, parent=None, fresh=True) -> dict:
-    """What is left in the table `now` of `known`, and all that it started.
+def _who(pid) -> str | None:
+    """Who has this number at this moment, on Linux."""
+    with contextlib.suppress(OSError):
+        return _stat(pid)[19]
+    return None
 
-    `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: [who that one is, looks in a row that showed nobody in it]}, "unique": the numbers for ever of those pids, "before": of those at the look before, "mark": ...}.
-    A process belongs to it that is a child of one that does, was started by one that does or did in the last two looks, is in a session that one of them began, or is marked. `parent`
-    gets the children of those that ended. A look is not one moment. So what a number says of a parent or of a session only counts while it is `fresh`: when no number can have been given
-    again since the last look began.
+
+def follow(known, now, parent=None) -> dict:
+    """What is left in the table `now` of `known`, and all that it started. Only who is proved to belong to it: whoever is found here can be ended.
+
+    `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: who that one is}, "unique": the numbers for ever of those pids, "before": of those at the look before, "mark": ...}.
+
+    On macOS a process belongs to it that was started by one that does, or did in the last two looks: that is a number for ever. So does one in a session that one of them began, if fewer
+    than ROUND processes began between both: until then nobody else can have the number of that session. On Linux it is the child of one that does, and that one is still there after the
+    table was read, or of `parent`, who adopts the children of those that ended. On both, one with the mark, which it can only have from there.
     """
-    began, unsaid = {p: row[2] for p, row in now.items()}, any(row[1] is None for row in now.values())
-    pids = {p: s for p, s in known["pids"].items() if p > 1 and p in now and began[p] in (s, None)}  # the same number can be another process now. One of which nothing is said is there
-    sessions, unique = {}, {*known["unique"], *known["before"]}
-    for s, (when, empty) in known["sessions"].items() if fresh else ():  # and another session: one where nobody is seen any more is forgotten, but not at once (see EMPTY)
-        empty = 0 if any(row[1] == s for row in now.values()) else empty if unsaid else empty + 1
-        if s > 1 and began.get(s, when) in (when, None) and empty < EMPTY:
-            sessions[s] = [when, empty]
+    pids = {p: s for p, s in known["pids"].items() if p > 1 and p in now and now[p][2] in (s, None)}  # the same number can be another process now. One of which nothing is said is there
+    sessions, unique = {s: who for s, who in known["sessions"].items() if s > 1}, {*known["unique"], *known["before"]}
+
+    def belongs(row):
+        its, session, _, own, origin = row
+        if own is None:
+            return its == parent or its in pids and _who(its) == pids[its]
+        return origin in unique or session in sessions and own - int(sessions[session]) < ROUND
     while True:
-        sessions = {**{p: [s, 0] for p, s in pids.items() if now[p][1] == p}, **sessions}  # only those that one of them began: in another one there are others
+        sessions |= {p: s for p, s in pids.items() if now[p][1] == p and now[p][3]}
         unique |= {now[p][3] for p in pids if now[p][3]}
-        more = [p for p, (its, session, _, _, origin) in now.items() if p > 1 and p not in pids and its is not None and (its == parent or origin in unique or fresh and (its in pids or session in sessions))]
+        more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and belongs(row)]
         if not more:  # what is left could still have lost everybody who led to it
-            more = [p for p in now if p > 1 and p not in pids and began[p] is not None and marked(p, known["mark"])]
+            more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and marked(p, known["mark"])]
         if not more:
-            its = {now[p][3] for p in pids if now[p][3]}
+            its, unsaid = {now[p][3] for p in pids if now[p][3]}, any(now[p][0] is None for p in pids)
             return {**known, "pids": pids, "sessions": sessions, "unique": sorted(its | set(known["unique"]) if unsaid else its), "before": known["before"] if unsaid else known["unique"]}
-        pids |= {p: began[p] for p in more}
+        pids |= {p: now[p][2] for p in more}
 
 
 def read(text) -> dict:
     """What was written down of a session. ValueError if it is not that."""
     known = strictjson.loads(text)
-    if not isinstance(known, dict) or not approvals.fits({**known, "pids": [], "sessions": []}, {"boot": str, "mark": str, "pids": [str], "sessions": [str], "unique": [int], "before": [int], "over": bool}):
+    names = {"pids", "sessions"}
+    if not isinstance(known, dict) or not approvals.fits({k: v for k, v in known.items() if k not in names}, {"boot": str, "mark": str, "unique": [int], "before": [int], "over": bool}) \
+            or any(not isinstance(known.get(n), dict) or not approvals.fits(list(known[n].values()), [str]) for n in names):
         raise ValueError("it is not what a supervisor writes")
-    known = {**known, **{what: {int(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}}
-    if not approvals.fits(list(known["pids"].values()), [str]) or any(not isinstance(s, list) or list(map(type, s)) != [str, int] for s in known["sessions"].values()):
-        raise ValueError("it is not what a supervisor writes")
-    return known
+    return {**known, **{n: {int(p): s for p, s in known[n].items()} for n in names}}
 
 
 def proved(known) -> bool:
@@ -245,7 +252,7 @@ def left(known) -> dict:
     if proved(known):
         return {}
     for _ in range(EMPTY):
-        if found := follow(known, table(), fresh=False)["pids"]:  # nobody has looked for a while
+        if found := follow(known, table())["pids"]:
             return found
         time.sleep(0.05)
     return {}
@@ -285,9 +292,8 @@ def _start(job, streams, kept, gate, opens) -> int:
 def _places(job) -> list:
     """A descriptor for every place where the provider is expected to write."""
     out = [job["where"], os.open(os.path.dirname(job["files"]), os.O_RDONLY)]
-    for name in ("HOME", "TMPDIR"):
-        with contextlib.suppress(KeyError, FileNotFoundError):
-            out.append(os.open(job["env"][name], os.O_RDONLY | os.O_DIRECTORY))
+    for place in statefiles.places(job["env"]):
+        out.append(os.open(place, os.O_RDONLY | os.O_DIRECTORY))
     return out
 
 
@@ -337,7 +343,7 @@ def supervise(job):
     *_, who, unique, _ = now[provider]
     if who is None:
         raise OSError("the system does not say who the provider is")
-    known = {**nobody(job["mark"]), "pids": {provider: who}, "sessions": {provider: [who, 0]}, "unique": [unique] if unique else [], "over": False}
+    known = {**nobody(job["mark"]), "pids": {provider: who}, "sessions": {provider: who} if unique else {}, "unique": [unique] if unique else [], "over": False}
 
     def write_down():
         write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
@@ -349,7 +355,7 @@ def supervise(job):
         except OSError:
             return True
     written = write_down()  # before it does anything: if this fails, or this process is killed here, it never does
-    counts, strangers, fresh = [born(now)] * 2, {p for p, row in now.items() if row[0] is None}, True  # those of whom nothing was said before it began are not of it
+    strangers = {p for p, row in now.items() if row[0] is None}  # nothing was said of them before it began: they are not of it
     prints, printed, answer, sources = {out: "out", err: "err"}, {"out": 0, "err": 0}, bytearray(), [0, woken]
     began = looked = time.monotonic()
     why, since, status, told, over = None, began, None, set(), False
@@ -395,8 +401,6 @@ def supervise(job):
                 continue
             try:
                 now = table()
-                counts = [*counts, born(now)]
-                fresh = fresh and counts[-1] - counts[-3] < ROUND  # since before the last look began. If not, it is for a person in the end
             except (OSError, ValueError):
                 now = None
             with contextlib.suppress(BlockingIOError):
@@ -410,7 +414,7 @@ def supervise(job):
                 childless = True
             moment = time.monotonic()
             if now is not None or own and childless:
-                known, looked = follow(known, now or {}, own, fresh), moment
+                known, looked = follow(known, now or {}, own), moment
                 somebody = known["pids"] or any(row[0] is None and p not in strangers for p, row in (now or {}).items())
                 empty = 0 if somebody else empty + 1
             if known != written:
@@ -422,7 +426,7 @@ def supervise(job):
                 late = late if status is not None else moment - began >= job["timeout_s"]
                 why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
                 since = moment
-            if childless and empty >= EMPTY and fresh and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
+            if childless and empty >= EMPTY and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
                 sure = True
                 break
             if why:

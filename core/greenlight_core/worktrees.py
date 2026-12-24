@@ -150,6 +150,8 @@ def _check(where, made, env):
 def _files(h, where, commit, env) -> tuple[int, int]:
     """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change."""
     with tempfile.TemporaryDirectory(prefix="greenlight-index-", dir=registry.private_tmp(where.parents[2])) as tmp:
+        if (free := statefiles.free(tmp)) < 4 * LISTING:
+            raise WorktreeError(f"there is no room on the disk to look at a worktree: {free} bytes are free where temporary files are")
         limits = {"most": LISTING, "spool": tmp, "GIT_INDEX_FILE": f"{tmp}/index"}
         _git(h, where, ["ls-tree", "-r", "-z", "--name-only", commit], env, **limits)  # a worker can make a tree without end: this one stops at the limit, and read-tree would first have all of it in memory
         _git(h, where, ["read-tree", commit], env, **limits)
@@ -186,8 +188,8 @@ def _delete(fd, name, seen, at=b""):
         about = _about(inner)
         for n in os.listdir(inner):
             _delete(inner, os.fsencode(n), seen, its + b"/")
-        if _about(inner) != about:
-            raise WorktreeError("a directory in it was changed while it was emptied")
+        if _about(inner) != about or not os.path.samestat(os.fstat(inner), os.lstat(name, dir_fd=fd)):
+            raise WorktreeError("a directory in it was changed or replaced while it was emptied")
     finally:
         os.close(inner)
     os.rmdir(name, dir_fd=fd)  # refused by the system if something is in it

@@ -1,6 +1,7 @@
 """Test worlds for the core: temporary HOME and GREENLIGHT_HOME, an authorized root with synthetic
 git repositories, and a fail-closed `gh` shim. Nothing reads the caller's HOME, credentials or network."""
 import atexit
+import contextlib
 import json
 import os
 import pathlib
@@ -38,6 +39,11 @@ def contain():
     def look(*_):
         free_now = shutil.disk_usage(tempfile.gettempdir()).free
         if free_now < START - LOST:
+            said = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+            for pid, parent in (map(int, line.split()) for line in said.splitlines()):
+                if parent == os.getpid():  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGTERM)
             raise RuntimeError(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
     signal.signal(signal.SIGALRM, look)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it

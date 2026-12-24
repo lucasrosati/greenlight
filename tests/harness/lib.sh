@@ -23,7 +23,10 @@ safe_path() { [[ "$1" =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "unsafe path for the ha
 safe_path "$ROOT"
 echo "# runner shell: $("$RUNNER_BASH" -c 'echo "$BASH_VERSION"') ($RUNNER_BASH)"
 
-[[ "$(df -Pk "${TMPDIR:-/tmp}" | awk 'NR == 2 { print $4 }')" -gt 6291456 ]] || { echo "not enough room on the disk for the harness: 6 GiB have to be free" >&2; exit 2; }
+room() { # asked at the start, and before each world
+  [[ "$(df -Pk "${TMPDIR:-/tmp}" | awk 'NR == 2 { print $4 }')" -gt 6291456 ]] || { echo "not enough room on the disk for the harness: 6 GiB have to be free" >&2; exit 2; }
+}
+room
 ulimit -c 0; ulimit -f 65536   # no file of a scenario gets larger than 64 MiB (KiB blocks), whatever is wrong with it (docs/testing.md)
 pass=0; fail=0; xfailed=0; RPID=""; RPIDS=(); WORLDS=(); GENV=()
 ok()  { echo "ok   - $1"; pass=$((pass + 1)); }
@@ -83,6 +86,7 @@ genv_vars() {
 genv() { (cd "$W" && exec env -i "${GENV[@]}" "$@"); }
 
 new_world() { # new_world <name> — sets W
+  room
   W="$(mktemp -d "${TMPDIR:-/tmp}/greenlight-harness-$1.XXXXXX")"
   W="$(cd "$W" && pwd -P)"
   WORLDS+=("$W")

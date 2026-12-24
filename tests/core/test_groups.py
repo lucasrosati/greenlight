@@ -74,7 +74,20 @@ class Harmless(unittest.TestCase):
         with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"):
             handler(signal.SIGALRM, None)
         self.assertLessEqual(support.LOST, 16 << 30)
-        self.assertRegex((ROOT / "tests/harness/lib.sh").read_text(), r"(?m)^\[\[ \"\$\(df -Pk .* -gt 6291456 \]\]")
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:  # and whoever writes is stopped, not only whoever waits
+            writes = subprocess.Popen(["/bin/sh", "-c", f"i=0; while [ $i -lt 3000 ]; do head -c 1000 /dev/zero > {d}/$i; i=$((i + 1)); done"])
+            try:
+                while not os.path.exists(f"{d}/20"):
+                    self.assertIsNone(writes.poll())
+                with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"):
+                    handler(signal.SIGALRM, None)
+                self.assertEqual(writes.wait(10), -signal.SIGTERM)
+            finally:
+                writes.kill()
+                writes.wait()
+            self.assertLess(len(os.listdir(d)), 3000)
+        self.assertRegex((ROOT / "tests/harness/lib.sh").read_text(), r"(?m)^room\(\) .*\n.*df -Pk .* -gt 6291456")
+        self.assertEqual((ROOT / "tests/harness/lib.sh").read_text().count("\n  room\n") + (ROOT / "tests/harness/lib.sh").read_text().count("\nroom\n"), 2)  # at the start, and for each world
 
     def test_every_module_that_writes_is_contained(self):
         for name, text in self.code("tests/core").items():
@@ -88,6 +101,8 @@ class Harmless(unittest.TestCase):
                 with self.subTest(name, line=line.strip()[:120]):
                     self.assertNotRegex(line, r"\byes\b(?!( '')? \| head -c \d)(?=( '')?\s*[|>;&])|/dev/u?random")
                     self.assertEqual(line.count("/dev/zero"), len(re.findall(r"head -c \d+ /dev/zero", line)))
+                    for body in re.findall(r"\b(?:while true|while :|until false); do (.*?)done", line):  # a loop without end only waits
+                        self.assertRegex(body, r"^sleep [\d.]+; $")
 
     def test_nobody_is_ended_by_name(self):
         """A name, a pattern or everybody are of others too. The core ends one process at a time, in one place, which looks at who it is."""

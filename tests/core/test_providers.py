@@ -262,6 +262,7 @@ class Attempt(Sessions):
             env = dict(line.partition("=")[::2] for line in (self.worker_home / "env").read_text().splitlines())
             self.assertEqual({k: v for k, v in env.items() if k not in ("_", "SHLVL", "PWD", "OLDPWD", "__CF_USER_TEXT_ENCODING")}, {**self.worker.env, "GREENLIGHT_SESSION": unittest.mock.ANY})  # nothing of Greenlight's own, but the mark
             self.assertRegex(env["GREENLIGHT_SESSION"], rf"^{run_id}\.1\.[0-9a-f]{{32}}$")  # which nobody can have by chance
+            self.assertEqual(json.loads((self.artifacts(run_id) / "1.processes").read_text())["mark"], supervisor.digest(env["GREENLIGHT_SESSION"]))  # nor read there
             for f in self.artifacts(run_id).iterdir():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600, f)
             self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), ["1.end", "1.processes"])  # and nothing of what it was told or printed
@@ -636,6 +637,14 @@ class Limits(Sessions):
             self.assertEqual((a["end"]["reason"], a["end"]["usage"]["quality"]), ("it printed too much", "unknown"))
         self.assertLessEqual(attempts.BYTES, 8 << 20)
 
+    def test_how_much_of_it_is_read(self):
+        """One byte more than may be printed, of both together, and only to know that there is more."""
+        says = self.tmp / "read"
+        counts = f"import os; real, me = os.read, os.getpid(); supervisor.os.read = lambda fd, n: (lambda part: (n in (4096, 1 << 20) or os.getpid() != me or open('{says}', 'a').write(str(len(part)) + ' '), part)[1])(real(fd, n))"
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), self.supervised_with(counts):
+            self.do(h, run_id, 1, "(yes | head -c 3000000 >&2) & yes | head -c 3000000; wait")
+            self.assertEqual(sum(map(int, says.read_text().split())), 100_001)
+
     def test_what_it_takes_to_read_an_answer(self):
         """The most memory is for one that is made for it: a list of lists. It is a multiple of what may be printed, and nothing else has a part in it."""
         for provider, text in (("claude", "[" + "[]," * 33_000 + "[]]"), ("codex", '{"type":""}\n' * 8_300)):
@@ -673,6 +682,21 @@ class Limits(Sessions):
                 self.assertFalse((self.worker_home / "argv").exists())
                 self.assertEqual(self.run_(run_id)["state"], "active")
                 h.release(run_id, "abandoned")
+
+    def test_a_disk_that_nobody_named(self):
+        """Without a TMPDIR everybody writes in /tmp, which can be another disk."""
+        self.assertNotIn("TMPDIR", self.worker.env)
+        slash_tmp = os.stat("/tmp").st_dev, os.stat("/tmp").st_ino
+
+        def free(place):
+            st = os.fstat(place) if isinstance(place, int) else os.stat(place)
+            return 0 if (st.st_dev, st.st_ino) == slash_tmp else 9 << 30
+        with self.working() as (h, run_id, _):
+            with unittest.mock.patch.object(statefiles, "free", free), self.refused("the disk has no room", attempts.Deferred):
+                self.do(h, run_id)
+            with self.supervised_with(f"import os; supervisor.statefiles.free = lambda fd: 0 if (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == {slash_tmp} else 9 << 30"):
+                self.assertEqual(self.do(h, run_id)[1]["end"]["reason"], "the disk was getting full")
+            self.assertFalse((self.worker_home / "argv").exists())
 
     def test_the_disk_gets_full_before_it_begins(self):
         """LOAD_CHECK, the worktree and the approvals take their time. It is asked for once more, right before, and the supervisor does so where it is."""
@@ -852,7 +876,7 @@ class Children(Sessions):
     def test_a_supervisor_that_fails(self):
         """It ends the session before it goes, and says nothing of its end."""
         with self.working() as (h, run_id, _):
-            with self.supervised_with("real, looks = supervisor.born, []; supervisor.born = lambda now: looks.append(1) or (real(now) if len(looks) < 4 else {}['a mistake'])"), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+            with self.supervised_with("real, looks = supervisor.follow, []; supervisor.follow = lambda *a: looks.append(1) or (real(*a) if len(looks) < 4 else {}['a mistake'])"), self.assertRaisesRegex(leases.Alive, "a person has to look"):
                 self.do(h, run_id, 1, self.WORK)
             self.gone(self.pid())
 
@@ -1100,7 +1124,7 @@ class Children(Sessions):
         known = self.artifacts(run_id) / "1.processes"
         text = known.read_text()
         good = json.loads(text)
-        others = ({"boot": 5}, {"boot": None}, {"over": 1}, {"over": "true"}, {"mark": None}, {"unique": ["x"]}, {"before": 1}, {"more": 1}, {"pids": {"10": 5}}, {"pids": []}, {"sessions": {"10": "x"}}, {"sessions": {"10": ["x", True]}}, {"sessions": {"10": ["x"]}})  # one of them could be taken for a proof
+        others = ({"boot": 5}, {"boot": None}, {"over": 1}, {"over": "true"}, {"mark": None}, {"unique": ["x"]}, {"before": 1}, {"more": 1}, {"pids": {"10": 5}}, {"pids": []}, {"sessions": {"10": ["x"]}}, {"sessions": {"10": 7}}, {"sessions": []})  # one of them could be taken for a proof
         for bad in ("", "{}", "[]", text.replace('"pids": {"', '"pids": {"x'), text + "x", *(json.dumps({**good, **other}) for other in others), json.dumps(without(good, "before"))):
             with self.subTest(bad), self.nothing():
                 known.write_text(bad)
@@ -1136,86 +1160,47 @@ class Children(Sessions):
 class Supervisor(unittest.TestCase):
     """Who belongs to a provider, on tables that the test writes."""
 
-    def follow(self, known, now, parent=None, **sessions):
-        now = {p: (*row, None, None)[:5] for p, row in now.items()}
-        found = supervisor.follow({"pids": known, "sessions": {int(s[1:]): [when, 0] for s, when in sessions.items()}, "unique": [], "before": [], "mark": "nobody"}, now, parent)
-        self.assertEqual((found.pop("mark"), found.pop("unique"), found.pop("before")), ("nobody", [], []))
-        return {"pids": found["pids"], "sessions": {s: when for s, (when, _) in found["sessions"].items()}}
+    def follow(self, pids, now, parent=None, sessions=None, unique=(), before=()):
+        found = supervisor.follow({"pids": pids, "sessions": sessions or {}, "unique": list(unique), "before": list(before), "mark": "nobody"}, now, parent)
+        self.assertEqual(found.pop("mark"), "nobody")
+        return found
 
-    def test_who_belongs_to_it(self):
-        now = {1: (0, 1, "a"), 10: (1, 10, "b"), 11: (10, 10, "c"), 12: (11, 12, "d"), 13: (1, 12, "e"), 20: (1, 20, "f"), 21: (20, 21, "g")}
-        self.assertEqual(self.follow({10: "b"}, now), {"pids": {10: "b", 11: "c", 12: "d", 13: "e"}, "sessions": {10: "b", 12: "d"}})  # 13: its parent is gone, and its session tells whose it was
-        self.assertEqual(self.follow({10: "another time"}, now), {"pids": {}, "sessions": {}})  # the number was used again
-        self.assertEqual(self.follow({99: "z"}, now), {"pids": {}, "sessions": {}})
-        self.assertEqual(self.follow({99: "z"}, now, s12="d"), {"pids": {12: "d", 13: "e"}, "sessions": {12: "d"}})
-        self.assertEqual(self.follow({99: "z"}, now, s12="another time"), {"pids": {}, "sessions": {}})  # that number began another session
-        self.assertEqual(self.follow({99: "z"}, now, s77="z"), {"pids": {}, "sessions": {77: "z"}})  # nobody is seen in it now, and somebody can be at the next look
-        orphan = {13: (1, 12, "e")}  # whoever began the session has ended
-        self.assertEqual(self.follow({}, orphan, s12="d"), {"pids": {13: "e"}, "sessions": {12: "d"}})
-        self.assertEqual(self.follow({13: "e"}, {**orphan, 14: (1, 12, "h")}), {"pids": {13: "e"}, "sessions": {}})  # nobody knows who began it: 14 can be of somebody else
-        self.assertEqual(self.follow({21: "g"}, {**now, 21: (1, 20, "g")}), {"pids": {21: "g"}, "sessions": {}})  # in a session of somebody else
-        self.assertEqual(self.follow({}, now, parent=20), {"pids": {21: "g"}, "sessions": {21: "g"}})
+    def test_who_belongs_to_it_on_linux(self):
+        """The child of one that does, and whoever the supervisor has adopted. A session is only a number there."""
+        now = {p: (*row, None, None) for p, row in {1: (0, 1, "a"), 10: (9, 10, "b"), 11: (10, 10, "c"), 12: (11, 12, "d"), 13: (1, 12, "e"), 14: (9, 14, "h"), 20: (1, 20, "f"), 21: (20, 21, "g")}.items()}
+        still = {p: row[2] for p, row in now.items()}
+        with unittest.mock.patch.object(supervisor, "_who", still.get):
+            self.assertEqual(self.follow({10: "b"}, now, 9), {"pids": {10: "b", 11: "c", 12: "d", 14: "h"}, "sessions": {}, "unique": [], "before": []})
+            self.assertEqual(self.follow({10: "another time"}, now)["pids"], {})  # the number was used again
+            self.assertEqual(self.follow({99: "z"}, now)["pids"], {})
+            still[11] = "somebody else"  # it ended after its turn, and its number was given again before the turn of 12: whose child is that?
+            self.assertEqual(self.follow({10: "b"}, now)["pids"], {10: "b", 11: "c"})
 
-    def test_a_session_where_nobody_is_seen_any_more(self):
-        """Its number can be of a session of somebody else after a while. So it is forgotten at the second look that shows nobody in it."""
-        known, looks = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "before": [], "mark": "nobody"}, []
-        others = {5: (1, 5, "a", None, None)}
-        for now in (others, {**others, 11: (1, 10, "c", None, None)}, others, others, {**others, 11: (1, 10, "z", None, None)}):  # nobody; one of its own; nobody, twice; and then a session of somebody else, whose leader is gone too
-            known = supervisor.follow(known, now)
-            looks.append((known["pids"], sorted(known["sessions"])))
-        self.assertEqual(looks, [({}, [10]), ({11: "c"}, [10]), ({}, [10]), ({}, []), ({}, [])])
-        unsaid = {**others, 12: (1, None, "d", None, None)}  # it can be in any session, so this look does not count
-        known = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "before": [], "mark": "nobody"}
-        for _ in range(4):
-            known = supervisor.follow(known, unsaid)
-        self.assertEqual(sorted(known["sessions"]), [10])
+    def test_who_belongs_to_it_on_macos(self):
+        """Whoever was started by one that does, whatever became of that one, and whoever is in a session that one of them began."""
+        now = {1: (0, 1, "1", 1, 0), 10: (1, 10, "100", 100, 7), 11: (10, 10, "101", 101, 100), 12: (1, 12, "102", 102, 101), 13: (1, 12, "103", 103, 90), 20: (1, 20, "104", 104, 7), 21: (10, 21, "105", 105, 99)}
+        with unittest.mock.patch.object(supervisor, "_who", side_effect=AssertionError):
+            self.assertEqual(self.follow({10: "100"}, now), {"pids": {10: "100", 11: "101", 12: "102", 13: "103"}, "sessions": {10: "100", 12: "102"}, "unique": [100, 101, 102, 103], "before": []})  # 21 has the number of its parent only
+            self.assertEqual(self.follow({10: "99"}, now)["pids"], {})
+            now = {11: (1, 11, "101", 101, 100), 12: (1, 12, "102", 102, 101), 13: (1, 13, "103", 103, 99), 14: (1, 14, "104", 104, 98)}  # 100 has ended
+            self.assertEqual(self.follow({10: "100"}, now, unique=[100], before=[98]), {"pids": {11: "101", 12: "102", 14: "104"}, "sessions": {11: "101", 12: "102", 14: "104"}, "unique": [101, 102, 104], "before": [100]})
 
-    def test_who_started_it(self):
-        """macOS remembers that of every process, also when the one that did is gone: then one look that showed it is enough."""
-        now = {10: (1, 10, "b", 100, 1)}
-        known = supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [], "before": [], "mark": "nobody"}, now)
-        self.assertEqual(known["unique"], [100])
-        now = {11: (1, 11, "c", 101, 100), 12: (1, 12, "d", 102, 101), 13: (1, 13, "e", 103, 99), 14: (1, 14, "f", None, None)}  # 10 has ended. 12 comes from 11
-        known = supervisor.follow(known, now)
-        self.assertEqual((known["pids"], known["unique"]), ({11: "c", 12: "d"}, [101, 102]))
-        gone = {5: (1, 5, "x", 50, 1)}
-        known = supervisor.follow(supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [100], "before": [], "mark": "nobody"}, gone), {**gone, 15: (1, 15, "g", 105, 100)})
-        self.assertEqual(known["pids"], {15: "g"})  # it began after the list of a look was made, and its parent ended before its turn came
-        code = self.start  # and the provider itself is known from the beginning: it can have ended at the first look
+    def test_a_session_whose_number_can_be_of_somebody_else(self):
+        """The one who began it has ended. Its number is only given again after all the others, and each process knows how many began before it."""
+        round_ = supervisor.ROUND
+        self.assertLess(round_, 99_999 - 10_000)  # of macOS, and as many as can be in use
+        now = {11: (1, 10, str(99 + round_), 99 + round_, 7), 12: (1, 10, str(100 + round_), 100 + round_, 7)}
+        self.assertEqual(self.follow({}, now, sessions={10: "100"})["pids"], {11: str(99 + round_)})
+        self.assertEqual(self.follow({}, now)["pids"], {})  # nobody of the run began it
+
+    def test_the_provider_is_known_from_the_beginning(self):
+        """It can have ended at the first look."""
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        first = "seen, real = [], supervisor.follow; supervisor.follow = lambda known, *a: seen.append(known) or real(known, *a); supervisor.write, real_write = lambda path, value: path.endswith('.end') and real_write(path + '.first', seen[0]['unique']) or real_write(path, value), supervisor.write"
-        self.assertEqual(code(tmp / "a", where, change=first).wait(20), 0)
-        self.assertEqual(len(json.loads((tmp / "a.end.first").read_text())), 0 if supervisor.LINUX else 1)
-
-    def test_numbers_that_came_round(self):
-        """So many processes began between two looks that a number can be of somebody else: neither a parent nor a session says anything then. Who it is does, and who started it."""
-        now = {10: (1, 10, "b", 100, 1), 11: (10, 1, "c", 101, 7), 12: (1, 10, "d", 102, 7), 13: (1, 20, "e", 103, 7), 14: (1, 14, "f", 104, 100), 15: (9, 15, "g", 105, 7)}
-        known = {"pids": {10: "b"}, "sessions": {20: ["z", 0]}, "unique": [100], "before": [], "mark": "nobody"}
-        self.assertEqual(set(supervisor.follow(known, now, 9)["pids"]), {10, 11, 12, 13, 14, 15})
-        found = supervisor.follow(known, now, 9, fresh=False)
-        self.assertEqual((set(found["pids"]), set(found["sessions"])), ({10, 14, 15}, {10, 14, 15}))  # 9 is the supervisor itself, and still there
-
-    def test_how_many_began(self):
-        before = supervisor.born(supervisor.table())
-        for _ in range(3):
-            subprocess.run(["/usr/bin/true"], check=True)
-        child = subprocess.Popen(["/bin/sleep", "5"])
-        self.addCleanup(child.wait)
-        self.addCleanup(child.kill)
-        self.assertGreaterEqual(supervisor.born(supervisor.table()) - before, 4)
-        self.assertGreater(supervisor.ROUND, 10_000)
-
-    def test_a_session_in_which_the_numbers_came_round(self):
-        """It goes on, and nobody says at its end that nothing is left."""
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
-        where = os.open(tmp, os.O_RDONLY)
-        self.addCleanup(os.close, where)
-        for name, counts, sure in (("a", "0, 10, 20, 30, 40", True), ("b", "0, 10, 20, supervisor.ROUND + 10, supervisor.ROUND + 20", False), ("c", "0, supervisor.ROUND // 2 + 1, supervisor.ROUND + 1, supervisor.ROUND + 1, supervisor.ROUND + 1", False)):
-            with self.subTest(name):
-                self.assertEqual(self.start(tmp / name, where, change=f"counts = [{counts}]; supervisor.born = lambda _: counts.pop(0) if len(counts) > 1 else counts[0]", argv=["/bin/sleep", "2.2"]).wait(20), 0)
-                self.assertEqual((json.loads((tmp / f"{name}.end").read_text())["why"], json.loads((tmp / f"{name}.processes").read_text())["over"]), ("exited", sure))
+        first = "seen, real = [], supervisor.follow; supervisor.follow = lambda known, *a: seen.append(known) or real(known, *a); supervisor.write, real_write = lambda path, value: path.endswith('.end') and real_write(path + '.first', [len(seen[0][what]) for what in ('pids', 'unique', 'sessions')]) or real_write(path, value), supervisor.write"
+        self.assertEqual(self.start(tmp / "a", where, change=first).wait(20), 0)
+        self.assertEqual(json.loads((tmp / "a.end.first").read_text()), [1, 0, 0] if supervisor.LINUX else [1, 1, 1])
 
     @unittest.skipIf(supervisor.LINUX, "there all of it is in one file")
     def test_somebody_new_of_whom_nothing_is_said(self):
@@ -1229,11 +1214,11 @@ class Supervisor(unittest.TestCase):
             self.assertEqual(json.loads((tmp / f"{name}.processes").read_text())["over"], sure)
 
     def test_the_system_itself_never_belongs_to_it(self):
-        now = {0: (0, 0, "x", 1, 1), 1: (0, 1, "a", 1, 1), 10: (1, 10, "b", 100, 1), 20: (1, 0, "y", 101, 2), 21: (1, 1, "z", 102, 2)}
-        for known in ({"pids": {1: "a", 0: "x", 10: "b"}, "sessions": {}}, {"pids": {10: "b"}, "sessions": {0: ["x", 0], 1: ["a", 0]}}):
-            self.assertEqual(supervisor.follow({**known, "unique": [1], "before": [], "mark": "nobody"}, {k: v for k, v in now.items()})["pids"], {10: "b"})
+        now = {0: (0, 0, "0", 1, 1), 1: (0, 1, "1", 1, 1), 10: (1, 10, "100", 100, 1), 20: (1, 0, "101", 101, 2), 21: (1, 1, "102", 102, 2)}
+        for known in ({"pids": {1: "1", 0: "0", 10: "100"}, "unique": [1]}, {"pids": {10: "100"}, "unique": [1], "sessions": {0: "0", 1: "1"}}):
+            self.assertEqual(self.follow(now=now, **known)["pids"], {10: "100"})
         with unittest.mock.patch.object(supervisor, "marked", lambda p, _: p < 11):
-            self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "before": [], "mark": "x"}, now)["pids"], {10: "b"})
+            self.assertEqual(self.follow({}, now)["pids"], {10: "100"})
 
     def test_one_process_and_no_other_is_ended(self):
         """By its number and by who it is. The kernel is asked for that one: when it is gone meanwhile, whoever has its number now gets nothing."""
@@ -1303,11 +1288,6 @@ class Supervisor(unittest.TestCase):
         end = json.loads((tmp / "b.end").read_text())
         self.assertEqual((end["why"], end["exit"], json.loads((tmp / "b.processes").read_text())["over"]), ("not-seen", -signal.SIGTERM, supervisor.LINUX))  # on Linux, that it has no child left is a proof
 
-        """It is still in the one of whoever looks, who is not one of them. And its own is not forgotten: it can have ended at the next look."""
-        found = self.follow({10: "b"}, {10: (5, 5, "b"), 5: (1, 5, "a")}, s10="b")
-        self.assertEqual(found, {"pids": {10: "b"}, "sessions": {10: "b"}})
-        self.assertEqual(self.follow(found["pids"], {11: (1, 10, "c"), 5: (1, 5, "a")}, s10="b"), {"pids": {11: "c"}, "sessions": {10: "b"}})
-
     def test_the_table_of_this_computer(self):
         child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, start_new_session=True)
         try:
@@ -1340,12 +1320,15 @@ class Supervisor(unittest.TestCase):
             self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
         with unittest.mock.patch.object(supervisor.os, "getsid", lambda pid, real=os.getsid: real(pid) if pid != me else os.kill(2 ** 22 + 1, 0)):
             self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
+        with unittest.mock.patch.object(supervisor, "_unique", lambda pid: (None, None, None) if pid == me else real(pid)), unittest.mock.patch.object(supervisor, "_sysctl", lambda _: None):  # that it failed is not that it is gone
+            self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
+        self.assertIsNone(supervisor._sysctl(b"no.such.name"))
+        self.assertEqual(supervisor._sysctl((1, 14, 1, 2 ** 22 + 1)), b"")
 
     def test_one_of_which_nothing_is_said_stays(self):
         """It is not taken for gone, and not for one that could be ended."""
-        known = {"pids": {10: "b"}, "sessions": {10: ["b", 0]}, "unique": [100], "before": [], "mark": "nobody"}
-        now = supervisor.follow(known, {10: (None, None, None, None, None)})
-        self.assertEqual((now["pids"], now["sessions"], now["unique"]), ({10: "b"}, {10: ["b", 0]}, [100]))
+        now = self.follow({10: "100"}, {10: (None,) * 5}, sessions={10: "100"}, unique=[100], before=[90])
+        self.assertEqual(now, {"pids": {10: "100"}, "sessions": {10: "100"}, "unique": [100], "before": [90]})
 
     def test_a_mark(self):
         """It goes from a process to what it starts, whatever became of everybody between them."""
@@ -1357,15 +1340,15 @@ class Supervisor(unittest.TestCase):
             p.stdout.readline()
             return p.pid
         ours, others, none, empty = start(A="1", GREENLIGHT_SESSION=its, Z="1"), start(GREENLIGHT_SESSION=f"{its}0"), start(A=f"GREENLIGHT_SESSION={its}"), start()
-        self.assertEqual([supervisor.marked(p, its) for p in (ours, others, none, empty, 1, 2 ** 22 + 1)], [True, False, False, False, False, False])  # an argument is no mark
+        self.assertEqual([supervisor.marked(p, supervisor.digest(its)) for p in (ours, others, none, empty, 1, 2 ** 22 + 1)], [True, False, False, False, False, False])  # an argument is no mark
         now = supervisor.table()
-        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "before": [], "mark": its}, now)["pids"], {ours: now[ours][2]})
+        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "before": [], "mark": supervisor.digest(its)}, now)["pids"], {ours: now[ours][2]})
 
     def test_the_computer_was_started_again(self):
         """Then nobody of before is left, whoever has those numbers now."""
         self.assertEqual(supervisor.boot(), supervisor.boot())
         mine = f"x{os.getpid()}"
-        me = {"boot": supervisor.boot(), "mark": mine, "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "before": [], "over": False}
+        me = {"boot": supervisor.boot(), "mark": supervisor.digest(mine), "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "before": [], "over": False}
         self.assertIn(os.getpid(), supervisor.left(me))
         self.assertFalse(supervisor.proved(me))
         for proof in ({"boot": "another"}, {"over": True}):
