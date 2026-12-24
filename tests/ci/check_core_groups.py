@@ -30,21 +30,21 @@ def found_in(path):
     return list(written(ast.parse(path.read_bytes()), path.stem))
 
 
-def problems(workflow, tests=ROOT / "tests") -> list[str]:
+def problems(workflow, root=ROOT) -> list[str]:
     out, now = [], hashlib.sha256(LISTS.sub(r"\1", workflow).encode()).hexdigest()
     if now != REVIEWED:
         out.append(f"the workflow is not the one that was looked at with this guard. Look at whether every job, step and test still runs, and whose failure counts. Then REVIEWED is {now}")
     files = {n: names.split() for _, n, names in LISTS.findall(workflow)}
     out += [f"group {n} has no files" for n, names in files.items() if not names]  # unittest without a name can pass without a test
-    suite = {p.stem for p in (tests / "core").glob("test_*.py") if p.stem.isidentifier()}
+    suite = {p.stem for p in (root / "tests/core").glob("test_*.py") if p.stem.isidentifier()}
     named = collections.Counter(n for names in files.values() for n in names)
     out += [f"{n} is in no group" for n in sorted(suite - set(named))]
     out += [f"{n} is in the groups {times} times" for n, times in named.items() if times > 1]
     out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
-    code = {p: found_in(p) if p.suffix == ".py" else [] for p in sorted(tests.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
-    known = {tests / f"core/{n}.py" for n in suite}
+    code = {p: found_in(p) if p.suffix == ".py" else [] for p in sorted([*(root / "core").rglob("*"), *(root / "tests").rglob("*")]) if p.is_file() and "__pycache__" not in p.parts}
+    known = {root / f"tests/core/{n}.py" for n in suite}
     out += [f"{p.stem} has no test" for p in code if p in known and not code[p]]
-    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in known and (code[p] or p.name.lower().startswith("test"))]
+    return out + [f"{p.relative_to(root)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in known and (code[p] or p.name.lower().startswith("test"))]
 
 
 if __name__ == "__main__":
