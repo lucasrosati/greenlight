@@ -41,7 +41,7 @@ Each has its `checkpoint.written` event, as §9.2 wants. That is the only kind i
 
 The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them: nothing is verified yet), how each attempt ended, what the last one used, and who had the lease.
 
-**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were last found in force are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
+**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were found for the last attempt (for the claim, if there is none) are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
 
 What is not committed is there as counts and two digests:
 
@@ -85,5 +85,7 @@ All checkpoints of a run are read together, and used only if everything adds up:
 ## Limits
 
 - Whoever can write in the database can write a chain that adds up. A worker must not be able to: that is what [ADR-0009](adr/0009-controller-and-workers-are-separate-identities.md) and #47 are for. Even then such a chain gives no approval; it could make a run skip an implementation, and what would be verified is what is in the worktree.
+- Between the look that shows that nothing is left of a session and the clock there can be a few milliseconds. What somebody changes in them counts as work of the session.
+- When git fails, it does not say why. Greenlight then reads its files itself, and only if that works is it held against what is there.
 - An interruption is written down when the run goes on, and not when it happens: nobody is there then. Of two that followed each other with nothing in between, the last one has a checkpoint.
 - A run that was claimed by a version before B4 has no criteria on record, and cannot have a checkpoint. There is none outside of tests.

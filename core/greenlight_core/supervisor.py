@@ -428,6 +428,7 @@ def supervise(job):
                 now = table()
             except (OSError, ValueError):
                 now = None
+            seen = time.time_ns()  # right after the look, and not before: until then the provider can write
             with contextlib.suppress(BlockingIOError):
                 asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
             try:
@@ -444,7 +445,7 @@ def supervise(job):
             if now is not None or own and childless:
                 known, looked = follow(known, now or {}, own, ever), moment
                 empty = 0 if known["pids"] or doubtful(known, now or {}, strangers) else empty + 1
-                gone = time.time_ns() if empty == 1 else gone  # the first of the looks that prove it: what is changed from here on is of somebody else
+                gone = seen if empty == 1 else gone  # the first of the looks that prove it: what is changed from here on is of somebody else
             if known != written:
                 try:
                     written = write_down()

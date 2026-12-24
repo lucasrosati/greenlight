@@ -103,7 +103,9 @@ class Written(Runs):
         """A provider can say that it is done when there is nothing, or when its work is where nobody will look for it."""
         for what, does in {"nothing changed": ("true",), "only an ignored file": ("echo x > a.log",), "it failed": (WORK, "exit 3"), "on another branch": ("git checkout -q -b other", WORK, COMMIT), "on another branch, not committed": ("git checkout -q -b other", WORK), "on no branch": ("git checkout -q --detach", WORK),
                            "its settings were changed": (WORK, "git config core.pager x"), "another repository in it": ("git init -q inner", "echo x > inner/x"),
-                           "another repository in it, staged": INNER, "another repository in it, committed": (*INNER, "git commit -q -m x")}.items():
+                           "another repository in it, staged": INNER, "another repository in it, committed": (*INNER, "git commit -q -m x"),
+                           "one that is ignored, staged": ("mkdir a.log; git init -q a.log/inner; git -C a.log/inner commit -q --allow-empty -m x", WORK, "git add -f a.log/inner 2>/dev/null"),
+                           "its objects cannot be read": (WORK, "find .git/objects -type f -exec chmod 000 {} +"), "its objects are gone": (WORK, "rm -r .git/objects/pack .git/objects/??; mkdir .git/objects/pack")}.items():
             with self.subTest(what), self.working() as (h, run_id, _):
                 a = self.implement(h, run_id, *does)
                 self.assertEqual(self.kept(h, run_id), [])
@@ -172,6 +174,15 @@ class Written(Runs):
                     self.next(h, run_id)
                 with unittest.mock.patch.object(statefiles, "free", lambda _: 0), self.nothing(), self.assertRaises(worktrees.Unavailable):
                     self.next(h, run_id)
+                for what in ("a full disk", "an object that cannot be read"):  # git fails, and only says that
+                    git = self.tmp / "git-that-fails"
+                    git.write_text("#!/bin/sh\nexit 128\n")
+                    git.chmod(0o755)
+                    broken_ = unittest.mock.patch.object(statefiles, "free", side_effect=lambda _, left=[1 << 40]: left.pop() if left else 0) if what == "a full disk" else unittest.mock.patch.object(worktrees, "_inventory", side_effect=OSError(5, "I/O"))
+                    real_git = worktrees._git
+                    with broken_, unittest.mock.patch.object(worktrees, "_git", lambda h_, where, args, env, *a, **kw: real_git(h_, where, args, {**env, **({"GREENLIGHT_GIT": str(git)} if args[0] == "status" else {})}, *a, **kw)):
+                        with self.nothing(), self.assertRaises(worktrees.Unavailable):
+                            self.next(h, run_id)
                 self.assertEqual(attempts.of(h.store.db, run_id)[0]["end"], None)
                 self.assertEqual(self.next(h, run_id)["next"], "verify")
                 h.release(run_id, "abandoned")
@@ -578,6 +589,20 @@ class Resume(Runs):
                 with self.nothing(), self.assertRaisesRegex(registry.Conflict, "attempt 1 implemented it"):
                     self.implement(h, run_id, "echo x >> $HOME/times", number=2)
         self.assertEqual((self.worker_home / "times").read_text(), "x\n")
+
+    def test_somebody_puts_it_back_while_the_next_attempt_is_prepared(self):
+        """AC6: it was stale when the attempt was asked for, and is not when the session would begin."""
+        run_id = self.crashed("echo x >> $HOME/times", WORK)
+        file = self.place(run_id) / "code/a.txt"
+        file.write_text("by hand\n")
+        with self.at("web") as h:
+            self.assertEqual(self.next(h, run_id)["next"], "implement")
+            with unittest.mock.patch.dict(self.env, LOAD_CHECK=self.program("restores", f"echo changed > {file}")), self.assertRaisesRegex(registry.Conflict, "attempt 1 implemented it"):
+                self.implement(h, run_id, "echo x >> $HOME/times", number=2)
+            self.assertEqual((len(attempts.of(h.store.db, run_id)), self.next(h, run_id)["next"]), (1, "verify"))
+        self.assertEqual((self.worker_home / "times").read_text(), "x\n")
+
+    program = test_providers.Limits.program
 
     def test_a_checkpoint_that_is_stale(self):
         """AC6, AC7: somebody changed the work after it was written down. It proves nothing any more, and what they did stays."""

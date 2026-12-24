@@ -36,8 +36,16 @@ class Unavailable(WorktreeError):
     """It could not be looked at now, because of this computer and not of what is in it. So nothing is known of it, and it can be asked again."""
 
 
-def _unexamined(e) -> WorktreeError:
-    return (Unavailable if statefiles.of_the_computer(e) else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
+def _unexamined(e, where) -> WorktreeError:
+    """What to say of a worktree when something failed while it was looked at. git only says that it failed. So before that is held against what is there, everything that it reads is read here."""
+    computer = statefiles.of_the_computer(e)
+    if isinstance(e, gitio.GitError) and not computer:
+        try:
+            computer = statefiles.free(where) < 4 * LISTING
+            _inventory(where / ".git")
+        except OSError as its:
+            computer = statefiles.of_the_computer(its)
+    return (Unavailable if computer else WorktreeError)(f"the worktree cannot be examined ({_why(e)})")
 
 
 def _why(e) -> str:
@@ -97,7 +105,7 @@ def _identity(where, env) -> str:
         others = "\0".join(sorted(s for s in settings if not s.startswith(("user.name\n", "user.email\n"))))
         return f"{os.lstat(where).st_ino} {hashlib.sha256(others.encode('utf-8', 'surrogateescape')).hexdigest()}"
     except (paths.PathError, *_FAILURES) as e:
-        raise _unexamined(e) from None
+        raise _unexamined(e, where) from None
 
 
 def _about(fd) -> bytes:
@@ -267,7 +275,7 @@ def _look(h, run, env) -> tuple[dict, tuple]:
     except WorktreeError:
         raise
     except _FAILURES as e:
-        raise _unexamined(e) from None
+        raise _unexamined(e, where) from None
 
 
 _GONE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
@@ -341,13 +349,13 @@ def evidence(h, run, env) -> Evidence:
         own = _git(h, where, ["rev-parse", "--symbolic-full-name", "HEAD"], env).decode("utf-8", "replace").strip() == f"refs/heads/{branch(run)}"
         changed, added = _files(entries, staged)
         with _held(where) as fd:
-            inner = {n: _listed(fd, n) for n in submodules}
+            inner = {n: _listed(fd, n) for n in sorted({*submodules, *(n for line, n in zip(staged[::2], staged[1::2]) if line.split()[1] == b"160000")})}
             if any(n.endswith(b"/") for n in added) or any(inner.values()):
                 raise WorktreeError("there is another repository in it")  # git does not say what changes in there
             tracked = b"".join(b"%s %s %s\n" % (n, *_inside(fd, n)) for n in changed) + b"\0" + b"\0".join(staged)
             new = [(n, *_inside(fd, n)) for n in added]
     except _FAILURES as e:
-        raise _unexamined(e) from None
+        raise _unexamined(e, where) from None
     git = {**base.git, "head_sha": None if seen["head"] == run["base_commit"] else seen["head"],
            "uncommitted": {"diff_sha256": _digest_of(tracked) if changed else None, "untracked_sha256": _digest_of(b"".join(b"%s %s\n" % (n, inside) for n, _, inside in new)) if added else None,
                            "changed_files": len(changed), "untracked_files": len(added)}}
@@ -360,7 +368,7 @@ def changed_after(h, run, moment) -> bool:
     try:
         return max(os.lstat(where).st_ctime_ns, *(changed for _, changed, _ in _inventory(where, inside=False).values())) > moment
     except OSError as e:
-        raise _unexamined(e) from None
+        raise _unexamined(e, where) from None
 
 
 def ready(h, run) -> bool:

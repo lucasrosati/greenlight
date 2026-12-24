@@ -242,7 +242,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   classification         TEXT NOT NULL,
   project_approval       TEXT NOT NULL,
   ticket_approval        TEXT NOT NULL,
-  ledger_commit          TEXT NOT NULL,  -- where both were last found in force
+  ledger_commit          TEXT NOT NULL,  -- where both were found for the last attempt, or for the claim if there is none
   fingerprint            TEXT NOT NULL,  -- of the worktree, with what the contract has no field for either
   record_json            TEXT NOT NULL,
   recorded_at            TEXT NOT NULL,

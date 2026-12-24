@@ -158,8 +158,6 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
         raise ValueError(f"the next attempt of {run_id} is number {len(made) + 1}")
     h.quiet(run_id)
     run = h.at_work(run_id)
-    if made and checkpoints.implements(made[-1]) and checkpoints.holds(h, run, made, checkpoints.observed(h, run, env)):
-        raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
     return "ended", _session(h, run, number, prompt, prompt_hash, env)
 
 
@@ -182,6 +180,9 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
         commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
+        made = of(h.store.db, run_id)
+        if made and checkpoints.implements(made[-1]) and checkpoints.holds(h, run, made, checkpoints.observed(h, run, env)):  # as late as this: somebody can have put it back meanwhile
+            raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():
