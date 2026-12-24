@@ -15,7 +15,7 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-REVIEWED = "9b07c56270f5d2170c3ba9f46630b23b674f1bb130b432344d0e303edb7f08f1"  # of the workflow without its lists
+REVIEWED = "f9af917474a0e8da453d641827f2b195057f5932929b7d4e5dd9b1f140ef9a6c"  # of the workflow without its lists
 LISTS = re.compile(r"^( +- group: (\d+)\n +modules:)(.*)$", re.M)
 
 

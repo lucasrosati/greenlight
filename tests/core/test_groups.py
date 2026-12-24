@@ -100,19 +100,21 @@ class Groups(unittest.TestCase):
             "test_a_.T.test_it is there 1 times and runs 2 times", "test_copy_.T.test_it is there 2 times and runs 1 times", "test_deep_.T.test_that.test_it is there 1 times and runs 0 times", "test_directory_.T.test_it is there 1 times and runs 0 times",
             "test_function_.test_it is there 1 times and runs 0 times", "test_heir_.U.test_it is there 0 times and runs 1 times", "test_helper_.helper.V.test_it is there 1 times and runs 0 times", "test_hook_.load_tests is there 1 times and runs 0 times", "test_no_case_.T.test_it is there 1 times and runs 0 times", "test_system_.T.test_it is there 1 times and runs 0 times"])
 
-    def test_a_skipped_test_is_no_success(self):
-        """unittest says OK for it. If nobody looked, a test could be skipped on both systems, for something that neither machine has."""
-        text = "import unittest\nclass T(unittest.TestCase):\n    def test_it(self): {}\n"
-        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
-            for what, body, more, code in (
-                    ("it runs", "...", (), 0), ("it fails", "self.fail()", (), 1), ("it is skipped", "self.skipTest('nothing here')", (), 1), ("a part of it is skipped", "\n        with self.subTest(1): self.skipTest('nothing here')", (), 1),
-                    ("nobody waits for it", "...", ("async",), 1), ("it has a yield", "yield", (), 1), ("the class has a method of its own called run", "...\n    def run(self, check=True): ...\nclass U(unittest.TestCase):\n    def test_it(self): ...", (), 1), ("it is known to fail", "self.fail()", ("known",), 1), ("the file ends the program", "...\nraise SystemExit(0)", (), 1), ("an option", "...", ("-k", "test_it"), 1)):
-                with self.subTest(what):
-                    (pathlib.Path(d) / "test_it_.py").write_text(text.format(body).replace("    def", {("async",): "    async def", ("known",): "    @unittest.expectedFailure\n    def"}.get(more, "    def")))
-                    p = subprocess.run([support.PYTHON, "-B", "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_", *(more if more[:1] == ("-k",) else ())], cwd=ROOT, env={"PYTHONPATH": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-                    self.assertEqual((p.returncode, "test_it_.T.test_it" in p.stdout), (code, "skipped" in what), p.stderr)
-            p = subprocess.run([support.PYTHON, "-B", "tests/ci/run_core_group.py"], cwd=ROOT, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-            self.assertEqual(p.returncode, 1, "nothing ran")
+    def test_the_step_that_runs_a_group(self):
+        """As CI runs it. unittest says OK for a skipped test, and nothing at all for one that does not begin; and a program that a test ends has no failures to tell of."""
+        step, it = re.search(r"run: (.*run_core_group\.py .*)$", CI, re.M)[1], "    def test_it(self): "
+        for what, body, said in (
+                ("it runs", it + "...", None), ("it fails", it + "self.fail()", "FAILED"), ("it is skipped", it + "self.skipTest('')", "test_it_.T.test_it was skipped"), ("a part of it is skipped", it + "\n        with self.subTest(1): self.skipTest('')", "test_it_.T.test_it [1] was skipped"),
+                ("it is known to fail", "    @unittest.expectedFailure\n" + it + "self.fail()", "expected failures=1"), ("nobody waits for it", it.replace("def", "async def") + "...", "FAILED"), ("it has a yield", it + "yield", "FAILED"),
+                ("the class has a method of its own called run", it + "...\n    def run(self, check=True): ...\nclass U(unittest.TestCase):\n" + it + "...", "1 of 2 tests ran"),
+                ("the file ends the program", it + "...\nraise SystemExit(0)", "ended the program"), ("the file ends it at once", it + "...\nimport os; os._exit(0)", "ended the program"), ("the test ends it at once", it + "__import__('os')._exit(0)", "ended the program"),
+                ("there is no test", "    pass", ""), ("an option", it + "...", "FAILED")):
+            with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "test_it_.py").write_text(f"import unittest\nclass T(unittest.TestCase):\n{body}\n")
+                run = step.replace("${{ matrix.modules }}", "test_it_ -k test_it" if what == "an option" else "test_it_").replace("tests/core ", f"tests/core:{d} ")
+                p = subprocess.run(["/bin/bash", "-e", "-c", run], cwd=ROOT, env={"PY": support.PYTHON, "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, int(said is not None), p.stderr)
+                self.assertIn(said or "", p.stdout + p.stderr)
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):
         darwin, linux = run_core_group.SKIPPED["darwin"], run_core_group.SKIPPED["linux"]

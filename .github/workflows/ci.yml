@@ -114,4 +114,4 @@ jobs:
       - name: Python >= 3.11 for the core
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
       - name: core tests, one group (temporary HOME, fail-closed gh shim, no network)
-        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning tests/ci/run_core_group.py ${{ matrix.modules }}
+        run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning tests/ci/run_core_group.py ${{ matrix.modules }} && test -f "$RUNNER_TEMP/finished" || { echo "a test failed, or ended the program"; exit 1; }

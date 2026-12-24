@@ -5,6 +5,8 @@
 unittest says OK for a skipped test. Some tests have nothing to test on one of the two systems, and run on the other: those are named here. Any other one that is skipped in CI may run nowhere,
 for example because both machines lack the same program. So a person looks at it. The cases are in tests/core/test_groups.py.
 """
+import os
+import pathlib
 import sys
 import unittest
 import warnings
@@ -35,15 +37,16 @@ SKIPPED = {
 }
 
 if __name__ == "__main__":
+    temp = os.environ.get("RUNNER_TEMP")
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
-    try:
-        program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
-    except SystemExit:
-        sys.exit("a file ended the program, and no test ran")
+    program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
     result, tests = program.result, program.test.countTestCases()
     unknown = sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])
     for i in unknown:
         print(f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED")
     if result.testsRun != tests:  # a method called `run` takes the place of the one of TestCase
         print(f"{result.testsRun} of {tests} tests ran")
-    sys.exit(not tests or result.testsRun != tests or not result.wasSuccessful() or bool(result.expectedFailures or unknown))
+    failed = not tests or result.testsRun != tests or not result.wasSuccessful() or bool(result.expectedFailures or unknown)
+    if temp:
+        pathlib.Path(temp, "finished").touch()  # the step in ci.yml wants it: whoever ends the program with 0 does not come here
+    sys.exit(failed)
