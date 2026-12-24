@@ -5,7 +5,9 @@
 The lists of files are for everybody to change. The rest of the workflow decides whether a list runs at all, and GitHub counts what is skipped as passed: so a person looks at each change of it,
 and writes its new digest here. The cases are in tests/core/test_groups.py.
 """
+import ast
 import collections
+import functools
 import hashlib
 import pathlib
 import re
@@ -21,6 +23,24 @@ def ids(suite):
     return [i for t in suite for i in (ids(t) if isinstance(t, unittest.TestSuite) else [t.id()])]
 
 
+def written(node, at, inside=False):
+    """The name of each `def test…` in a program, as unittest would call it. A class that a test makes for itself is not looked at."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef) and not inside:
+            yield from written(child, f"{at}.{child.name}")
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if child.name.startswith("test"):
+                yield f"{at}.{child.name}"
+            yield from written(child, f"{at}.{child.name}", True)
+        elif not isinstance(child, ast.ClassDef):
+            yield from written(child, at, inside)
+
+
+@functools.cache
+def found_in(path):
+    return list(written(ast.parse(path.read_bytes()), path.stem))
+
+
 def problems(workflow, tests=ROOT / "tests") -> list[str]:
     out, now = [], hashlib.sha256(LISTS.sub(r"\1", workflow).encode()).hexdigest()
     if now != REVIEWED:
@@ -32,10 +52,12 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
     out += [f"{n} is in no group" for n in sorted(suite - set(named))]
     out += [f"{n} is in the groups {times} times" for n, times in named.items() if times > 1]
     out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
-    ran = collections.Counter(ids(unittest.TestLoader().loadTestsFromNames(sorted(suite))))
-    out += [f"{i} runs {times} times" for i, times in ran.items() if times > 1]  # a file can import the tests of another one
-    lost = (p for p in sorted(tests.rglob("*.py")) if p.parent != tests / "core" or p.stem not in suite)
-    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in lost if p.name.lower().startswith("test") or re.search(r"^\s*(async )?def test", p.read_text(encoding="utf-8"), re.M)]
+    code = {p: found_in(p) for p in sorted(tests.rglob("*.py"))}
+    found = {p for p in code if p.parent == tests / "core" and p.stem in suite}
+    there = collections.Counter(i for p in found for i in code[p])
+    runs = collections.Counter(ids(unittest.TestLoader().loadTestsFromNames(sorted(suite))))
+    out += [f"{i} is there {there[i]} times and runs {runs[i]} times" for i in sorted({*there, *runs}) if there[i] > 1 or runs[i] != 1]  # it is inherited if it is not there
+    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in found and (code[p] or p.name.lower().startswith("test"))]
 
 
 if __name__ == "__main__":

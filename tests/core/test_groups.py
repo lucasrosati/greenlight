@@ -90,10 +90,15 @@ class Groups(unittest.TestCase):
         self.assertEqual([p.split()[0] for p in found if "nobody looks" in p], sorted(lost))
         self.assertEqual([p for p in found if "in no group" in p], ["test_here is in no group"])
 
-    def test_a_test_that_two_files_have(self):
-        """Whoever imports the class of another file to use it runs its tests too."""
-        found = self.files({"core/test_lender_.py": "import unittest\nclass T(unittest.TestCase):\n    def test_it(self): ...\n", "core/test_user_.py": "from test_lender_ import T\n"})
-        self.assertEqual([p for p in found if "times" in p], ["test_lender_.T.test_it runs 2 times"])
+    def test_a_test_that_is_written_and_does_not_run_once(self):
+        """A copy whose name was not changed takes the place of the first one, and a directory with the name of a file takes the place of the file. unittest says nothing about either."""
+        case, it = "import unittest\nclass T(unittest.TestCase):\n", "    def test_it(self): ...\n"
+        found = self.files({"core/test_a_.py": case + it, "core/test_borrowed_.py": "from test_a_ import T\n", "core/test_copy_.py": case + it + it, "core/test_directory_.py": case + it, "core/test_directory_/__init__.py": "",
+                            "core/test_deep_.py": case + "    def test_that(self):\n        class Own:\n            def test_own(self): ...\n        if True:\n            def test_it(): ...\n", "core/test_empty_.py": "", "core/test_function_.py": "def test_it(): ...\n", "core/test_good_.py": case + it + "class U(T):\n    async def helper(self): ...\n", "core/test_no_case_.py": "class T:\n" + it,
+                            "core/test_system_.py": case + "    if False:\n        async def test_it(self): ...\n"})
+        self.assertEqual([p for p in found if " runs " in p], [
+            "test_a_.T.test_it is there 1 times and runs 2 times", "test_copy_.T.test_it is there 2 times and runs 1 times", "test_deep_.T.test_that.test_it is there 1 times and runs 0 times", "test_directory_.T.test_it is there 1 times and runs 0 times",
+            "test_function_.test_it is there 1 times and runs 0 times", "test_no_case_.T.test_it is there 1 times and runs 0 times", "test_system_.T.test_it is there 1 times and runs 0 times"])
 
     def test_a_skipped_test_is_no_success(self):
         """unittest says OK for it. If nobody looked, a test could be skipped on both systems, for something that neither machine has."""
@@ -116,11 +121,11 @@ class Groups(unittest.TestCase):
 
     def test_the_guard_does_not_depend_on_the_groups(self):
         """Whoever takes this file out of its group does not take the guard away: another job runs it, and it ends with an error."""
-        for text, code in ((CI, 0), (self.change("group: [1, 2, 3]", "group: [1, 2]"), 1)):
+        for text, said in ((CI, ""), (self.change(" test_groups ", " "), "test_groups is in no group\n")):
             with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "ci.yml").write_text(text)
                 p = subprocess.run([support.PYTHON, "tests/ci/check_core_groups.py", f"{d}/ci.yml"], cwd=ROOT, env={"PYTHONPATH": "core:tests/core", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-            self.assertEqual((p.returncode, "the workflow is not the one" in p.stderr), (code, bool(code)), p.stderr)
+            self.assertEqual((p.returncode, p.stderr), (int(bool(said)), said))
 
     def test_each_job_is_about_one_thing(self):
         self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core"})
