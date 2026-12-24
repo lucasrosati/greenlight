@@ -76,7 +76,7 @@ With it: the reason, the exit, the time it took, how many other processes had to
 
 - The supervisor reads the answer and writes down **numbers, and words that are known here**: an outcome, one of a fixed list of reasons, and the names of models, which are made of a family that is listed here (`claude-opus`, for example) and the numbers of a version and a date. A model with another name is unknown, and so is its name. The name that the provider gives to its session is not kept. The core checks all of that again when it reads it.
 - `artifacts/<project_id>/<run_id>/` has two small files for each attempt: `<number>.processes`, with numbers of processes, and `<number>.end`. Neither has a text of the provider.
-- No copy of the memory of a session is written when it crashes (`RLIMIT_CORE`).
+- No copy of the memory of a session, of its supervisor or of Greenlight is written when it crashes (`RLIMIT_CORE`). On Linux a host can have a program that collects crashes, and that one gets the memory of a provider whatever its limits: what is done about it is a part of #47.
 - There is no option to keep the raw output. A phase that needs one has to ask for that decision, and to say who removes the secrets.
 - What a later phase shows, sends or writes elsewhere (the journal, a page, a pull request, notes) can only come from these records. The worktree does have what the worker wrote, and stays on this host.
 
@@ -94,7 +94,7 @@ A run keeps its lease, and the place on the host, **until it is proved that noth
 ### Who is ended
 
 **Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later. So a process is written down with who it is: on macOS by a number that no other process gets until the computer starts again, and on Linux by when it was started, to a hundredth of a second (Linux gives
-no number a second time before it has given all the others, and one with fewer than 32,768 numbers is refused). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
+no number a second time before it has given all the others, and nothing is started or ended while fewer than 20,000 are free). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
 
 A process belongs to a session only if one of these proves it: on macOS, that one of the session started it (a number for ever, too), or that it is in a session that one of them began, and so few processes began between both that this number cannot be of another one; on Linux, that it is the child of one of them, looked at once more
 after the table was read, or that the supervisor has adopted it; on both, the mark. A program of the same user could copy that mark to somebody else on purpose; that is closed with #47. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.

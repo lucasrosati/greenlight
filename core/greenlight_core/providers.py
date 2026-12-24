@@ -11,7 +11,7 @@ import contextlib
 import re
 import typing
 
-from . import approvals, strictjson
+from . import strictjson
 
 
 class Worker(typing.NamedTuple):
@@ -51,13 +51,13 @@ def usage(provider, model=None, tokens=None, cost=None) -> dict:
 
 
 def _count(x) -> int:
-    if not approvals.fits(x, int) or not 0 <= x < 2 ** 53:
+    if not strictjson.fits(x, int) or not 0 <= x < 2 ** 53:
         raise ValueError("not a count")
     return x
 
 
 def _money(x) -> int | float | None:
-    return x if approvals.fits(x, (int, float)) and x >= 0 else None
+    return x if strictjson.fits(x, (int, float)) and x >= 0 else None
 
 
 def _models(x) -> str | None:
@@ -68,7 +68,7 @@ def _models(x) -> str | None:
 
 def told(provider, said) -> Said:
     """What another process wrote down of an answer, only if read() could have given it. ValueError if not."""
-    if not approvals.fits(said, {"outcome": str, "reason": str, "turns": (int, type(None)), "usage": dict}):
+    if not strictjson.fits(said, {"outcome": str, "reason": str, "turns": (int, type(None)), "usage": dict}):
         raise ValueError("not an answer")
     said, u = Said(**said), said["usage"]
     tokens = (_count(u.get("input_tokens")), _count(u.get("output_tokens"))) if u.get("quality") == "observed" else None

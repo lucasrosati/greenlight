@@ -29,7 +29,7 @@ import struct
 import sys
 import time
 
-from . import approvals, executables, providers, statefiles, strictjson
+from . import executables, providers, statefiles, strictjson
 
 GRACE = 10  # seconds between asking a process to end and killing it
 PATIENCE = 60  # seconds after that for whoever is still there, or cannot be seen. Then it is for a person
@@ -145,6 +145,8 @@ def _hold(pid) -> tuple:
     if not LINUX:
         who, _, version = _unique(pid)  # both at one moment
         return who and str(who), version
+    if int(pathlib.Path("/proc/sys/kernel/pid_max").read_bytes()) - int(pathlib.Path("/proc/loadavg").read_bytes().split()[3].partition(b"/")[2]) < 20_000:
+        raise OSError("so few numbers are free that one could come again within one tick, which is what tells two processes apart")
     held = os.pidfd_open(pid)  # first it is held, and then it is looked at
     try:
         return _stat(pid)[19], held
@@ -182,9 +184,10 @@ def end(pid, who, number) -> bool:
 def _can_end():
     """Refuse a system where a signal cannot be given to one process only."""
     own = os.getpid()
-    if LINUX and int(pathlib.Path("/proc/sys/kernel/pid_max").read_bytes()) < 32768:  # what it always has. With less, a number could come again within one tick, which tells two processes apart
-        raise OSError("this system has too few numbers to give a signal to one process only")
-    _, held = _hold(own)
+    try:
+        _, held = _hold(own)
+    except OSError as e:
+        raise OSError(f"this system does not give a signal to one process only ({e})") from None
     good = held is not None and _signal(own, held, 0 if LINUX else signal.SIGCONT)
     if LINUX:
         os.close(held)
@@ -198,11 +201,15 @@ def nobody(mark) -> dict:
     return {"boot": boot(), "mark": digest(mark), "pids": {}, "sessions": {}, "over": True}
 
 
-def _who(pid) -> str | None:
-    """Who has this number at this moment, on Linux."""
+def _who(pid) -> tuple:
+    """(who has this number at this moment, as in table(), and the number of its parent on Linux)."""
+    if not LINUX:
+        who = _unique(pid)[0]
+        return who and str(who), None
     with contextlib.suppress(OSError):
-        return _stat(pid)[19]
-    return None
+        said = _stat(pid)
+        return said[19], int(said[1])
+    return None, None
 
 
 def follow(known, now, parent=None, ever=None) -> dict:
@@ -211,35 +218,42 @@ def follow(known, now, parent=None, ever=None) -> dict:
     `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: who that one is}, "mark": ...}. `ever`: the numbers for ever of all that ever belonged to it, to which the new ones are added.
 
     On macOS a process belongs to it that was started by one that does, or ever did: that is a number for ever. So does one in a session that one of them began, if fewer
-    than ROUND processes began between both: until then nobody else can have the number of that session. On Linux it is the child of one that does, and that one is still there after the
-    table was read, or of `parent`, who adopts the children of those that ended. On both, one with the mark, which it can only have from there.
+    than ROUND processes began between both: until then nobody else can have the number of that session. On Linux it is the child of one that does, or of `parent`, who adopts the
+    children of those that ended. On both, one with the mark, which it can only have from there. A table is not read in one moment, so what was read in it of a parent, and what is read
+    after it, is looked at again: it has to be of the same processes.
     """
     pids = {p: s for p, s in known["pids"].items() if p > 1 and p in now and now[p][2] in (s, None)}  # the same number can be another process now. One of which nothing is said is there
     sessions, ever = {s: who for s, who in known["sessions"].items() if s > 1}, set() if ever is None else ever
     ever |= {int(who) for who in (*known["pids"].values(), *sessions.values())}  # on Linux it says nothing, and nobody asks
 
-    def belongs(row):
-        its, session, _, own, origin = row
+    def belongs(p, row):
+        its, session, who, own, origin = row
         if own is None:
-            return its == parent or its in pids and _who(its) == pids[its]
+            return its == parent or its in pids and _who(its)[0] == pids[its] and _who(p) == (who, its) and _who(its)[0] == pids[its]
         return origin in ever or session in sessions and own - int(sessions[session]) < ROUND
     while True:
         sessions |= {p: s for p, s in pids.items() if now[p][1] == p and now[p][3]}
         ever |= {now[p][3] for p in pids if now[p][3]}
-        more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and belongs(row)]
+        more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and belongs(p, row)]
         if not more:  # what is left could still have lost everybody who led to it
-            more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and marked(p, known["mark"])]
+            more = [p for p, row in now.items() if p > 1 and p not in pids and row[0] is not None and marked(p, known["mark"]) and _who(p)[0] == row[2]]
         if not more:
             return {**known, "pids": pids, "sessions": sessions}
         pids |= {p: now[p][2] for p in more}
+
+
+def doubtful(known, now, strangers) -> bool:
+    """Whether somebody in the table could still be of it, who is not proved to be: nothing is said of that one, and it was not there before; or, on macOS, it has the number of one of its
+    sessions, and so many processes began meanwhile that this says nothing. Nobody is ended for that."""
+    return any(row[0] is None and p not in strangers or row[3] is not None and row[1] in known["sessions"] and p not in known["pids"] for p, row in now.items())
 
 
 def read(text) -> dict:
     """What was written down of a session. ValueError if it is not that."""
     known = strictjson.loads(text)
     names = {"pids", "sessions"}
-    if not isinstance(known, dict) or not approvals.fits({k: v for k, v in known.items() if k not in names}, {"boot": str, "mark": str, "over": bool}) \
-            or any(not isinstance(known.get(n), dict) or not approvals.fits(list(known[n].values()), [str]) for n in names):
+    if not isinstance(known, dict) or not strictjson.fits({k: v for k, v in known.items() if k not in names}, {"boot": str, "mark": str, "over": bool}) \
+            or any(not isinstance(known.get(n), dict) or not strictjson.fits(list(known[n].values()), [str]) for n in names):
         raise ValueError("it is not what a supervisor writes")
     return {**known, **{n: {int(p): s for p, s in known[n].items()} for n in names}}
 
@@ -323,6 +337,8 @@ def supervise(job):
     """
     files, own = job["files"], os.getpid() if LINUX else None
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a copy of the memory of this process, or of the provider, would have what was said
+    if LINUX:
+        _LIBC.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE: nor does a program of the host that collects crashes get this one. It does get the provider, which starts anew (docs/providers.md)
     for fd in filter(None, (job["where"], job["lock"])):  # whoever has the lock could let go of it
         os.set_inheritable(fd, False)
     _can_end()
@@ -362,7 +378,7 @@ def supervise(job):
     prints, printed, answer, sources = {out: "out", err: "err"}, {"out": 0, "err": 0}, bytearray(), [0, woken]
     began = looked = time.monotonic()
     why, since, status, told, over = None, began, None, set(), False
-    childless = asked = unwritten = late = sure = False
+    childless = asked = unwritten = sure = False
     look, empty = began, 0
     disks = [(fd, statefiles.free(fd)) for fd in places]  # at the last moment
     if any(free < job["spare"] + job["disk"] for _, free in disks):
@@ -415,22 +431,20 @@ def supervise(job):
                         break
                     (now or {}).pop(ended[0], None)  # its number is free from here on
                     if ended[0] == provider:
-                        status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
+                        status = ended[1]
             except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
                 childless = True
             moment = time.monotonic()
             if now is not None or own and childless:
                 known, looked = follow(known, now or {}, own, ever), moment
-                somebody = known["pids"] or any(row[0] is None and p not in strangers for p, row in (now or {}).items())
-                empty = 0 if somebody else empty + 1
+                empty = 0 if known["pids"] or doubtful(known, now or {}, strangers) else empty + 1
             if known != written:
                 try:
                     written = write_down()
                 except OSError:  # whoever comes after this process would not know of them. It is tried again at the next look
                     unwritten = True
             if why is None:
-                late = late if status is not None else moment - began >= job["timeout_s"]
-                why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
+                why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if moment - began >= job["timeout_s"] else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
                 since = moment
             if childless and empty >= EMPTY and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
                 sure = True
@@ -438,9 +452,9 @@ def supervise(job):
             if why:
                 if moment - since >= job["grace"] + job["patience"]:
                     break
-                if why == "exited" and full():  # what stayed behind goes on writing
-                    why = "disk-full"
-                last = over or why == "disk-full" or moment - since >= job["grace"] or full()  # it would fill the disk meanwhile
+                gone = full()  # what stayed behind goes on writing
+                why = "disk-full" if gone and why == "exited" else why
+                last = over or gone or moment - since >= job["grace"]  # it would fill the disk meanwhile
                 for pid, its in known["pids"].items():
                     if (last or pid not in told) and end(pid, its, signal.SIGKILL if last else signal.SIGTERM):
                         told.add(pid)
@@ -451,6 +465,8 @@ def supervise(job):
         raise
     if why == "exited" and over:  # what stayed behind went on printing
         why = "printed-too-much"
+    if why == "exited" and full():  # or writing, until the very end
+        why = "disk-full"
     known["over"] = sure
     with contextlib.suppress(OSError):  # then nobody says that it was proved
         write_down()

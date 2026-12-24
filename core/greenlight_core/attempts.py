@@ -14,11 +14,12 @@ import contextlib
 import decimal
 import hashlib
 import os
+import resource
 import shlex
 import subprocess
 import time
 
-from . import approvals, executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
+from . import executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
@@ -141,6 +142,7 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
 
     The caller says which one it is, counting from 1, and repeats that when it does not know whether it was made.
     """
+    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))  # a copy of the memory of this process would have the prompt
     run, prompt_hash = h.run(run_id), "sha256:" + hashlib.sha256(prompt.encode()).hexdigest()
     settle(h, run_id, env)
     made = of(h.store.db, run_id)
@@ -228,7 +230,7 @@ def _told(files) -> dict | None:
     """What the supervisor wrote when a session was over, only if it has exactly that form. Nobody saw it end if not."""
     with contextlib.suppress(OSError, statefiles.StateError, ValueError):
         end = strictjson.loads(statefiles.read(files.with_name(f"{files.name}.end")).decode())
-        if approvals.fits(end, {"why": str, "exit": (int, type(None)), "duration_ms": int, "stopped": int, "printed": {"out": int, "err": int}, "said": object}) \
+        if strictjson.fits(end, {"why": str, "exit": (int, type(None)), "duration_ms": int, "stopped": int, "printed": {"out": int, "err": int}, "said": object}) \
                 and end["why"] in supervisor.WHY and min(end["duration_ms"], end["stopped"], *end["printed"].values()) >= 0:
             return end
     return None

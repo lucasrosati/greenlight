@@ -71,7 +71,7 @@ class Harmless(unittest.TestCase):
         handler = signal.getsignal(signal.SIGALRM)
         self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
         handler(signal.SIGALRM, None)
-        with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"):
+        with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(KeyboardInterrupt, "the disk lost"):
             handler(signal.SIGALRM, None)
         self.assertLessEqual(support.LOST, 16 << 30)
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:  # and whoever writes is stopped, not only whoever waits
@@ -79,7 +79,7 @@ class Harmless(unittest.TestCase):
             try:
                 while not os.path.exists(f"{d}/20"):
                     self.assertIsNone(writes.poll())
-                with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"), \
+                with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(KeyboardInterrupt, "the disk lost"), \
                         unittest.mock.patch.object(support.os, "kill", side_effect=os.kill) as asked:
                     handler(signal.SIGALRM, None)
                 self.assertEqual(asked.call_args_list, [unittest.mock.call(writes.pid, signal.SIGTERM)])  # and not the program that told who there is, whose number can be of somebody else
@@ -89,7 +89,20 @@ class Harmless(unittest.TestCase):
                 writes.wait()
             self.assertLess(len(os.listdir(d)), 3000)
         self.assertRegex((ROOT / "tests/harness/lib.sh").read_text(), r"(?m)^room\(\) .*\n.*df -Pk .* -gt 6291456")
-        self.assertEqual((ROOT / "tests/harness/lib.sh").read_text().count("\n  room\n") + (ROOT / "tests/harness/lib.sh").read_text().count("\nroom\n"), 2)  # at the start, and for each world
+        self.assertEqual((ROOT / "tests/harness/lib.sh").read_text().count("\n  room\n") + (ROOT / "tests/harness/lib.sh").read_text().count("\nroom\n") + (ROOT / "tests/harness/lib.sh").read_text().count("; room; "), 4)  # at the start, for each world, and while something is waited for
+
+    def test_no_other_test_begins_after_that(self):
+        class Case(unittest.TestCase):
+            ran = []
+
+            def test_1(self):
+                raise support.DiskLost("the disk lost everything")
+
+            def test_2(self):
+                self.ran.append(2)
+        with self.assertRaises(KeyboardInterrupt):
+            unittest.TestLoader().loadTestsFromTestCase(Case).run(unittest.TestResult())
+        self.assertEqual(Case.ran, [])
 
     def test_every_module_that_writes_is_contained(self):
         for name, text in self.code("tests/core").items():

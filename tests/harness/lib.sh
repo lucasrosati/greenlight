@@ -152,13 +152,13 @@ kill_hard() { # kill_hard <pid> — simulated crash/OOM of the runner's process 
 wait_for() { # wait_for <seconds> <cmd...> — polls until cmd succeeds
   local deadline=$(( $(date +%s) + $1 )); shift
   until "$@" >/dev/null 2>&1; do
-    [[ $(date +%s) -lt $deadline ]] || return 1
+    [[ $(date +%s) -lt $deadline ]] || return 1; room; :
     sleep 0.2
   done
 }
 wait_exit() { # wait_exit <pid> → sets RC (bounded: after 60s kills the runner's whole process group)
   local i=0
-  while kill -0 "$1" 2>/dev/null; do i=$((i + 1)); [[ $i -lt 300 ]] || kill -KILL -- -"$1" 2>/dev/null || true; sleep 0.2; done
+  while kill -0 "$1" 2>/dev/null; do i=$((i + 1)); room; [[ $i -lt 300 ]] || kill -KILL -- -"$1" 2>/dev/null || true; sleep 0.2; done
   RC=0; wait "$1" 2>/dev/null || RC=$?
   kill -KILL -- -"$1" 2>/dev/null || true   # descendants left in the leader's group
   [[ "$1" != "$RPID" ]] || RPID=""

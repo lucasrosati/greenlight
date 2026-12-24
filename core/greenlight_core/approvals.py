@@ -73,13 +73,7 @@ SHAPES = {
 }
 
 
-def fits(x, shape) -> bool:
-    """Whether a JSON value has exactly this shape: a closed object, a list of one shape, or a type. A bool is no number."""
-    if isinstance(shape, dict):
-        return isinstance(x, dict) and x.keys() == shape.keys() and all(fits(x[k], s) for k, s in shape.items())
-    if isinstance(shape, list):
-        return isinstance(x, list) and all(fits(v, shape[0]) for v in x)
-    return isinstance(x, shape) and (shape is bool or not isinstance(x, bool))
+fits = strictjson.fits
 
 
 def canonical(record) -> bytes:

@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import pathlib
+import resource
 import shutil
 import signal
 import subprocess
@@ -154,7 +155,7 @@ class Sessions(Repositories):
         self.worker = providers.Worker(str(program), {"HOME": str(self.worker_home), "PATH": f"{os.path.dirname(GIT)}:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PY": PYTHON,
                                                      **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "a worker"), ("EMAIL", "worker@example.invalid"))}})
         self.workers = {self.implementer: self.worker}
-        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (supervisor, "PATIENCE", 1), (attempts, "LOOK", 0.1), (statefiles, "SPARE", 1 << 30), (attempts, "DISK", 4 << 30)):
+        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (supervisor, "PATIENCE", 0.5), (attempts, "LOOK", 0.1), (statefiles, "SPARE", 1 << 30), (attempts, "DISK", 4 << 30)):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -323,6 +324,20 @@ class Attempt(Sessions):
                 self.nowhere(a)
                 h.release(run_id, "abandoned")
                 self.new_approval()
+
+    def test_no_copy_of_the_memory_of_whoever_knows_the_prompt(self):
+        """Greenlight has it too, before the supervisor does."""
+        seen = []
+
+        def look(*_, real=attempts._supervise):
+            seen.append(resource.getrlimit(resource.RLIMIT_CORE)[0])
+            return real(*_)
+        before = resource.getrlimit(resource.RLIMIT_CORE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_CORE, before)
+        resource.setrlimit(resource.RLIMIT_CORE, (min(4096, before[1]) if before[1] != resource.RLIM_INFINITY else 4096, before[1]))
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_supervise", look):
+            self.do(h, run_id)
+        self.assertEqual(seen, [0])
 
     def test_nor_when_it_does_not_end_well(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
@@ -693,7 +708,7 @@ class Limits(Sessions):
 
     def test_a_disk_that_nobody_named(self):
         """Without a TMPDIR everybody writes in /tmp, which can be another disk."""
-        for env, places in (({}, ["/tmp"]), ({"HOME": "/usr", "TMPDIR": "/bin"}, ["/usr", "/bin"]), ({"HOME": "/no/where", "TMPDIR": "/no/where"}, ["/tmp"]), ({"HOME": "usr", "TMPDIR": "code"}, ["/tmp"])):  # what cannot be used is not used, and then it is /tmp
+        for env, places in (({}, ["/tmp"]), ({"HOME": str(self.tmp), "TMPDIR": str(self.worker_home)}, [str(self.tmp), str(self.worker_home)]), ({"HOME": "/no/where", "TMPDIR": "/no/where"}, ["/tmp"]), ({"HOME": "usr", "TMPDIR": "code"}, ["/tmp"]), ({"TMPDIR": "/usr"}, ["/tmp"])):  # what cannot be used is not used, and then it is /tmp
             self.assertEqual(statefiles.places(env), places)
         self.assertNotIn("TMPDIR", self.worker.env)
         slash_tmp = os.stat("/tmp").st_dev, os.stat("/tmp").st_ino
@@ -738,7 +753,12 @@ class Limits(Sessions):
             left = f"(trap '' TERM; sleep 0.8; echo 1 > $HOME/new; mv $HOME/new $HOME/free; exec sleep 60) >/dev/null 2>&1 & echo $! > $HOME/pid"
             with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read())"), unittest.mock.patch.object(supervisor, "GRACE", 30):
                 a = self.do(h, run_id, 1, self.says(claude(), left))[1]
-            self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"], self.alive(self.pid())), ("interrupted", "the disk was getting full", 0, False))
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"], self.alive(self.pid())), ("interrupted", "the disk was getting full", 0, False))
+                says.write_text(str(9 << 30))
+                self.assertEqual(self.do(h, run_id, 2)[1]["end"]["outcome"], "done")
+            with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read()); supervisor._nobody_has = lambda _: open('{says}', 'w').write('1')"):  # at the last look of all
+                a = self.do(h, run_id, 3)[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "the disk was getting full"))
 
     def test_the_disk_gets_full_meanwhile(self):
         """Whoever fills it, the session ends at once, and safely: what it made is still there. What is free is a number of the test."""
@@ -929,6 +949,15 @@ class Children(Sessions):
         with unittest.mock.patch.object(attempts.os, "urandom", side_effect=[b"a" * 16, b"b" * 16]) as given:
             self.assertEqual([attempts._mark("run_x", 1) for _ in range(2)], [f"run_x.1.{'61' * 16}", f"run_x.1.{'62' * 16}"])
         self.assertEqual(given.call_args_list, [unittest.mock.call(16)] * 2)
+
+    @unittest.skipIf(supervisor.LINUX, "there it is a child of the supervisor, whatever it keeps")
+    def test_somebody_who_kept_only_an_output(self):
+        """After too much was printed nothing is read any more. Whether somebody has the other end of it is looked at all the same."""
+        keeps = f"/usr/bin/env -i HOME=$HOME {PYTHON} -I -S -c 'import os, time; os.closerange(3, 256); open(os.environ[\"HOME\"] + \"/pid\", \"w\").write(str(os.getpid())); time.sleep(60)' &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done\nyes | head -c 3000000"
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+            with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                self.do(h, run_id, 1, keeps)
+            self.finish(self.pid())
 
     def test_the_lock_is_not_given_to_a_provider(self):
         """Whoever has it could let go of it, or keep it for ever."""
@@ -1189,13 +1218,18 @@ class Supervisor(unittest.TestCase):
     def test_who_belongs_to_it_on_linux(self):
         """The child of one that does, and whoever the supervisor has adopted. A session is only a number there."""
         now = {p: (*row, None, None) for p, row in {1: (0, 1, "1"), 10: (9, 10, "110"), 11: (10, 10, "111"), 12: (11, 12, "112"), 13: (1, 12, "113"), 14: (9, 14, "114"), 20: (1, 20, "120"), 21: (20, 21, "121")}.items()}
-        still = {p: row[2] for p, row in now.items()}
-        with unittest.mock.patch.object(supervisor, "_who", still.get):
+        still = {p: (row[2], row[0]) for p, row in now.items()}  # who has each number after the table was read, and whose child that one is
+        with unittest.mock.patch.object(supervisor, "_who", lambda pid: still.get(pid, (None, None))):
             self.assertEqual(self.follow({10: "110"}, now, 9), {"pids": {10: "110", 11: "111", 12: "112", 14: "114"}, "sessions": {}})
             self.assertEqual(self.follow({10: "109"}, now)["pids"], {})  # the number was used again
             self.assertEqual(self.follow({99: "199"}, now)["pids"], {})
-            still[11] = "122"  # it ended after its turn, and its number was given again before the turn of 12: whose child is that?
+            still[12] = "112", 1  # it was the child of somebody else, who had the number of 11 before: that one is gone, and it has another parent now
             self.assertEqual(self.follow({10: "110"}, now)["pids"], {10: "110", 11: "111"})
+            still[12] = "122", 11  # nor does it say anything of the one in the table when somebody else has its number
+            self.assertEqual(self.follow({10: "110"}, now)["pids"], {10: "110", 11: "111"})
+            still[12] = "112", 11
+            still[11] = "122", 10  # nor is 11 the one in the table any more
+            self.assertEqual(self.follow({10: "110"}, now)["pids"], {10: "110"})
 
     def test_who_belongs_to_it_on_macos(self):
         """Whoever was started by one that does, whatever became of that one, and whoever is in a session that one of them began."""
@@ -1215,6 +1249,22 @@ class Supervisor(unittest.TestCase):
         now = {11: (1, 10, str(99 + round_), 99 + round_, 7), 12: (1, 10, str(100 + round_), 100 + round_, 7)}
         self.assertEqual(self.follow({}, now, sessions={10: "100"})["pids"], {11: str(99 + round_)})
         self.assertEqual(self.follow({}, now)["pids"], {})  # nobody of the run began it
+
+    def test_a_mark_of_somebody_who_has_its_number_later(self):
+        """Its environment is read after the table was. It says something of the one in the table only if that one is still there."""
+        now = {10: (1, 10, "100", 100, 7)} if not supervisor.LINUX else {10: (1, 10, "100", None, None)}
+        for who, belongs in (("100", True), ("101", False), (None, False)):
+            with unittest.mock.patch.object(supervisor, "marked", lambda *_: True), unittest.mock.patch.object(supervisor, "_who", lambda _: (who, 1)):
+                self.assertEqual(bool(self.follow({}, now)["pids"]), belongs)
+
+    def test_who_could_still_be_of_it(self):
+        """Nobody is ended for that, and nobody says that nothing is left."""
+        known = {"pids": {10: "100"}, "sessions": {10: "100"}}
+        for what, row, doubt in (("in its session, and born too long after", (1, 10, "9", 9, 7), True), ("in another one", (1, 11, "9", 9, 7), False), ("nothing is said of it", (None,) * 5, True), ("Linux adopts them", (1, 10, "9", None, None), False)):
+            with self.subTest(what):
+                self.assertEqual(supervisor.doubtful(known, {12: row}, set()), doubt)
+                self.assertFalse(supervisor.doubtful(known, {12: row}, {12}) and row[0] is None)
+        self.assertFalse(supervisor.doubtful(known, {10: (1, 10, "100", 100, 7)}, set()))
 
     def test_the_provider_is_known_from_the_beginning(self):
         """It can have ended at the first look."""
@@ -1240,7 +1290,7 @@ class Supervisor(unittest.TestCase):
         now = {0: (0, 0, "0", 1, 1), 1: (0, 1, "1", 1, 1), 10: (1, 10, "100", 100, 1), 20: (1, 0, "101", 101, 2), 21: (1, 1, "102", 102, 2)}
         for known in ({"pids": {1: "1", 0: "0", 10: "100"}}, {"pids": {10: "100"}, "ever": [1], "sessions": {0: "0", 1: "1"}}):
             self.assertEqual(self.follow(now=now, **known)["pids"], {10: "100"})
-        with unittest.mock.patch.object(supervisor, "marked", lambda p, _: p < 11):
+        with unittest.mock.patch.object(supervisor, "marked", lambda p, _: p < 11), unittest.mock.patch.object(supervisor, "_who", lambda p: (now[p][2], 1)):
             self.assertEqual(self.follow({}, now)["pids"], {10: "100"})
 
     def test_one_process_and_no_other_is_ended(self):
@@ -1280,10 +1330,18 @@ class Supervisor(unittest.TestCase):
 
     @unittest.skipUnless(supervisor.LINUX, "macOS always has 99,999 numbers")
     def test_a_system_with_few_numbers(self):
-        """There a number could be given again within the hundredth of a second that tells two processes apart."""
-        with unittest.mock.patch.object(pathlib.Path, "read_bytes", lambda p, real=pathlib.Path.read_bytes: b"4096\n" if p.name == "pid_max" else real(p)), self.assertRaisesRegex(OSError, "one process only"):
-            supervisor._can_end()
+        """There a number could be given again within the hundredth of a second that tells two processes apart. So it could where most of them are in use."""
+        p = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        who = supervisor.table()[p.pid][2]
+        for name, said in (("pid_max", b"4096\n"), ("loadavg", b"0.1 0.1 0.1 2/4194000 77\n")):
+            with self.subTest(name), unittest.mock.patch.object(pathlib.Path, "read_bytes", lambda p, real=pathlib.Path.read_bytes: said if p.name == name else b"4194304\n" if p.name == "pid_max" else real(p)):
+                with self.assertRaisesRegex(OSError, "one process only"):
+                    supervisor._can_end()
+                self.assertFalse(supervisor.end(p.pid, who, signal.SIGKILL))
         supervisor._can_end()
+        self.assertIsNone(p.poll())
 
     def test_children_that_end_without_end(self):
         """The supervisor takes note of a part of them, and looks at its limits in between."""

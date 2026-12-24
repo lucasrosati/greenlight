@@ -27,6 +27,10 @@ START = shutil.disk_usage(tempfile.gettempdir()).free
 LOST = min(16 << 30, START // 2)  # bytes that may go while the tests run, whoever uses them
 
 
+class DiskLost(KeyboardInterrupt):
+    """Not a failure of one test: no other one begins. When this process is gone, every supervisor that it started ends its session."""
+
+
 def contain():
     free = shutil.disk_usage(tempfile.gettempdir()).free
     if free < ROOM:
@@ -44,7 +48,7 @@ def contain():
                     if parent == os.getpid() and pid != ps.pid:  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
                         with contextlib.suppress(ProcessLookupError):
                             os.kill(pid, signal.SIGTERM)
-            raise RuntimeError(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
+            raise DiskLost(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
     signal.signal(signal.SIGALRM, look)
     signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it
     atexit.register(signal.setitimer, signal.ITIMER_REAL, 0)

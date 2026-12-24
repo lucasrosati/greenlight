@@ -32,6 +32,8 @@ class WorktreeError(registry.RegistryError):
 
 def _why(e) -> str:
     """What went wrong, without the name of a file: whoever worked there chose it."""
+    if isinstance(e, paths.PathError):
+        return "its .git is not a repository of its own"
     return e.strerror if isinstance(e, OSError) and e.filename is not None else str(e)
 
 
@@ -191,6 +193,8 @@ def _delete(fd, name, seen, at=b""):
         if not os.path.samestat(os.fstat(inner), st):
             raise WorktreeError("something in it was replaced after it was looked at")
         about = _about(inner)
+        if (now := os.fstat(inner)) and seen[its][:2] != (now.st_mode, now.st_ctime_ns) and its != b".git":
+            raise WorktreeError("a directory in it was changed after it was looked at")
         for n in os.listdir(inner):
             _delete(inner, os.fsencode(n), seen, its + b"/")
         if _about(inner) != about or not os.path.samestat(os.fstat(inner), os.lstat(name, dir_fd=fd)):
