@@ -41,7 +41,7 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
     out += [f"{n} is in no group" for n in sorted(suite - set(named))]
     out += [f"{n} is in the groups {times} times" for n, times in named.items() if times > 1]
     out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
-    code = {p: found_in(p) for p in sorted(tests.rglob("*")) if p.suffix.lower() == ".py"}
+    code = {p: found_in(p) if p.suffix == ".py" else [] for p in sorted(tests.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
     known = {tests / f"core/{n}.py" for n in suite}
     out += [f"{p.stem} has no test" for p in code if p in known and not code[p]]
     return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in known and (code[p] or p.name.lower().startswith("test"))]

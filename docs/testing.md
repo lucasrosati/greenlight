@@ -136,7 +136,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives ten checks, on every pull request and every push to `main`:
+`.github/workflows/ci.yml` gives ten checks, when a pull request is opened or reopened, and on every push to it or to `main`:
 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|

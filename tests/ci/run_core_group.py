@@ -62,7 +62,8 @@ if __name__ == "__main__":
     result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.TestLoader().loadTestsFromNames(names))
     wrong = [f"{i} is there {there[i]} times and ran {result.ran[i]} times" for i in sorted({*there, *result.ran}) if (there[i], result.ran[i]) != (1, 1)]
     wrong += [f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED" for i in sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])]
+    wrong += [] if there else ["there is no test in these files"]
     print(*wrong, sep="\n")
     if temp:
         pathlib.Path(temp, "finished").touch()  # the step in ci.yml wants it: whoever ends the program with 0 does not come here
-    sys.exit(not there or not result.wasSuccessful() or bool(result.expectedFailures or wrong))
+    sys.exit(not result.wasSuccessful() or bool(result.expectedFailures or wrong))

@@ -78,9 +78,9 @@ class Groups(unittest.TestCase):
     def test_a_file_where_nobody_looks(self):
         """unittest does not go into a directory that is no package, nor into a file whose name is no name of a module, and says nothing about it."""
         test = "class T:\n    def test_it(self): ...\n"
-        lost = {"ci/test_elsewhere.py": "", "core/Test_upper.py": "", "core/feature_test.py": test, "core/new/test_here.py": "", "core/new/test_there.py": "", "core/testNew.py": "", "core/test_loud.PY": test, "core/test_new-feature.py": ""}
+        lost = {"ci/test_elsewhere.py": "", "core/Test_upper.py": "", "core/feature_test.py": test, "core/new/test_here.py": "", "core/new/test_there.py": "", "core/testNew.py": "", "core/test_loud.PY": test, "core/test_new-feature.py": "", "core/test_short": test}
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
-            for at, text in {**lost, "core/test_here.py": test, "core/test_empty.py": "", "core/new/helper.py": "", "core/-k.py": "", "core/notes.txt": "def test_it(): ..."}.items():
+            for at, text in {**lost, "core/test_here.py": test, "core/test_empty.py": "", "core/new/helper.py": "", "core/-k.py": "", "core/notes.txt": "def test_it(): ...", "core/__pycache__/test_here.cpython-314.pyc": ""}.items():
                 (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
                 (pathlib.Path(d) / at).write_text(text)
             found = check_core_groups.problems(CI, pathlib.Path(d))
@@ -113,7 +113,7 @@ class Groups(unittest.TestCase):
                 ("the file ends the program", case + it + "raise SystemExit(0)\n", "ended the program"),
                 ("the file ends it at once", case + it + "import os; os._exit(0)\n", "ended the program"),
                 ("the test ends it at once", case + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
-                ("there is no test", case + "    pass\n", ""),
+                ("there is no test", case + "    pass\n", "there is no test in these files"),
                 ("an option", case + it, "-k")):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "test_it_.py").write_text(text or case + it)
