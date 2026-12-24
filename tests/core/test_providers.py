@@ -1245,6 +1245,9 @@ class Supervisor(unittest.TestCase):
             still[12] = "122", 11  # nor does it say anything of the one in the table when somebody else has its number
             self.assertEqual(self.follow({10: "110"}, now)["pids"], {10: "110", 11: "111"})
             still[12] = "112", 11
+            asked = []
+            with unittest.mock.patch.object(supervisor, "_who", lambda pid: asked.append(pid) or (("122", 10) if pid == 11 and 12 not in asked else still[pid])):  # 11 only gets its number when 12 was already looked at
+                self.assertNotIn(12, self.follow({10: "110", 11: "111"}, now)["pids"])
             still[11] = "122", 10  # nor is 11 the one in the table any more
             self.assertEqual(self.follow({10: "110"}, now)["pids"], {10: "110"})
 
