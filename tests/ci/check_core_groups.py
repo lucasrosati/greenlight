@@ -56,7 +56,7 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
     found = {p for p in code if p.parent == tests / "core" and p.stem in suite}
     there = collections.Counter(i for p in found for i in code[p])
     runs = collections.Counter(ids(unittest.TestLoader().loadTestsFromNames(sorted(suite))))
-    out += [f"{i} is there {there[i]} times and runs {runs[i]} times" for i in sorted({*there, *runs}) if there[i] > 1 or runs[i] != 1]  # it is inherited if it is not there
+    out += [f"{i} is there {there[i]} times and runs {runs[i]} times" for i in sorted({*there, *runs}) if (there[i], runs[i]) != (1, 1)]  # an inherited one is not there
     return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in found and (code[p] or p.name.lower().startswith("test"))]
 
 

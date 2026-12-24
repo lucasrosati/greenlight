@@ -1,4 +1,4 @@
-"""Run files of the core suite, as `python -m unittest -v` does, and fail for a skipped test that is not known.
+"""Run files of the core suite, as `python -m unittest -v` does, and fail for a skipped test that is not known, and for one that never began.
 
 `run_core_group.py test_canon test_schema`
 
@@ -7,6 +7,7 @@ for example because both machines lack the same program. So a person looks at it
 """
 import sys
 import unittest
+import warnings
 
 SKIPPED = {
     "darwin": {
@@ -34,6 +35,7 @@ SKIPPED = {
 }
 
 if __name__ == "__main__":
+    warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
     result = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False).result  # after `--` nothing is an option
     unknown = sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])
     for i in unknown:

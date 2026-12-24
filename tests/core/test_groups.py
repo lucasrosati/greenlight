@@ -91,14 +91,14 @@ class Groups(unittest.TestCase):
         self.assertEqual([p for p in found if "in no group" in p], ["test_here is in no group"])
 
     def test_a_test_that_is_written_and_does_not_run_once(self):
-        """A copy whose name was not changed takes the place of the first one, and a directory with the name of a file takes the place of the file. unittest says nothing about either."""
+        """A copy whose name was not changed takes the place of the first one, and a directory with the name of a file takes the place of the file. A class that inherits a test runs it again. unittest says nothing about either."""
         case, it = "import unittest\nclass T(unittest.TestCase):\n", "    def test_it(self): ...\n"
         found = self.files({"core/test_a_.py": case + it, "core/test_borrowed_.py": "from test_a_ import T\n", "core/test_copy_.py": case + it + it, "core/test_directory_.py": case + it, "core/test_directory_/__init__.py": "",
-                            "core/test_deep_.py": case + "    def test_that(self):\n        class Own:\n            def test_own(self): ...\n        if True:\n            def test_it(): ...\n", "core/test_empty_.py": "", "core/test_function_.py": "def test_it(): ...\n", "core/test_good_.py": case + it + "class U(T):\n    async def helper(self): ...\n", "core/test_no_case_.py": "class T:\n" + it,
+                            "core/test_deep_.py": case + "    def test_that(self):\n        class Own:\n            def test_own(self): ...\n        if True:\n            def test_it(): ...\n", "core/test_empty_.py": "", "core/test_function_.py": "def test_it(): ...\n", "core/test_good_.py": case + it + "    async def helper(self): ...\n", "core/test_heir_.py": case + it + "class U(T): ...\n", "core/test_no_case_.py": "class T:\n" + it,
                             "core/test_system_.py": case + "    if False:\n        async def test_it(self): ...\n"})
         self.assertEqual([p for p in found if " runs " in p], [
             "test_a_.T.test_it is there 1 times and runs 2 times", "test_copy_.T.test_it is there 2 times and runs 1 times", "test_deep_.T.test_that.test_it is there 1 times and runs 0 times", "test_directory_.T.test_it is there 1 times and runs 0 times",
-            "test_function_.test_it is there 1 times and runs 0 times", "test_no_case_.T.test_it is there 1 times and runs 0 times", "test_system_.T.test_it is there 1 times and runs 0 times"])
+            "test_function_.test_it is there 1 times and runs 0 times", "test_heir_.U.test_it is there 0 times and runs 1 times", "test_no_case_.T.test_it is there 1 times and runs 0 times", "test_system_.T.test_it is there 1 times and runs 0 times"])
 
     def test_a_skipped_test_is_no_success(self):
         """unittest says OK for it. If nobody looked, a test could be skipped on both systems, for something that neither machine has."""
@@ -106,10 +106,10 @@ class Groups(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
             for what, body, more, code in (
                     ("it runs", "...", (), 0), ("it fails", "self.fail()", (), 1), ("it is skipped", "self.skipTest('nothing here')", (), 1), ("a part of it is skipped", "\n        with self.subTest(1): self.skipTest('nothing here')", (), 1),
-                    ("an option", "...", ("-k", "test_it"), 1)):
+                    ("nobody waits for it", "...", ("async",), 1), ("it has a yield", "yield", (), 1), ("an option", "...", ("-k", "test_it"), 1)):
                 with self.subTest(what):
-                    (pathlib.Path(d) / "test_it_.py").write_text(text.format(body))
-                    p = subprocess.run([support.PYTHON, "-B", "tests/ci/run_core_group.py", "test_it_", *more], cwd=ROOT, env={"PYTHONPATH": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                    (pathlib.Path(d) / "test_it_.py").write_text(text.format(body).replace("    def", "    async def" if more == ("async",) else "    def"))
+                    p = subprocess.run([support.PYTHON, "-B", "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_", *(m for m in more if m != "async")], cwd=ROOT, env={"PYTHONPATH": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                     self.assertEqual((p.returncode, "test_it_.T.test_it" in p.stdout), (code, "skipped" in what), p.stderr)
             p = subprocess.run([support.PYTHON, "-B", "tests/ci/run_core_group.py"], cwd=ROOT, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
             self.assertEqual(p.returncode, 1, "nothing ran")
