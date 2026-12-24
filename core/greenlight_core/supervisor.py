@@ -27,7 +27,7 @@ from . import executables, strictjson
 
 LOOK = 0.5  # seconds between two looks at the process table
 GRACE = 10  # seconds between asking a process to end and killing it
-EMPTY = 2  # looks that have to show nobody: while a process changes its program, macOS does not show it for a moment
+EMPTY = 2  # looks that have to show nobody: while a process changes its program, macOS does not say for a moment in which session it is
 MARK = "GREENLIGHT_SESSION"
 LINUX = sys.platform == "linux"
 
@@ -62,11 +62,14 @@ def table() -> dict:
                 if state not in "ZX":
                     out[int(pid)] = (int(parent), int(session), rest[15])
         return out
-    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
+    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
     for line in said.splitlines():
-        pid, parent, started = line.split(None, 2)
-        with contextlib.suppress(ProcessLookupError):  # it has ended, also if nobody has waited for it yet
-            out[int(pid)] = (int(parent), os.getsid(int(pid)), started.strip())
+        pid, parent, state, started = line.split(None, 3)
+        if not state.startswith("Z"):  # it has ended, and nobody has waited for it yet
+            session = 0
+            with contextlib.suppress(ProcessLookupError):  # see EMPTY
+                session = os.getsid(int(pid))
+            out[int(pid)] = (int(parent), session, started.strip())
     return out
 
 
@@ -190,6 +193,7 @@ def supervise(job):
             asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
         try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
+                now.pop(ended[0], None)  # its number is free from here on
                 if ended[0] == provider:
                     status, late = ended[1], time.monotonic() - began >= job["timeout_s"]
         except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started

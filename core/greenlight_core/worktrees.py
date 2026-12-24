@@ -82,7 +82,7 @@ def _identity(where, env) -> str:
 
 def _content(where) -> str:
     """Everything that is in it, byte for byte: names, kinds, permissions and what is inside. Only the index of git is left out, which git writes anew when it looks."""
-    said, where = hashlib.sha256(), os.fsencode(where)
+    said, where = hashlib.sha256(str(os.lstat(where).st_mode).encode()), os.fsencode(where)
 
     def failed(e):
         raise e
@@ -241,11 +241,11 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
         raise registry.RegistryError(f"{run_id} is not closed: its worktree stays")
     h.quiet(run_id)
     where, (said, made) = path(h.store, run), _last(h, run)
-    if said is None and os.path.lexists(where) and (built := _said(h, run)):  # it got its name, and the process died before it was given to the run
+    away = where.with_name(f".{where.name}.removing")
+    if said is None and (os.path.lexists(where) or os.path.lexists(away)) and (built := _said(h, run)):  # it got its name, and the process died before it was given to the run
         said, made = "ready", built[0][1]
     if said in (None, "removed"):
         return "unchanged", None
-    away = where.with_name(f".{where.name}.removing")
     if said == "ready" and os.path.lexists(where) == os.path.lexists(away):
         raise WorktreeError(f"{where} is {'there twice' if os.path.lexists(away) else 'gone, and Greenlight did not remove it'}")
     if said == "ready" and os.path.lexists(where):
@@ -265,6 +265,8 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
                         said = "removing"
                     for name in os.listdir(fd):  # through its descriptor: whatever gets its name meanwhile is not it
                         shutil.rmtree(name, dir_fd=fd) if stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode) else os.unlink(name, dir_fd=fd)
+                    if not os.path.samestat(os.fstat(fd), os.lstat(away)):
+                        raise WorktreeError(f"{away} was replaced while it was deleted")
                     os.rmdir(away)
         except (WorktreeError, *_FAILURES) as e:
             why = str(e)

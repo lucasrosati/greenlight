@@ -547,6 +547,7 @@ class Remove(Repositories):
             "something only staged to go": lambda w: self.git("rm", "-q", "--cached", "code/a.txt", cwd=w),
             "a change that the index hides": lambda w: (self.git("update-index", "--assume-unchanged", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("mine\n")),
             "a change that is skipped": lambda w: (self.git("update-index", "--skip-worktree", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("mine\n")),
+            "another permission of its directory": lambda w: w.chmod(0o755),
             "a setting": lambda w: self.git("config", "alias.mine", "status", cwd=w),
             "no repository any more": lambda w: (w / ".git").rename(w / "git"),
             "a submodule with a file": submodule,
@@ -667,6 +668,18 @@ class Remove(Repositories):
             with unittest.mock.patch.object(worktrees, "_say", say):
                 said, why = worktrees.remove(h, run_id, self.env)
             self.assertEqual((said, "is for a person" in why, (away / "mine.txt").read_text(), os.listdir(self.tmp / "aside")), ("kept", True, "mine\n", []))
+        with self.working() as (h, run_id, where):  # also an empty one
+            h.release(run_id, "abandoned")
+            away = where.with_name(f".{where.name}.removing")
+
+            def say_(h_, run, status, made):
+                real(h_, run, status, made)
+                if status == "removing":
+                    away.rename(self.tmp / "aside too")
+                    away.mkdir()
+            with unittest.mock.patch.object(worktrees, "_say", say_):
+                self.assertIn("was replaced while it was deleted", worktrees.remove(h, run_id, self.env)[1])
+            self.assertTrue(away.exists())
 
     def test_what_gets_its_name_while_it_is_looked_at(self):
         with self.working() as (h, run_id, where):
@@ -691,6 +704,7 @@ class Remove(Repositories):
             (where / "mine.txt").write_text("mine\n")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
             (where / "mine.txt").unlink()
+            where.rename(where.with_name(f".{where.name}.removing"))  # and it died once more
             self.assertEqual((worktrees.remove(h, run_id, self.env)[0], os.listdir(where.parent)), ("removed", []))
 
     def test_one_that_is_gone_or_there_twice(self):

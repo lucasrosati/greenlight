@@ -117,12 +117,10 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
         return "unchanged", made[number - 1]
     if number != len(made) + 1:
         raise ValueError(f"the next attempt of {run_id} is number {len(made) + 1}")
-    with worktrees.opened(h, run_id, env) as where:
-        return "ended", _session(h, run, number, prompt, prompt_hash, where, env)
+    return "ended", _session(h, h.at_work(run_id), number, prompt, prompt_hash, env)
 
 
-def _session(h, run, number, prompt, prompt_hash, where, env) -> dict:
-    """The attempt itself, in the directory that is open as `where`."""
+def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     run_id, rec = run["run_id"], h.store.get(h.project_id)
     if (rec["config"]["effective_config_hash"], rec["policy"]["policy_hash"]) != (run["effective_config_hash"], run["policy_hash"]):
         raise registry.RegistryError("the configuration is not the one of the claim")
@@ -136,15 +134,16 @@ def _session(h, run, number, prompt, prompt_hash, where, env) -> dict:
     files = _place(h, run_id)
     for d in (files.parent.parent, files.parent, files):
         statefiles.directory(d)
-    commit = h.go_on(run_id)  # right before it: a session is an effect
-    with h._tx():
-        h.at_work(run_id)
-        h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *allowed.values(), ids.now()))
-    try:
-        _supervise(h, run_id, {"files": str(files / str(number)), "mark": f"{run_id}.{number}", "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt,
-                               "timeout_s": allowed["timeout_s"], "grace": supervisor.GRACE, "bytes": BYTES})
-    finally:
-        done = settle(h, run_id, env)
+    with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
+        commit = h.go_on(run_id)  # right before it: a session is an effect
+        with h._tx():
+            h.at_work(run_id)
+            h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *allowed.values(), ids.now()))
+        try:
+            _supervise(h, run_id, {"files": str(files / str(number)), "mark": f"{run_id}.{number}", "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt,
+                                   "timeout_s": allowed["timeout_s"], "grace": supervisor.GRACE, "bytes": BYTES})
+        finally:
+            done = settle(h, run_id, env)
     return done
 
 

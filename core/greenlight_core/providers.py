@@ -5,6 +5,7 @@ What is not there, or is not what it should be, is unknown: null, and never 0.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import typing
 
@@ -44,7 +45,7 @@ def usage(provider, model=None, tokens=None, source=None, cost=None, cost_source
 
 
 def _count(x) -> int:
-    if not approvals.fits(x, int) or x < 0:
+    if not approvals.fits(x, int) or not 0 <= x < 2 ** 53:
         raise ValueError("not a count")
     return x
 
@@ -68,7 +69,9 @@ def _claude(text) -> Said:
     over = r["subtype"] == "error_max_budget_usd"
     known = ("error_max_turns", "error_during_execution", "error_max_budget_usd", "error_max_structured_output_retries")
     done = r["subtype"] == "success" and not r["is_error"]  # an API error that ends a session is a "success" with is_error
-    tokens = cost = model = None
+    tokens = cost = model = turns = None
+    with contextlib.suppress(LookupError, TypeError, ValueError):
+        turns = _count(r["num_turns"])
     try:  # `usage` leaves out what subagents used
         by = r["modelUsage"]
         tokens = sum(_count(m[k]) for m in by.values() for k in ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")), sum(_count(m["outputTokens"]) for m in by.values())
@@ -78,8 +81,7 @@ def _claude(text) -> Said:
         tokens = None
     if approvals.fits(r.get("total_cost_usd"), (int, float)) and r["total_cost_usd"] >= 0:
         cost = r["total_cost_usd"]
-    turns = r.get("num_turns")
-    return Said("done" if done else "over-budget" if over else "failed", "" if done else f"it says {r['subtype'] if r['subtype'] in known else 'that it failed'}", turns if approvals.fits(turns, int) and turns >= 0 else None,
+    return Said("done" if done else "over-budget" if over else "failed", "" if done else f"it says {r['subtype'] if r['subtype'] in known else 'that it failed'}", turns,
                 _name(r.get("session_id")), usage("claude", model, tokens, "claude: modelUsage", cost, "claude: total_cost_usd, its own estimate at API prices"))
 
 
@@ -90,7 +92,7 @@ def _codex_argv(_allowed) -> list:
 
 def _codex(text) -> Said:
     """One event in each line. https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs"""
-    events = [strictjson.loads(line) for line in text.splitlines() if line.strip()]
+    events = [strictjson.loads(line) for line in text.split("\n") if line.strip()]  # and not splitlines(): other line ends can be inside of a text
     ends = [e for e in events if e["type"] in ("turn.completed", "turn.failed")]
     done = [e["type"] for e in ends] == ["turn.completed"]
     if len(ends) > 1:

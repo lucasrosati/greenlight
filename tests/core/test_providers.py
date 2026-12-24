@@ -72,6 +72,8 @@ class Answers(unittest.TestCase):
     def test_what_codex_says(self):
         said = self.read("codex", codex())
         self.assertEqual(said, ("done", "", 1, CODEX[0]["thread_id"], {**UNKNOWN, "provider": "codex", "model": None, "quality": "observed", "input_tokens": 500, "output_tokens": 60, "source": "codex: turn.completed"}))
+        other = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in [*CODEX[:2], {"type": "item.completed", "item": {"text": "a\u2028b\x85c"}}, *CODEX[2:]])
+        self.assertEqual(self.read("codex", other).usage["input_tokens"], 500)  # line ends of a text are none of the stream
         reconnected = [*CODEX[:2], {"type": "error", "message": "Reconnecting... 1/5"}, *CODEX[2:]]
         self.assertEqual(self.read("codex", codex(reconnected)).outcome, "done")
         for events, reason in (([*CODEX[:2], {"type": "turn.failed", "error": {"message": "x"}}], "it says that it failed"), (CODEX[:3], "did not finish")):
@@ -82,7 +84,7 @@ class Answers(unittest.TestCase):
     def test_what_is_not_known_is_not_zero(self):
         """AC5: tokens and money are each known or not, on their own."""
         for name, bad in (("missing", None), ("a text", {"m": {**TOKENS, "inputTokens": "100"}}), ("negative", {"m": {**TOKENS, "outputTokens": -1}}), ("a truth", {"m": {**TOKENS, "outputTokens": True}}), ("no cache", {"m": without(TOKENS, "cacheReadInputTokens")}),
-                          ("a fraction", {"m": {**TOKENS, "outputTokens": 1.5}}), ("no model", {}), ("a list", [1])):
+                          ("a fraction", {"m": {**TOKENS, "outputTokens": 1.5}}), ("more than there can be", {"m": {**TOKENS, "outputTokens": 10 ** 4200}}), ("no model", {}), ("a list", [1])):
             with self.subTest(name):
                 said = self.read("claude", claude(modelUsage=bad))
                 self.assertEqual({k: said.usage[k] for k in ("quality", "input_tokens", "output_tokens", "source", "cost_usd")}, {"quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_usd": 0.254})
@@ -92,6 +94,9 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.read("claude", claude(total_cost_usd=0)).usage["cost_usd"], 0)  # it says so
         for bad in ({}, {"input_tokens": 1}, {"input_tokens": 1, "output_tokens": None}, None):
             self.assertEqual(self.read("codex", codex([*CODEX[:3], {"type": "turn.completed", "usage": bad}])).usage["quality"], "unknown")
+        self.assertEqual(self.read("codex", codex([*CODEX[:3], {"type": "turn.completed", "usage": {"input_tokens": 2 ** 53, "output_tokens": 1}}])).usage["quality"], "unknown")
+        for bad in (-1, 1.5, True, None, 10 ** 4200):
+            self.assertIsNone(self.read("claude", claude(num_turns=bad)).turns)
         said = self.read("claude", claude(session_id="x y", num_turns=-1, modelUsage={"a\nb": TOKENS}))
         self.assertEqual((said.session, said.turns, said.usage["model"], said.usage["quality"]), (None, None, None, "observed"))
 
@@ -299,11 +304,21 @@ class Attempt(Sessions):
             def replaced(_):
                 where.rename(aside)
                 shutil.copytree(aside, where, symlinks=True)
-            with unittest.mock.patch.object(attempts, "_room", replaced):
+            def go_on(h_, run_id_, real=leases.Holder.go_on):
+                replaced(None)
+                return real(h_, run_id_)
+            with unittest.mock.patch.object(leases.Holder, "go_on", go_on):
                 a = self.do(h, run_id, 1, self.says(claude(), "echo mine > new.txt"))[1]
             self.assertEqual(((aside / "new.txt").exists(), (where / "new.txt").exists()), (True, False))
             self.assertEqual((a["end"]["outcome"], a["end"]["work"]), ("failed", None))
             self.assertIn("is not the directory that Greenlight made", a["end"]["reason"])
+
+    def test_a_change_while_the_host_is_asked_for_room(self):
+        """That can take a minute, so the worktree is looked at after it."""
+        with self.working() as (h, run_id, where):
+            with unittest.mock.patch.object(attempts, "_room", lambda _: self.git("config", "core.hooksPath", self.evil, cwd=where)), self.refused("git configuration", worktrees.WorktreeError):
+                self.do(h, run_id)
+        self.assertFalse((self.worker_home / "argv").exists())
 
     def test_an_approval_that_is_over(self):
         with self.working() as (h, run_id, _):

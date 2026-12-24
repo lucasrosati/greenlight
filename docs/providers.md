@@ -24,9 +24,9 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 `attempt(run_id, number, prompt)` is one session, from start to end. The caller says which number it is and repeats it when it does not know whether it was made: the same one is not made twice. In this order:
 
-1. The run has its lease here and now, its worktree is provably its own, and the configuration is the one of the claim. The directory stays open from here on, so the session is in the one that was looked at.
-2. The provider has a worker, and what is left of the attempts and of the budget allows one more.
-3. `LOAD_CHECK` says that there is room.
+1. The run has its lease here and now, and the configuration is the one of the claim. The provider has a worker, and what is left of the attempts and of the budget allows one more.
+2. `LOAD_CHECK` says that there is room.
+3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at.
 4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)).
 5. The attempt is recorded, with what it is allowed.
 6. The session runs. Every 30 seconds the lease gets its heartbeat.
@@ -71,7 +71,7 @@ A run keeps its lease, and the place on the host, for as long as anything that i
 
 1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It and the provider inherit the lock of the lease, so the kernel keeps everybody out while one of them is alive, also when Greenlight is not.
 2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
-   writes that down, and the provider does not begin before its own number is written. On macOS a process can be missing from the table for a moment, so nobody is left only when two looks in a row show nobody. If it cannot be written, the session is ended.
+   writes that down, and the provider does not begin before its own number is written. On macOS the system does not say for a moment in which session a new process is, so nobody is left only when two looks in a row show nobody. If it cannot be written, the session is ended.
 3. **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force, and only then says how the session ended. `reconcile` and `release` are refused while a process that was written down is alive.
 
 **When Greenlight is gone**, the supervisor notices at once and ends the session. A new process reconciles, goes on with the same approvals, and `settle(run_id)` records how that attempt ended. A run with an attempt that has no end cannot be closed. The next one works in the same worktree, with whatever the last one left.
