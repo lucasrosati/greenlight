@@ -645,6 +645,13 @@ class Limits(Sessions):
             self.do(h, run_id, 1, "(yes | head -c 3000000 >&2) & yes | head -c 3000000; wait")
             self.assertEqual(sum(map(int, says.read_text().split())), 100_001)
 
+    def test_all_of_it_is_read(self):
+        """Also when everybody is gone before that, and it takes a while."""
+        slowly = "import os, time; real, me = os.read, os.getpid(); supervisor.os.read = lambda fd, n: real(fd, n) if n in (4096, 1 << 20) or os.getpid() != me else time.sleep(0.02) or real(fd, min(n, 1000))"
+        with self.working() as (h, run_id, _), self.supervised_with(slowly):
+            a = self.do(h, run_id, 1, self.says(claude(result="x" * 50_000)))[1]
+            self.assertEqual((a["end"]["outcome"], a["end"]["printed"]["out"]), ("done", len(claude(result="x" * 50_000)) + 1))
+
     def test_what_it_takes_to_read_an_answer(self):
         """The most memory is for one that is made for it: a list of lists. It is a multiple of what may be printed, and nothing else has a part in it."""
         for provider, text in (("claude", "[" + "[]," * 33_000 + "[]]"), ("codex", '{"type":""}\n' * 8_300)):
