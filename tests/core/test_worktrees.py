@@ -302,6 +302,18 @@ class Create(Repositories):
         with self.working(made=False) as (h, run_id, where), unittest.mock.patch.object(os, "scandir", scandir), self.refused("I/O error", worktrees.WorktreeError):
             worktrees.create(h, run_id, self.env)
 
+    def test_git_keeps_the_lease_while_it_writes(self):
+        """AC7: Greenlight can be killed while git copies a large repository."""
+        real, writes = gitio.executables.run, []
+
+        def run(name, args, env, **options):
+            if {"init", "fetch", "read-tree"} & set(args) and "GIT_INDEX_FILE" not in env:
+                writes.append(options["pass_fds"])
+            return real(name, args, env, **options)
+        with self.working(made=False) as (h, run_id, _), unittest.mock.patch.object(gitio.executables, "run", run):
+            worktrees.create(h, run_id, self.env)
+            self.assertEqual(writes, [(h.lock,)] * 3)
+
     def test_another_one_while_it_is_opened(self):
         """It was somebody else's when it was opened, and the right one when it was looked at."""
         with self.working() as (h, run_id, where):

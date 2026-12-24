@@ -620,21 +620,37 @@ class Children(Sessions):
             self.assertEqual((a["end"]["reason"], a["end"]["printed"]), ("nobody saw it end", {}))
             h.release(run_id, "abandoned")
 
+    @contextlib.contextmanager
+    def signalled(self, number):
+        """The supervisor gets this signal while its provider works."""
+        real = subprocess.Popen
+
+        def start(argv, **kw):
+            s = real(argv, **kw)
+            if argv == supervisor.command():
+                self.started = s
+            return s
+
+        def send(h, run_id):
+            self.pid()
+            self.started.send_signal(number)
+        with unittest.mock.patch.object(executables.subprocess, "Popen", start), unittest.mock.patch.object(attempts, "BEAT", 0.1), unittest.mock.patch.object(leases.Holder, "beat", send):
+            yield
+
+    def test_its_supervisor_is_asked_to_end(self):
+        """As when the computer is turned off: it ends the session first."""
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(number), self.working() as (h, run_id, _):
+                with self.signalled(number):
+                    a = self.do(h, run_id, 1, self.WORK)[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], self.alive(self.pid())), ("interrupted", "it was stopped", False))
+                (self.worker_home / "pid").unlink()
+                h.release(run_id, "abandoned")
+
     def test_its_supervisor_is_gone(self):
         """The provider is still there, and keeps everybody out: this process too."""
         with self.working() as (h, run_id, _):
-            real = subprocess.Popen
-
-            def start(argv, **kw):
-                s = real(argv, **kw)
-                if argv == supervisor.command():
-                    self.started = s
-                return s
-
-            def kill(h_, run_id_):
-                self.pid()
-                self.started.kill()
-            with unittest.mock.patch.object(executables.subprocess, "Popen", start), unittest.mock.patch.object(attempts, "BEAT", 0.1), unittest.mock.patch.object(leases.Holder, "beat", kill):
+            with self.signalled(signal.SIGKILL):
                 with self.assertRaisesRegex(leases.Held, "still alive"):
                     self.do(h, run_id, 1, self.WORK)
             alive = str(self.pid())
