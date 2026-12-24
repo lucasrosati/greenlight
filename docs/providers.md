@@ -26,10 +26,10 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 `attempt(run_id, number, prompt)` is one session, from start to end. The caller says which number it is and repeats it when it does not know whether it was made: the same one is not made twice. In this order:
 
-1. The run has its lease here and now, and the configuration is the one of the claim. The provider has a worker, and what is left of the attempts and of the budget allows one more. If the attempt before it implemented the ticket, and the work is still as it was left, there is no other one ([checkpoints.md](checkpoints.md#how-a-run-goes-on)).
+1. The run has its lease here and now, and the configuration is the one of the claim. The provider has a worker, and what is left of the attempts and of the budget allows one more. If the run was interrupted before and nobody wrote that down, that is done now.
 2. There is room: on the disks, and by `LOAD_CHECK`.
 3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at.
-4. If the run was interrupted before and nobody wrote that down, that is done now. Then `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)).
+4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)). If the attempt before it implemented the ticket, and the work is as it was left, there is no other one ([checkpoints.md](checkpoints.md#how-a-run-goes-on)).
 5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed.
 6. The session runs. Every 30 seconds the lease gets its heartbeat.
 7. When it is proved that nothing is left of what it started, its end is recorded. If it implemented the ticket, its checkpoint is written in the same transaction.
