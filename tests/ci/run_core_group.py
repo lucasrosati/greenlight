@@ -1,4 +1,4 @@
-"""Run files of the core suite, as `python -m unittest -v` does, and fail for a skipped test that is not known, and for one that never began.
+"""Run files of the core suite, as `python -m unittest -v` does, and fail for a skipped test that is not known, for one that is expected to fail, and for one that never began.
 
 `run_core_group.py test_canon test_schema`
 
@@ -36,11 +36,14 @@ SKIPPED = {
 
 if __name__ == "__main__":
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
-    program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
+    try:
+        program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
+    except SystemExit:
+        sys.exit("a file ended the program, and no test ran")
     result, tests = program.result, program.test.countTestCases()
     unknown = sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])
     for i in unknown:
         print(f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED")
     if result.testsRun != tests:  # a method called `run` takes the place of the one of TestCase
         print(f"{result.testsRun} of {tests} tests ran")
-    sys.exit(not tests or result.testsRun != tests or not result.wasSuccessful() or bool(unknown))
+    sys.exit(not tests or result.testsRun != tests or not result.wasSuccessful() or bool(result.expectedFailures or unknown))
