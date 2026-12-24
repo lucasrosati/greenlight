@@ -157,7 +157,8 @@ class Sessions(Repositories):
         for known in self.db.parent.glob("artifacts/*/*/*.processes"):
             with contextlib.suppress(OSError, LookupError, ValueError, AttributeError, TypeError):
                 for pid in supervisor.left(json.loads(known.read_text())):
-                    os.kill(pid, signal.SIGKILL)
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
 
     def shipped(self):
         doc = policy.read(VALIDATOR, cli.POLICY, "generic", 1)
@@ -491,6 +492,16 @@ class Limits(Sessions):
             prompt = self.says(claude(), "bash -c 'trap \"head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
             a = self.do(h, run_id, 1, prompt)[1]  # and what stays behind, when it is asked to end
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["stopped"] > 0), ("failed", "it printed too much", True))
+
+    def test_what_it_prints_when_it_is_asked_to_end(self):
+        """It has until its grace is over, unless it fills the disk with it."""
+        prompt = "trap 'yes | head -c 3000000; sleep 30' TERM; while true; do sleep 0.1; done"
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60), \
+                unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 2, "tokens": None, "cents": None}):
+            began = time.monotonic()
+            a = self.do(h, run_id, 1, prompt)[1]
+            self.assertEqual((a["end"]["outcome"], a["end"]["exit"]), ("timed-out", -9))
+            self.assertLess(time.monotonic() - began, 20)
 
     def test_load_check(self):
         """It runs before a session. Any answer but 0 defers it, and nothing is written."""

@@ -217,7 +217,7 @@ def supervise(job):
                 why = "printed-too-much"
             break
         if why:
-            last = why == "printed-too-much" or time.monotonic() - since >= job["grace"]  # it would fill the disk meanwhile
+            last = printed_now() > job["bytes"] or time.monotonic() - since >= job["grace"]  # it would fill the disk meanwhile
             for pid in known["pids"]:
                 if last or pid not in told:
                     told.add(pid)
