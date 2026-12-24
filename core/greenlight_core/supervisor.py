@@ -5,7 +5,7 @@ gets full and when Greenlight is gone. It does not end before everything the pro
 nobody else can work on the project.
 
 The provider does not get that lock. It gets a pipe that nobody uses, and gives it to what it starts: while its other end is open, somebody is there. Some programs, such
-as Node, do not hand on what they inherited. So this process also looks at the process table twice a second, and writes down who belongs to the provider: by its
+as Node, do not hand on what they inherited. So this process also looks at the process table a few times each second, and writes down who belongs to the provider: by its
 parent, by who started it, by its session, or by a mark in its environment that nobody else can have, and which every process gets from the one that starts it.
 Only who belongs to it is ever ended, one at a time, and never by a name.
 
@@ -30,12 +30,12 @@ import time
 
 from . import approvals, executables, providers, statefiles, strictjson
 
-LOOK = 0.5  # seconds between two looks at the process table
 GRACE = 10  # seconds between asking a process to end and killing it
 PATIENCE = 60  # seconds after that for whoever is still there, or cannot be seen. Then it is for a person
 EMPTY = 2  # looks that have to show nobody: one that begins while the list is made is only in the next one
 MARK = "GREENLIGHT_SESSION"
 LINUX = sys.platform == "linux"
+LOOK = 0.5 if LINUX else 0.25  # seconds between two looks at the process table. On macOS whoever comes and goes between two of them is not seen, and on Linux it is adopted
 ROUND = 50_000 if not LINUX else int(pathlib.Path("/proc/sys/kernel/pid_max").read_bytes()) // 2  # so many processes after which a number can be given again: half of what there is
 WHY = ("exited", "timed-out", "printed-too-much", "disk-full", "stopped", "not-written-down", "not-seen")  # why a session was over
 
@@ -45,11 +45,14 @@ def command() -> list:
 
 
 # ------------------------------------------------------------------------------------------ what the system says
+_LIBC, _TEXT = ctypes.CDLL(None), ctypes.create_string_buffer(1 << 20)  # once: a look asks thousands of times
+
+
 def _sysctl(name) -> bytes:
     """What macOS says of one name, or of one number after another; empty if it does not."""
-    size, text, libc = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20), ctypes.CDLL(None)
-    failed = libc.sysctlbyname(name, text, ctypes.byref(size), None, 0) if isinstance(name, bytes) else libc.sysctl((ctypes.c_int * len(name))(*name), len(name), text, ctypes.byref(size), None, 0)
-    return b"" if failed else ctypes.string_at(text, size.value)
+    size = ctypes.c_size_t(len(_TEXT))
+    failed = _LIBC.sysctlbyname(name, _TEXT, ctypes.byref(size), None, 0) if isinstance(name, bytes) else _LIBC.sysctl((ctypes.c_int * len(name))(*name), len(name), _TEXT, ctypes.byref(size), None, 0)
+    return b"" if failed else ctypes.string_at(_TEXT, size.value)
 
 
 def boot() -> str:
@@ -69,7 +72,7 @@ def _stat(pid) -> list:
 def _info(pid, flavor, size) -> bytes | None:
     """What macOS says of one process (libproc.h), all of it at one moment. None if it is gone, and for a moment while it changes its program."""
     said = ctypes.create_string_buffer(size)
-    return said.raw if ctypes.CDLL(None).proc_pidinfo(pid, flavor, ctypes.c_uint64(0), said, size) == size else None
+    return said.raw if _LIBC.proc_pidinfo(pid, flavor, ctypes.c_uint64(0), said, size) == size else None
 
 
 def _unique(pid) -> tuple:
@@ -108,9 +111,8 @@ def table() -> dict:
                 if state not in "ZX":
                     out[int(pid)] = (int(parent), int(session), rest[15], None, None)
         return out
-    libc = ctypes.CDLL(None)
-    pids = (ctypes.c_int * (libc.proc_listallpids(None, 0) + 1000))()
-    count = libc.proc_listallpids(pids, ctypes.sizeof(pids))
+    pids = (ctypes.c_int * (_LIBC.proc_listallpids(None, 0) + 1000))()
+    count = _LIBC.proc_listallpids(pids, ctypes.sizeof(pids))
     if not 0 < count < len(pids):
         raise OSError("the system does not say which processes there are")
     for pid in pids[:count]:
@@ -158,7 +160,7 @@ def _signal(pid, held, number) -> bool:
         return True
     token = (ctypes.c_uint32 * 8)()  # audit_token_t
     token[5], token[7] = pid, held
-    return ctypes.CDLL(None).proc_signal_with_audittoken(ctypes.byref(token), number) == 0
+    return _LIBC.proc_signal_with_audittoken(ctypes.byref(token), number) == 0
 
 
 def end(pid, who, number) -> bool:
@@ -316,7 +318,7 @@ def supervise(job):
     for fd in filter(None, (job["where"], job["lock"])):  # whoever has the lock could let go of it
         os.set_inheritable(fd, False)
     _can_end()
-    if own and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
+    if own and _LIBC.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
         raise OSError("the system does not let this process adopt what the provider starts")
     woken, wakes = os.pipe()
     os.set_blocking(wakes, False)

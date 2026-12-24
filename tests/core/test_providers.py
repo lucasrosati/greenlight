@@ -1391,7 +1391,7 @@ class Supervisor(unittest.TestCase):
         s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": f"x of {os.getpid()}", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
-        self.assertLess(int((tmp / "looks").read_text()), 12)
+        self.assertLess(int((tmp / "looks").read_text()), 2 / supervisor.LOOK + 8)
 
     @unittest.skipUnless(supervisor.LINUX, "only there it adopts them")
     def test_whoever_no_look_at_the_table_shows(self):

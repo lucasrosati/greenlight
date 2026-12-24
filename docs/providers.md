@@ -45,7 +45,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | budget | `limits.budget` ([policy.md](policy.md#budgets)) | the provider, and the ledger after it | no other attempt. Claude Code is told how much is left, and stops by itself |
 | what it prints | 8 MiB, on both outputs together | the supervisor accepts no more than that, so **it is exact**, whatever the provider does. It reads one byte more, only to know that there is more. What is still in the two pipes stays in the kernel, at most 64 KiB each, and is thrown away | the session is ended, at once: `failed` |
 | one file | 2 GiB | the kernel (`RLIMIT_FSIZE`), for everything that the session starts: **exact** | the program that writes it is ended or gets an error |
-| the disks meanwhile | 20 GiB less than at the start, whoever wrote them. So 10 GiB are still free then | the supervisor, twice a second: **not exact** | the session is ended, at once: `interrupted` |
+| the disks meanwhile | 20 GiB less than at the start, whoever wrote them. So 10 GiB are still free then | the supervisor, at each of its looks: **not exact** | the session is ended, at once: `interrupted` |
 
 - **What is printed goes into no file.** It goes through a pipe that only the supervisor reads, up to the limit, and into its memory. Reading an answer takes a small multiple of its size: at most about 200 MB for one that is made for it. The largest real answers that were seen have 0.4 MB.
 - **Files are not limited all together.** Between two looks a session can write as fast as the disk takes it. The 10 GiB are there for that. A limit that the system keeps for all of a session, also for memory and processes, needs the identity of #47.
@@ -85,7 +85,7 @@ With it: the reason, the exit, the time it took, how many other processes had to
 A run keeps its lease, and the place on the host, **until it is proved that nothing is left** of what it started. Three things are looked at:
 
 1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It inherits the lock of the lease, so the kernel keeps everybody out while it is alive, also when Greenlight is not. The provider does not get the lock: it could let go of it, or keep it for ever.
-2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by who started it (macOS remembers that also when that one is gone), by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
+2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second on Linux, and four times on macOS, the supervisor looks for everything that comes from the provider: by its parent, by who started it (macOS remembers that also when that one is gone), by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
    writes that down, and the provider does not begin before its own number is written. On macOS the system does not say for a moment in which session a new process is, so nobody is left only when two looks in a row show nobody. A session where nobody is seen any more is forgotten, because its number can be of somebody else later. If it cannot be written, or the table cannot be read for ten seconds, the session is ended.
 3. **What the provider was given.** Its two outputs, and one more pipe that nobody uses. Whoever still has one of them keeps it open, and the kernel says so, also if nobody sees that process.
 
@@ -94,7 +94,9 @@ A run keeps its lease, and the place on the host, **until it is proved that noth
 ### Who is ended
 
 **Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later. So a process is written down with who it is: on macOS by a number that no other process gets until the computer starts again, and on Linux by when it was started, to a hundredth of a second (Linux gives
-no number a second time before it has given all the others). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
+no number a second time before it has given all the others). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal.
+
+Whose child a process is, and in which session, is only said by numbers. The supervisor counts how many processes began since the look before. If there were so many that a number could have been given a second time, it takes no such number for a proof, and the end of that session is for a person. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
 
 `LOAD_CHECK` runs under the same supervisor, with the same rules.
 
@@ -102,7 +104,7 @@ no number a second time before it has given all the others). The signal goes thr
 
 Then the run keeps its lease and its place on the host, nothing else starts, and **a person has to look**. That is so when
 
-- the supervisor was killed, or gave up, because somebody could not be ended or still has something that the provider was given;
+- the supervisor was killed, or failed (then it first ends what it knows of), or gave up, because somebody could not be ended or still has something that the provider was given;
 - what it wrote down is missing, cannot be read or has another form.
 
 If a process that was written down is alive, it is named, and nothing else helps than its end. If not, `confirm(run_id, reason)` records that a person looked and what at, for that session and no other, and it is only added. Nothing in the core calls it. No command does yet either: the one that will has to be for a person at a terminal.
