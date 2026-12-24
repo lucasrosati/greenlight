@@ -661,8 +661,7 @@ class Resume(Runs):
             self.implement(h, run_id)
             h.store.db.set_trace_callback(None)
         said = said[:next(n for n, s in enumerate(said) if s.startswith("INSERT INTO attempts "))]
-        self.assertNotIn("COMMIT", said[max(n for n, s in enumerate(said) if s == "the files"):])
-        self.assertIn("COMMIT", said)
+        self.assertEqual([s for s in said if s in ("BEGIN IMMEDIATE", "the files", "COMMIT", "ROLLBACK")][-2:], ["BEGIN IMMEDIATE", "the files"])
 
     def test_a_checkpoint_that_is_stale(self):
         """AC6, AC7: somebody changed the work after it was written down. It proves nothing any more, and what they did stays."""
