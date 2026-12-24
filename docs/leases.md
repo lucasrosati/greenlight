@@ -82,8 +82,8 @@ A process killed at any write leaves the state before that write or the one afte
 
 ## Limits
 
-- **The lock proves something about the process that has it, and about nobody else.** A child that inherits it keeps the others out for as long as it lives, and cannot go on, renew or release anything itself. A session of a provider inherits it, and
-  the processes that do not are followed ([providers.md](providers.md#what-is-still-alive)). Whatever another phase starts that can have effects has to do the same.
+- **The lock proves something about the process that has it, and about nobody else.** A child that inherits it keeps the others out for as long as it lives, and cannot go on, renew or release anything itself. The supervisor of a session inherits it. The provider
+  does not, and its processes are followed ([providers.md](providers.md#what-is-still-alive)). Whatever another phase starts that can have effects has to do the same.
 - **The legacy runner is not kept out** ([spec §10](spec/v1.md#10-leases-and-scheduling-v1)): `greenlight.sh` knows nothing of these leases. `run --legacy`, and `doctor` looking for its pidfile, do not exist yet, and are needed before the first real run (#44).
 - One heavy validation at a time on the host is for the phase that validates.
 - The reasons in the ledger are for the operator of this host: the one of a block or of a confirmation can have a path of it. A phase that shows them elsewhere has to leave them out.

@@ -1,10 +1,12 @@
 """Test worlds for the core: temporary HOME and GREENLIGHT_HOME, an authorized root with synthetic
 git repositories, and a fail-closed `gh` shim. Nothing reads the caller's HOME, credentials or network."""
+import atexit
 import json
 import os
 import pathlib
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,8 @@ CLI = ROOT / "bin" / "greenlight"
 FILE = 32 << 20  # bytes of one file: the kernel keeps to it, in this process and in all that it starts
 ALL = 256 << 20  # bytes that one test may leave in its directory
 ROOM = 6 << 30  # bytes that have to be free before anything begins
+START = shutil.disk_usage(tempfile.gettempdir()).free
+LOST = min(16 << 30, START // 2)  # bytes that may go while the tests run, whoever uses them
 
 
 def contain():
@@ -30,6 +34,14 @@ def contain():
         hard = resource.getrlimit(what)[1]
         most = most if hard == resource.RLIM_INFINITY else min(most, hard)
         resource.setrlimit(what, (most, most))
+
+    def look(*_):
+        free_now = shutil.disk_usage(tempfile.gettempdir()).free
+        if free_now < START - LOST:
+            raise RuntimeError(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
+    signal.signal(signal.SIGALRM, look)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it
+    atexit.register(signal.setitimer, signal.ITIMER_REAL, 0)
 
 
 contain()

@@ -675,7 +675,7 @@ class Remove(Repositories):
         """It was proved that nothing would be lost, and then somebody put another directory there."""
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
-            with unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: self.stop(d) if "dir_fd" in kw else real(d, *a, **kw)):
+            with unittest.mock.patch.object(worktrees, "_delete", self.stop):
                 self.assertIn("the disk went away", worktrees.remove(h, run_id, self.env)[1])
             self.assertEqual(self.events(run_id)[-1], "removing")
             away = where.with_name(f".{where.name}.removing")
@@ -695,7 +695,7 @@ class Remove(Repositories):
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
 
     @staticmethod
-    def stop(_):
+    def stop(*_):
         raise OSError("the disk went away")
 
     def test_no_name_is_taken_from_anybody(self):
@@ -749,19 +749,54 @@ class Remove(Repositories):
                     (away / "mine.txt").write_text("mine\n")
             with unittest.mock.patch.object(worktrees, "_say", say):
                 said, why = worktrees.remove(h, run_id, self.env)
-            self.assertEqual((said, "is for a person" in why, (away / "mine.txt").read_text(), os.listdir(self.tmp / "aside")), ("kept", True, "mine\n", []))
+            self.assertEqual((said, "is for a person" in why, (away / "mine.txt").read_text()), ("kept", True, "mine\n"))
+            self.assertEqual((self.tmp / "aside/code/a.txt").read_text(), "web 2\n")  # and somebody moved that one, so it stays too
         with self.working() as (h, run_id, where):  # also an empty one
             h.release(run_id, "abandoned")
             away = where.with_name(f".{where.name}.removing")
 
-            def say_(h_, run, status, made):
-                real(h_, run, status, made)
-                if status == "removing":
+            def delete(*a, real=worktrees._delete):
+                if not (self.tmp / "aside too").exists():
                     away.rename(self.tmp / "aside too")
                     away.mkdir()
-            with unittest.mock.patch.object(worktrees, "_say", say_):
+                real(*a)
+            with unittest.mock.patch.object(worktrees, "_delete", delete):
                 self.assertIn("was replaced while it was deleted", worktrees.remove(h, run_id, self.env)[1])
             self.assertTrue(away.exists())
+
+    def test_what_is_added_after_it_was_looked_at(self):
+        """Somebody still has one of its directories open. Only what was looked at is deleted, and the rest is for a person."""
+        def added(at):
+            (at / "mine.txt").write_text("mine\n")
+
+        def deeper(at):
+            (at / "code" / "mine.txt").write_text("mine\n")
+
+        def changed(at):
+            (at / "code/a.txt").write_text("mine\n")
+
+        def touched(at):
+            (at / "run.sh").chmod(0o700)
+
+        def replaced(at):
+            (at / "code").rename(at / "elsewhere")
+            (at / "code").mkdir()
+            deeper(at)
+        real = worktrees._say
+        for change in (added, deeper, changed, touched, replaced):
+            with self.subTest(change.__name__), self.working() as (h, run_id, where):
+                h.release(run_id, "abandoned")
+                away = where.with_name(f".{where.name}.removing")
+
+                def say(h_, run, status, made):
+                    real(h_, run, status, made)
+                    if status == "removing":
+                        change(away)
+                with unittest.mock.patch.object(worktrees, "_say", say):
+                    said, why = worktrees.remove(h, run_id, self.env)
+                self.assertEqual((said, "is for a person" in why, "mine." in why), ("kept", True, False))
+                left = {p.relative_to(away).as_posix(): p for p in away.rglob("*")}
+                self.assertTrue([p for n, p in left.items() if p.name == "mine.txt" or n == "code/a.txt" and p.read_text() == "mine\n" or n == "run.sh" and p.stat().st_mode & 0o777 == 0o700], sorted(left)[:5])
 
     def test_what_gets_its_name_while_it_is_looked_at(self):
         with self.working() as (h, run_id, where):
@@ -819,7 +854,7 @@ class Remove(Repositories):
 
             def work():
                 with unittest.mock.patch.object(worktrees, "_move", step(worktrees._move)), unittest.mock.patch.object(worktrees, "_say", step(worktrees._say)), \
-                        unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: (step(real) if "dir_fd" in kw else real)(d, *a, **kw)), self.at("web") as h:
+                        unittest.mock.patch.object(worktrees, "_delete", lambda fd, name, known, at=b"", real=worktrees._delete: (step(real) if at == b"" and name in (b"code", b".git") else real)(fd, name, known, at)), self.at("web") as h:
                     worktrees.remove(h, self.run_id, self.env)
                 return count[0]
             pid, said = self.process(work)

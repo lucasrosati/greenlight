@@ -39,7 +39,7 @@ shares the branches, the hooks and the configuration of that repository with the
 
 Only the index of git is not compared as a file, because git writes it anew when it only looks; what is staged in it is. The dates of two directories are not compared either, because they change with that index and with the name of the worktree: `.git`, and the worktree itself. Their owner, permissions, ACL, flags and attributes are.
 
-First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. No move ever takes a name that something has. An interruption leaves it in one of these places, and `remove` goes on
+First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. Each entry is compared once more right before it is deleted: what was added or changed meanwhile stays, with all that it is in, for a person. No move ever takes a name that something has. An interruption leaves it in one of these places, and `remove` goes on
 from there. If the deletion itself was interrupted, nobody can tell any more whether something was added: what is left stays in `.removing`, for a person.
 
 In B3 nobody pushes the work, so a worktree with work in it always stays. Deleting one whose work was merged is for the phase that can prove it.
@@ -58,7 +58,7 @@ The messages say what is wrong, and not the names that a worker gave to files. A
 - A program that only marks files, such as a backup, an indexer or a virus scanner, makes a worktree stay. Then a person deletes it.
 - Between the last look and the deletion of the empty directory itself somebody of the same user could put another empty directory in its place, and it would be deleted. Nothing is in it. That nobody else can write there is a part of #47.
 - Filters are not applied: files of Git LFS are the pointers, and submodules are empty directories.
-- A process that already had a directory of the worktree open could write there between the look and the deletion, which goes through the directory that was looked at, whatever has its name by then. Of the run itself none is left by then ([providers.md](providers.md#what-is-still-alive)).
+- Between the last look at a file and its deletion there are a few microseconds, in which a process of the same user that already has it open could still write to it. Of the run itself none is left by then ([providers.md](providers.md#what-is-still-alive)). That nobody else can write there is a part of #47.
 - A tool that changes the git configuration of the repository, for example to install its hooks, makes the worktree unusable for the run.
 - Its inode tells a directory from any other for as long as it exists. After a move to another disk, or a restore from a backup, a worktree is another one: it stays, and is not used.
 - A checkout without its whole history, or that lacks the commit, cannot give it. Nothing is asked of a remote.

@@ -67,6 +67,16 @@ class Harmless(unittest.TestCase):
         with unittest.mock.patch.object(support, "ROOM", 1 << 62), self.assertRaisesRegex(RuntimeError, "not enough room"):
             support.contain()
 
+    def test_all_of_it_together_has_a_limit(self):
+        """A loop can write one small file after another. While the tests run, somebody looks at the disk every second."""
+        handler = signal.getsignal(signal.SIGALRM)
+        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
+        handler(signal.SIGALRM, None)
+        with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(RuntimeError, "the disk lost"):
+            handler(signal.SIGALRM, None)
+        self.assertLessEqual(support.LOST, 16 << 30)
+        self.assertRegex((ROOT / "tests/harness/lib.sh").read_text(), r"(?m)^\[\[ \"\$\(df -Pk .* -gt 6291456 \]\]")
+
     def test_every_module_that_writes_is_contained(self):
         for name, text in self.code("tests/core").items():
             if re.search(r"tempfile|write_text|write_bytes", text) and not name.endswith(("support.py", "approval_model.py")):

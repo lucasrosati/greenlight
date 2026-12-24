@@ -25,7 +25,6 @@ class Said(typing.NamedTuple):
     outcome: str
     reason: str
     turns: int | None
-    session: str | None
     usage: dict
 
 
@@ -61,23 +60,19 @@ def _money(x) -> int | float | None:
     return x if approvals.fits(x, (int, float)) and x >= 0 else None
 
 
-def _session(x) -> str | None:
-    """Both providers name a session by a UUID. Anything else could be something that nobody should keep."""
-    return x if isinstance(x, str) and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", x) else None
-
-
 def _models(x) -> str | None:
-    """The names of the models, only if all have the form of one: short words in small letters. A key or a token does not."""
-    return x if isinstance(x, str) and len(x) <= 200 and re.fullmatch(r"(?:(?:^|,)[a-z0-9]{1,12}(?:[.:@/-][a-z0-9]{1,12}){0,9}(?:\[1m\])?)+", x) else None
+    """The names of the models, only if all are made of words that are known here, and the numbers of a version and a date. A new family has to be added; until then its model is unknown."""
+    one = r"claude-(?:fable|haiku|opus|sonnet)-\d{1,2}(?:-\d{1,2})?(?:-20\d{6})?(?:\[1m\])?"
+    return x if isinstance(x, str) and re.fullmatch(f"{one}(?:,{one}){{0,9}}", x, re.ASCII) else None
 
 
 def told(provider, said) -> Said:
     """What another process wrote down of an answer, only if read() could have given it. ValueError if not."""
-    if not approvals.fits(said, {"outcome": str, "reason": str, "turns": (int, type(None)), "session": (str, type(None)), "usage": dict}):
+    if not approvals.fits(said, {"outcome": str, "reason": str, "turns": (int, type(None)), "usage": dict}):
         raise ValueError("not an answer")
     said, u = Said(**said), said["usage"]
     tokens = (_count(u.get("input_tokens")), _count(u.get("output_tokens"))) if u.get("quality") == "observed" else None
-    if said.outcome not in ("done", "failed", "over-budget") or said.reason not in REASONS or said.turns is not None and _count(said.turns) != said.turns or _session(said.session) != said.session \
+    if said.outcome not in ("done", "failed", "over-budget") or said.reason not in REASONS or said.turns is not None and _count(said.turns) != said.turns \
             or not strictjson.dumps(u) == strictjson.dumps(usage(provider, _models(u.get("model")), tokens, _money(u.get("cost_usd")))):
         raise ValueError("not an answer")
     return said
@@ -108,7 +103,7 @@ def _claude(text) -> Said:
     except (LookupError, TypeError, ValueError, AttributeError):
         tokens = None
     return Said("done" if done else "over-budget" if over else "failed", "" if done else f"it says {r['subtype'] if r['subtype'] in _ERRORS else 'that it failed'}", turns,
-                _session(r.get("session_id")), usage("claude", model, tokens, _money(r.get("total_cost_usd"))))
+                usage("claude", model, tokens, _money(r.get("total_cost_usd"))))
 
 
 # ------------------------------------------------------------------------------------------ Codex
@@ -119,22 +114,22 @@ def _codex_argv(_allowed) -> list:
 
 def _codex(text) -> Said:
     """One event in each line. https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs"""
-    first, ends = None, []
+    events, ends = 0, []
     for line in re.finditer(r"[^\n]+", text):  # and not splitlines(): other line ends can be inside of a text. One at a time: only what is needed stays in memory
         if line[0].strip():
             e = strictjson.loads(line[0])
-            first = first or e
+            events += 1
             if e["type"] in ("turn.completed", "turn.failed"):
                 ends = [*ends[:1], e]
     done = [e["type"] for e in ends] == ["turn.completed"]
-    if len(ends) > 1:
+    if not events or len(ends) > 1:
         raise ValueError("not one turn")
     tokens = None
     try:
         tokens = (_count(ends[0]["usage"]["input_tokens"]), _count(ends[0]["usage"]["output_tokens"]))
     except (LookupError, TypeError, ValueError):
         pass
-    return Said("done" if done else "failed", "" if done else "it says that it failed" if ends else "it did not finish its turn", len(ends), _session(first.get("thread_id")), usage("codex", None, tokens))
+    return Said("done" if done else "failed", "" if done else "it says that it failed" if ends else "it did not finish its turn", len(ends), usage("codex", None, tokens))
 
 
 ADAPTERS = {"claude": Adapter(_claude_argv, _claude, frozenset(("tokens", "cents"))), "codex": Adapter(_codex_argv, _codex, frozenset(("tokens",)))}

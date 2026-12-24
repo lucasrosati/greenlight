@@ -4,9 +4,10 @@ attempts.py starts command() as a program of its own. It starts the provider (or
 gets full and when Greenlight is gone. It does not end before everything the provider started has. All that time it holds the lock of the lease, which it inherited, so
 nobody else can work on the project.
 
-That lock alone is not enough: some programs, such as Node, do not give what they inherited to what they start. So this process also looks at the
-process table twice a second, and writes down who belongs to the provider: by its parent, by who started it, by its session, or by a mark in its environment,
-which every process gets from the one that starts it. Only who belongs to it is ever ended, one at a time, and never by a name.
+The provider does not get that lock. It gets a pipe that nobody uses, and gives it to what it starts: while its other end is open, somebody is there. Some programs, such
+as Node, do not hand on what they inherited. So this process also looks at the process table twice a second, and writes down who belongs to the provider: by its
+parent, by who started it, by its session, or by a mark in its environment that nobody else can have, and which every process gets from the one that starts it.
+Only who belongs to it is ever ended, one at a time, and never by a name.
 
 It says that nobody is left only when that is proved. Otherwise, and when it was killed itself, a person has to look (leases.Holder.quiet).
 
@@ -24,7 +25,6 @@ import resource
 import select
 import signal
 import struct
-import subprocess
 import sys
 import time
 
@@ -65,24 +65,40 @@ def _stat(pid) -> list:
         return f.read().rpartition(")")[2].split()
 
 
+def _info(pid, flavor, size) -> bytes | None:
+    """What macOS says of one process (libproc.h), all of it at one moment. None if it is gone, and for a moment while it changes its program."""
+    said = ctypes.create_string_buffer(size)
+    return said.raw if ctypes.CDLL(None).proc_pidinfo(pid, flavor, ctypes.c_uint64(0), said, size) == size else None
+
+
 def _unique(pid) -> tuple:
-    """(its number, the one of who started it, its version), all of macOS: no other process ever gets the first two, and it has another version after each change of its program. Or three times None."""
-    said = ctypes.create_string_buffer(56)  # proc_uniqidentifierinfo
-    return struct.unpack_from("QQI", said.raw, 16) if ctypes.CDLL(None).proc_pidinfo(pid, 17, ctypes.c_uint64(0), said, 56) == 56 else (None, None, None)
+    """(its number for ever, the one of who started it, its version), of macOS: no other process gets the first two before the computer starts again, and it has another version
+    after each change of its program. Or three times None."""
+    said = _info(pid, 17, 56)  # PROC_PIDUNIQIDENTIFIERINFO
+    return struct.unpack_from("QQI", said, 16) if said else (None, None, None)
 
 
-def _began(pid) -> str | None:
-    """When the process that has this number now was started, as in table()."""
-    if LINUX:
-        with contextlib.suppress(OSError):
-            return _stat(pid)[19]
-        return None
-    said = _sysctl((1, 14, 1, pid))  # KERN_PROC_PID: a kinfo_proc, which begins with the time
-    return time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(struct.unpack_from("q", said)[0])) if said else None
+def _row(pid) -> tuple | None:
+    """What table() has of a process on macOS. All of it is of the same one: whoever has this number is asked before and after."""
+    for _ in range(20):
+        (who, origin, _), short, session = _unique(pid), _info(pid, 13, 64), None  # PROC_PIDT_SHORTBSDINFO: its number, and its parent's
+        with contextlib.suppress(ProcessLookupError):
+            session = os.getsid(pid)
+        if who and short and session is not None and _unique(pid)[0] == who:
+            return struct.unpack_from("I", short, 4)[0], session, str(who), who, origin
+        there = _sysctl((1, 14, 1, pid))  # KERN_PROC_PID, which also shows one that changes its program
+        if not there or there[36] == 5:  # SZOMB: it has ended, and nobody has waited for it yet
+            return None
+        time.sleep(0.001)
+    return None, None, None, None, None
 
 
 def table() -> dict:
-    """{pid: (its parent, its session, when it started, its number for ever, the one of who started it)} of every process that has not ended. What is not said is None."""
+    """{pid: (its parent, its session, who it is, its number for ever, the one of who started it)} of every process that has not ended.
+
+    Who it is tells it from any other one that has this number before or after: the number for ever on macOS, and when it was started on Linux, which has no such number.
+    Of one that is there, and of which nothing is said, all of it is None.
+    """
     out = {}
     if LINUX:
         for pid in filter(str.isdigit, os.listdir("/proc")):
@@ -91,14 +107,14 @@ def table() -> dict:
                 if state not in "ZX":
                     out[int(pid)] = (int(parent), int(session), rest[15], None, None)
         return out
-    said = executables.run_given("ps", ["/bin/ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], {"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, encoding="utf-8", check=True, timeout=30).stdout
-    for line in said.splitlines():
-        pid, parent, state, started = line.split(None, 3)
-        if not state.startswith("Z"):  # it has ended, and nobody has waited for it yet
-            session = None
-            with contextlib.suppress(ProcessLookupError):  # see EMPTY
-                session = os.getsid(int(pid))
-            out[int(pid)] = (int(parent), session, started.strip(), *_unique(int(pid))[:2])
+    libc = ctypes.CDLL(None)
+    pids = (ctypes.c_int * (libc.proc_listallpids(None, 0) + 1000))()
+    count = libc.proc_listallpids(pids, ctypes.sizeof(pids))
+    if not 0 < count < len(pids):
+        raise OSError("the system does not say which processes there are")
+    for pid in pids[:count]:
+        if row := _row(pid):
+            out[pid] = row
     return out
 
 
@@ -115,9 +131,17 @@ def marked(pid, mark) -> bool:
 
 
 # ------------------------------------------------------------------------------------------ one process, and no other
-def _hold(pid) -> int | None:
-    """What names the process that has this number now, and nobody who gets the number later: a descriptor on Linux, and the version of the process on macOS."""
-    return os.pidfd_open(pid) if LINUX else _unique(pid)[2]
+def _hold(pid) -> tuple:
+    """(who has this number now, as in table(), and what names that one to the kernel, and nobody who gets the number later): a descriptor on Linux, and the version of the process on macOS."""
+    if not LINUX:
+        who, _, version = _unique(pid)  # both at one moment
+        return who and str(who), version
+    held = os.pidfd_open(pid)  # first it is held, and then it is looked at
+    try:
+        return _stat(pid)[19], held
+    except BaseException:
+        os.close(held)
+        raise
 
 
 def _signal(pid, held, number) -> bool:
@@ -129,28 +153,27 @@ def _signal(pid, held, number) -> bool:
     return ctypes.CDLL(None).proc_signal_with_audittoken(ctypes.byref(token), number) == 0
 
 
-def end(pid, started, number) -> bool:
-    """Give this signal to the process that began at `started`, and to no other: its number alone can be of somebody else by now. Whether it got it.
+def end(pid, who, number) -> bool:
+    """Give this signal to the process that has this number and is `who`, as in table(), and to no other: the number alone can be of somebody else by now. Whether it got it.
 
     The only place of the core that ends a process which is not its own child. There is no signal to a group, to a name or to everybody.
     """
     if pid <= 1:  # for the kernel, 0 and what is below are groups, and -1 is everybody
         return False
-    held = None
-    try:
-        held = _hold(pid)
-        return held is not None and _began(pid) == started and _signal(pid, held, number)
-    except OSError:  # it is gone, or of another user
-        return False
-    finally:
-        if LINUX and held is not None:
-            os.close(held)
+    with contextlib.suppress(OSError):  # it is gone, or of another user
+        its, held = _hold(pid)
+        try:
+            return its is not None and its == who and _signal(pid, held, number)
+        finally:
+            if LINUX:
+                os.close(held)
+    return False
 
 
 def _can_end():
     """Refuse a system where a signal cannot be given to one process only."""
     own = os.getpid()
-    held = _hold(own)
+    _, held = _hold(own)
     good = held is not None and _signal(own, held, 0 if LINUX else signal.SIGCONT)
     if LINUX:
         os.close(held)
@@ -167,25 +190,26 @@ def nobody(mark) -> dict:
 def follow(known, now, parent=None) -> dict:
     """What is left in the table `now` of `known`, and all that it started.
 
-    `known`: {"pids": {pid: when it started}, "sessions": {pid of who began it: [when that one started, looks in a row that showed nobody in it]}, "unique": the numbers for ever of those pids, "mark": ...}.
+    `known`: {"pids": {pid: who it is}, "sessions": {pid of who began it: [who that one is, looks in a row that showed nobody in it]}, "unique": the numbers for ever of those pids, "mark": ...}.
     A process belongs to it that is a child of one that does, was started by one that does or did at the last look, is in a session that one of them began, or is marked. `parent` gets the
     children of those that ended.
     """
     began, unsaid = {p: row[2] for p, row in now.items()}, any(row[1] is None for row in now.values())
-    pids = {p: s for p, s in known["pids"].items() if p > 1 and began.get(p) == s}  # the same number can be another process now
+    pids = {p: s for p, s in known["pids"].items() if p > 1 and p in now and began[p] in (s, None)}  # the same number can be another process now. One of which nothing is said is there
     sessions, unique = {}, set(known["unique"])
     for s, (when, empty) in known["sessions"].items():  # and another session: one where nobody is seen any more is forgotten, but not at once (see EMPTY)
         empty = 0 if any(row[1] == s for row in now.values()) else empty if unsaid else empty + 1
-        if s > 1 and began.get(s, when) == when and empty < EMPTY:
+        if s > 1 and began.get(s, when) in (when, None) and empty < EMPTY:
             sessions[s] = [when, empty]
     while True:
         sessions = {**{p: [s, 0] for p, s in pids.items() if now[p][1] == p}, **sessions}  # only those that one of them began: in another one there are others
         unique |= {now[p][3] for p in pids if now[p][3]}
-        more = [p for p, (its, session, _, _, origin) in now.items() if p > 1 and p not in pids and (its in pids or its == parent or session in sessions or origin in unique)]
+        more = [p for p, (its, session, _, _, origin) in now.items() if p > 1 and p not in pids and its is not None and (its in pids or its == parent or session in sessions or origin in unique)]
         if not more:  # what is left could still have lost everybody who led to it
-            more = [p for p in now if p > 1 and p not in pids and marked(p, known["mark"])]
+            more = [p for p in now if p > 1 and p not in pids and began[p] is not None and marked(p, known["mark"])]
         if not more:
-            return {**known, "pids": pids, "sessions": sessions, "unique": sorted(now[p][3] for p in pids if now[p][3])}
+            unique = known["unique"] if unsaid else (now[p][3] for p in pids if now[p][3])
+            return {**known, "pids": pids, "sessions": sessions, "unique": sorted(unique)}
         pids |= {p: began[p] for p in more}
 
 
@@ -206,7 +230,7 @@ def proved(known) -> bool:
 
 
 def left(known) -> dict:
-    """{pid: when it started} of the processes that are alive of those that were written down, and of all that they started. That there is none is not a proof."""
+    """{pid: who it is} of the processes that are alive of those that were written down, and of all that they started. That there is none is not a proof."""
     if proved(known):
         return {}
     for _ in range(EMPTY):
@@ -226,7 +250,7 @@ def write(path, value):
     os.replace(f"{path}.new", path)
 
 
-def _start(job, streams, gate, opens) -> int:
+def _start(job, streams, kept, gate, opens) -> int:
     """The provider, in a session of its own. It waits at the gate, and ends there if this process does."""
     pid = os.fork()
     if pid:
@@ -240,6 +264,7 @@ def _start(job, streams, gate, opens) -> int:
         if os.read(gate, 1):
             for theirs, own in enumerate(streams):
                 os.dup2(own, theirs)
+            os.set_inheritable(kept, True)
             os.fchdir(job["where"])
             executables.become(job["argv"], {**job["env"], MARK: job["mark"]})
     finally:
@@ -256,12 +281,12 @@ def _disks(job) -> list:
     return out
 
 
-def _nobody_has(prints) -> bool:
-    """Whether the other end of each of these is closed: then nobody is left who could print there."""
+def _nobody_has(ours) -> bool:
+    """Whether the other end of each of these pipes is closed everywhere."""
     ends = select.poll()
-    for fd in prints:
+    for fd in ours:
         ends.register(fd, select.POLLIN)
-    return sum(bool(said & select.POLLHUP) for _, said in ends.poll(0)) == len(prints)
+    return sum(bool(said & select.POLLHUP) for _, said in ends.poll(0)) == len(ours)
 
 
 def _said(job, text) -> dict | None:
@@ -273,14 +298,15 @@ def _said(job, text) -> dict | None:
 
 
 def supervise(job):
-    """`job`: files, mark, argv, env, prompt, `where`, the descriptor of its directory, `reads`, whose answer it is, and the limits: timeout_s, the grace and the patience, the most
-    bytes it may print and have in one file, how many have to stay free on the disk, and how many may go meanwhile.
+    """`job`: files, mark, argv, env, prompt, `where`, the descriptor of its directory, `lock`, the one of the lease, `reads`, whose answer it is, and the limits: timeout_s, the grace and
+    the patience, the most bytes it may print and have in one file, how many have to stay free on the disk, and how many may go meanwhile.
 
     Standard input stays open for as long as Greenlight is there.
     """
     files, own = job["files"], os.getpid() if LINUX else None
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a copy of the memory of this process, or of the provider, would have what was said
-    os.set_inheritable(job["where"], False)
+    for fd in filter(None, (job["where"], job["lock"])):  # whoever has the lock could let go of it
+        os.set_inheritable(fd, False)
     _can_end()
     if own and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
         raise OSError("the system does not let this process adopt what the provider starts")
@@ -291,14 +317,16 @@ def supervise(job):
     for s in (signal.SIGCHLD, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, lambda *_: None)
     disks, prompt = _disks(job), job["prompt"].encode()
-    (gate, opens), (theirs, feed), (out, prints_out), (err, prints_err) = (os.pipe() for _ in range(4))
-    provider = _start(job, (theirs, prints_out, prints_err), gate, opens)
-    for fd in (gate, theirs, prints_out, prints_err):
+    (gate, opens), (theirs, feed), (out, prints_out), (err, prints_err), (last_one, kept) = (os.pipe() for _ in range(5))
+    provider = _start(job, (theirs, prints_out, prints_err), kept, gate, opens)
+    for fd in (gate, theirs, prints_out, prints_err, kept):
         os.close(fd)
     for fd in (feed, out, err):
         os.set_blocking(fd, False)
-    started = table()[provider][2]
-    known = {**nobody(job["mark"]), "pids": {provider: started}, "sessions": {provider: [started, 0]}, "over": False}
+    *_, who, unique, _ = table()[provider]
+    if who is None:
+        raise OSError("the system does not say who the provider is")
+    known = {**nobody(job["mark"]), "pids": {provider: who}, "sessions": {provider: [who, 0]}, "unique": [unique] if unique else [], "over": False}
 
     def write_down():
         write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
@@ -315,7 +343,11 @@ def supervise(job):
     why, since, status, told, over = None, began, None, set(), False
     childless = asked = unwritten = late = sure = False
     look, empty = began, 0
-    os.write(opens, b"x")
+    if any(free < job["spare"] + job["disk"] for _, free in disks):
+        why = "disk-full"  # the gate stays closed: it never begins
+    else:
+        os.write(opens, b"x")
+    os.close(opens)
     while True:
         news = False
         ready, takes, _ = select.select([*sources, *(() if over else prints)], [feed] if prompt else [], [], max(0, look - time.monotonic()))
@@ -330,12 +362,13 @@ def supervise(job):
             os.close(feed)
             feed = None
         for fd in [fd for fd in ready if fd in prints]:
-            part = os.read(fd, min(1 << 16, job["bytes"] + 1 - sum(printed.values())))  # so there is never more of it than one byte too much
-            printed[prints[fd]] += len(part)
+            room = job["bytes"] - sum(printed.values())
+            part = os.read(fd, min(1 << 16, room + 1))  # one byte more only tells that there is more: it is not kept or counted, and nothing is read after it
+            printed[prints[fd]] += min(len(part), room)
             if not part:
                 os.close(fd)
                 del prints[fd]
-            elif sum(printed.values()) > job["bytes"]:
+            elif len(part) > room:
                 over = news = True
                 answer.clear()
                 break
@@ -348,9 +381,9 @@ def supervise(job):
             continue
         try:
             now = table()
-        except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
+        except (OSError, ValueError):
             now = None
-        with contextlib.suppress(BlockingIOError):  # after the look: on macOS the end of `ps` wakes this process too
+        with contextlib.suppress(BlockingIOError):
             asked |= bool(set(os.read(woken, 4096)) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
         try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
@@ -372,15 +405,15 @@ def supervise(job):
             late = late if status is not None else moment - began >= job["timeout_s"]
             why = "printed-too-much" if over else "disk-full" if full() else "timed-out" if late else "stopped" if asked else "not-written-down" if unwritten else "not-seen" if moment - looked >= job["grace"] else "exited" if status is not None else None
             since = moment
-        if childless and empty >= EMPTY and (_nobody_has(prints) if over else not prints):  # somebody who is not known can still have what it prints to
+        if childless and empty >= EMPTY and (over or not prints) and _nobody_has([last_one, *prints]):  # somebody who is not known can still have what the provider was given
             sure = True
             break
         if why:
             if moment - since >= job["grace"] + job["patience"]:
                 break
             last = over or moment - since >= job["grace"] or full()  # it would fill the disk meanwhile
-            for pid, started in known["pids"].items():
-                if (last or pid not in told) and end(pid, started, signal.SIGKILL if last else signal.SIGTERM):
+            for pid, its in known["pids"].items():
+                if (last or pid not in told) and end(pid, its, signal.SIGKILL if last else signal.SIGTERM):
                     told.add(pid)
         look = time.monotonic() + (0.05 if why and moment - since < 2 else LOOK)
     if why == "exited" and over:  # what stayed behind went on printing

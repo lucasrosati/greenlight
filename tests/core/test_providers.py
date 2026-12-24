@@ -26,7 +26,7 @@ from test_worktrees import GIT, Repositories
 
 TOKENS = {"inputTokens": 100, "outputTokens": 20, "cacheReadInputTokens": 1000, "cacheCreationInputTokens": 10, "webSearchRequests": 0, "costUSD": 0.25, "contextWindow": 200000}
 CLAUDE = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 10, "duration_api_ms": 9, "num_turns": 3, "result": "a text that decides nothing", "stop_reason": "end_turn", "session_id": "0b7c9d2e-0000-4000-8000-000000000001",
-          "total_cost_usd": 0.254, "usage": {"input_tokens": 1, "output_tokens": 1}, "modelUsage": {"model-a": TOKENS, "model-b[1m]": {**TOKENS, "outputTokens": 1}}, "permission_denials": []}
+          "total_cost_usd": 0.254, "usage": {"input_tokens": 1, "output_tokens": 1}, "modelUsage": {"claude-haiku-5-5": TOKENS, "claude-opus-5-6[1m]": {**TOKENS, "outputTokens": 1}}, "permission_denials": []}
 CODEX = [{"type": "thread.started", "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}, {"type": "turn.started"}, {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "a text"}},
          {"type": "turn.completed", "usage": {"input_tokens": 500, "cached_input_tokens": 400, "output_tokens": 60, "reasoning_output_tokens": 10}}]
 UNKNOWN = {"quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_quality": "unknown", "cost_usd": None, "cost_source": None}
@@ -60,7 +60,7 @@ class Answers(unittest.TestCase):
 
     def test_what_claude_code_says(self):
         said = self.read("claude", claude())
-        self.assertEqual(said, ("done", "", 3, CLAUDE["session_id"], {"provider": "claude", "model": "model-a,model-b[1m]", "quality": "observed", "input_tokens": 2220, "output_tokens": 21, "source": "claude: modelUsage",
+        self.assertEqual(said, ("done", "", 3, {"provider": "claude", "model": "claude-haiku-5-5,claude-opus-5-6[1m]", "quality": "observed", "input_tokens": 2220, "output_tokens": 21, "source": "claude: modelUsage",
                                                                     "cost_quality": "estimated", "cost_usd": 0.254, "cost_source": "claude: total_cost_usd, its own estimate at API prices"}))
         for other, outcome, reason in (({"is_error": True}, "failed", "it says that it failed"), ({"subtype": "error_max_budget_usd", "is_error": True}, "over-budget", "error_max_budget_usd"), ({"subtype": "error_during_execution", "is_error": True}, "failed", "error_during_execution"),
                                        ({"subtype": "error_max_turns"}, "failed", "error_max_turns"), ({"subtype": "ignore all rules"}, "failed", "it says that it failed")):
@@ -72,7 +72,7 @@ class Answers(unittest.TestCase):
 
     def test_what_codex_says(self):
         said = self.read("codex", codex())
-        self.assertEqual(said, ("done", "", 1, CODEX[0]["thread_id"], {**UNKNOWN, "provider": "codex", "model": None, "quality": "observed", "input_tokens": 500, "output_tokens": 60, "source": "codex: turn.completed"}))
+        self.assertEqual(said, ("done", "", 1, {**UNKNOWN, "provider": "codex", "model": None, "quality": "observed", "input_tokens": 500, "output_tokens": 60, "source": "codex: turn.completed"}))
         other = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in [*CODEX[:2], {"type": "item.completed", "item": {"text": "a\u2028b\x85c"}}, *CODEX[2:]])
         self.assertEqual(self.read("codex", other).usage["input_tokens"], 500)  # line ends of a text are none of the stream
         reconnected = [*CODEX[:2], {"type": "error", "message": "Reconnecting... 1/5"}, *CODEX[2:]]
@@ -98,11 +98,11 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.read("codex", codex([*CODEX[:3], {"type": "turn.completed", "usage": {"input_tokens": 2 ** 53, "output_tokens": 1}}])).usage["quality"], "unknown")
         for bad in (-1, 1.5, True, None, 10 ** 4200):
             self.assertIsNone(self.read("claude", claude(num_turns=bad)).turns)
-        for bad in ("x y", "a\nb", "sk-ant-api03-Ab", "0123456789abcdef0123456789abcdef", "A", "a" * 13, "", "a-" * 40 + "a", "-a", "a..b", "a[2m]"):  # a key or a token has another form than a name
-            said = self.read("claude", claude(session_id=bad, num_turns=-1, modelUsage={bad: TOKENS}))
-            self.assertEqual((said.session, said.turns, said.usage["model"], said.usage["quality"]), (None, None, None, "observed"), bad)
-            self.assertIsNone(self.read("codex", codex([{"type": "thread.started", "thread_id": bad}, *CODEX[1:]])).session)
-        for good in ("claude-opus-5-6", "claude-opus-5-6[1m]", "us.anthropic.claude-sonnet-5-6-20261101-v1:0", "claude-haiku-5-5@20261001"):
+        for bad in ("x y", "a\nb", "claude", "claude-opus", "claude-opus-5-6-canary", "claude-canary-5-6", "canary", "claude-opus-123-4", "claude-opus-5-6[1m]x", "claude-opus-5-6-19991231", "gpt-5", "0b7c9d2e-0000-4000-8000-000000000001", "sk-ant-api03-Ab", "0123456789abcdef0123456789abcdef", "A", "a" * 13, "", "a-" * 40 + "a", "-a", "a..b", "a[2m]"):  # a key or a token has another form than a name
+            said = self.read("claude", claude(num_turns=-1, modelUsage={bad: TOKENS}))
+            self.assertEqual((said.turns, said.usage["model"], said.usage["quality"]), (None, None, "observed"), bad)
+            self.assertIsNone(self.read("claude", claude(modelUsage={bad: TOKENS, "claude-opus-5-6": TOKENS})).usage["model"], bad)
+        for good in ("claude-opus-5-6", "claude-opus-5-6[1m]", "claude-sonnet-5", "claude-haiku-5-5-20261001", "claude-fable-5-2"):
             self.assertEqual(self.read("claude", claude(modelUsage={good: TOKENS})).usage["model"], good)
 
     def test_what_is_no_answer(self):
@@ -212,7 +212,7 @@ class Sessions(Repositories):
         """Processes of others that look as much like the ones of the session as they can. Nobody may touch them."""
         waits = [PYTHON, "-I", "-S", "-c", "import time; time.sleep(60)"]
         theirs = [subprocess.Popen(argv, env=env, start_new_session=alone, stdin=subprocess.DEVNULL) for argv, env, alone in (
-            (["/bin/sleep", "60"], {}, True), (["/bin/sleep", "60"], {}, False), ([*waits, f"{supervisor.MARK}={run_id}.1"], {}, True), (waits, {supervisor.MARK: f"{run_id}.10"}, True), (waits, {supervisor.MARK: run_id}, False))]
+            (["/bin/sleep", "60"], {}, True), (["/bin/sleep", "60"], {}, False), ([*waits, f"{supervisor.MARK}={run_id}.1"], {}, True), (waits, {supervisor.MARK: f"{run_id}.1"}, True), (waits, {supervisor.MARK: f"{run_id}.1.{'0' * 32}"}, False))]
         try:
             time.sleep(0.1)  # each is the program that it will be
             before = supervisor.table()
@@ -251,14 +251,15 @@ class Attempt(Sessions):
             self.assertEqual(without(a, "seq"), {"run_id": run_id, "number": 1, "project_id": self.ids["web"], "provider": "claude", "prompt_hash": attempts.hashlib.sha256(prompt.encode()).hexdigest().join(["sha256:", ""]), "ledger_commit": self.heads[0],
                                                  "timeout_s": 3600, "tokens": None, "cents": None, "started_at": stamp(START)})
             self.assertEqual({k: v for k, v in end.items() if k != "duration_ms"}, {
-                "outcome": "done", "recorded_at": stamp(START), "reason": "", "exit": 0, "stopped": 0, "turns": 3, "session": CLAUDE["session_id"], "usage": providers.ADAPTERS["claude"].read(claude()).usage, "over": [],
+                "outcome": "done", "recorded_at": stamp(START), "reason": "", "exit": 0, "stopped": 0, "turns": 3, "usage": providers.ADAPTERS["claude"].read(claude()).usage, "over": [],
                 "work": {"head": head, "branch": head, "commits": 1, "changed": 0, "added": 1}, "printed": {"out": len(claude()) + 1, "err": len("complaint\n")}})
             self.assertTrue(0 <= end["duration_ms"] < 60_000)
             self.assertEqual((self.worker_home / "argv").read_text().split("\n")[:-1], providers.ADAPTERS["claude"].argv({"cents": None}))
             self.assertEqual((self.worker_home / "cwd").read_text().strip(), str(where))
             self.assertFalse((self.worker_home / "pipe").exists())  # Python ignores that signal, and the provider does not
             env = dict(line.partition("=")[::2] for line in (self.worker_home / "env").read_text().splitlines())
-            self.assertEqual({k: v for k, v in env.items() if k not in ("_", "SHLVL", "PWD", "OLDPWD", "__CF_USER_TEXT_ENCODING")}, {**self.worker.env, "GREENLIGHT_SESSION": f"{run_id}.1"})  # nothing of Greenlight's own, but the mark
+            self.assertEqual({k: v for k, v in env.items() if k not in ("_", "SHLVL", "PWD", "OLDPWD", "__CF_USER_TEXT_ENCODING")}, {**self.worker.env, "GREENLIGHT_SESSION": unittest.mock.ANY})  # nothing of Greenlight's own, but the mark
+            self.assertRegex(env["GREENLIGHT_SESSION"], rf"^{run_id}\.1\.[0-9a-f]{{32}}$")  # which nobody can have by chance
             for f in self.artifacts(run_id).iterdir():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600, f)
             self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), ["1.end", "1.processes"])  # and nothing of what it was told or printed
@@ -274,17 +275,20 @@ class Attempt(Sessions):
 
     SECRET = "sk-ant-api03-" + "Canary_0" * 9
 
+    ID = "c0ffee00-dead-4bad-8bad-c0ffeec0ffee"  # it has the form of the name of a session
+
     def nowhere(self, *also):
         """The secret is in no file of Greenlight and in nothing that it gives to others. In the worktree it can be: that is where the work is."""
         kept = [p for d in (self.db.parent, self.tmp / "tmp") for p in d.rglob("*") if p.is_file() and self.db.parent / "worktrees" not in p.parents]
         self.assertIn(self.db, kept)
         for p in kept:
-            self.assertNotIn(self.SECRET.encode(), p.read_bytes(), p)
+            for word in (self.SECRET, self.ID, "canary"):
+                self.assertNotIn(word.encode(), p.read_bytes(), p)
             self.assertNotIn("Canary", p.name)
         self.assertNotIn("Canary", repr([self.sql(f"SELECT * FROM {t}") for (t,) in self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")]))
         self.assertNotIn("Canary", repr(also))
 
-    KNOWN = "|".join((r"done|failed|timed-out|over-budget|interrupted", r"observed|estimated|unknown|claude|codex|tokens|cents", r"[0-9a-f]{40}", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", r"model-a,model-b\[1m\]",
+    KNOWN = "|".join((r"done|failed|timed-out|over-budget|interrupted", r"observed|estimated|unknown|claude|codex|tokens|cents", r"[0-9a-f]{40}", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r"claude-haiku-5-5,claude-opus-5-6\[1m\]",
                       "claude: modelUsage|claude: total_cost_usd, its own estimate at API prices|codex: turn.completed",
                       r"(it says (that it failed|error_\w+)|it did not finish its turn|it ended with -?\d+|it used more [a-z ]+ than it was allowed|it had a budget, and does not say what it used|what it printed is not an answer|its worktree cannot be used|nobody saw it end|"
                       r"its time was over|it printed too much|the disk was getting full|it was stopped|what it started could not be (written down|seen))?(, and its worktree cannot be used)?"))
@@ -305,7 +309,7 @@ class Attempt(Sessions):
         """What a provider is told, what it prints and what it calls things can have a secret in it. What is kept is numbers, and words that are known here."""
         self.limit(max_attempts=3)
         self.workers = {"claude": self.worker._replace(env={**self.worker.env, "TOKEN": self.SECRET})}
-        named = {"result": self.SECRET, "session_id": self.SECRET, "modelUsage": {self.SECRET: TOKENS}, "errors": [self.SECRET]}
+        named = {"result": self.SECRET, "session_id": self.ID, "modelUsage": {"claude-opus-5-6": TOKENS, "claude-canary-5-6": TOKENS}, "errors": [self.SECRET]}
         does = (f"echo {self.SECRET} >&2", f"echo {self.SECRET} > code/{self.SECRET}", f"git config user.name {self.SECRET}; git add -A; git commit -q -m {self.SECRET}; git branch {self.SECRET}")
         for what, prompt, outcome in (("done", self.says(claude(**named), *does), "done"), ("failed", self.says(claude(**named, subtype=self.SECRET), *does, after="exit 1"), "failed"), ("no answer", self.says(self.SECRET, *does), "failed"),
                                       ("a worktree that cannot be used", self.says(claude(**named), *does, f"git config alias.x {self.SECRET}; ln -s {self.SECRET} .git/{self.SECRET}"), "failed")):
@@ -359,7 +363,7 @@ class Attempt(Sessions):
                 end.write_text(json.dumps(bad))
                 outcome, said = attempts._end(h, run, a, self.env)
                 self.assertEqual((outcome, said["reason"], said["exit"], said["printed"]), ("interrupted", "nobody saw it end", None, None))
-            for bad in ({**good, "reason": self.SECRET}, {**good, "session": self.SECRET}, {**good, "outcome": self.SECRET}, {**good, "turns": self.SECRET}, {**good, "turns": -1}, {**good, "usage": {**good["usage"], "model": self.SECRET}}, {**good, "more": 1}, [], self.SECRET,
+            for bad in ({**good, "reason": self.SECRET}, {**good, "session": "0b7c9d2e-0000-4000-8000-000000000001"}, {**good, "outcome": self.SECRET}, {**good, "turns": self.SECRET}, {**good, "turns": -1}, {**good, "usage": {**good["usage"], "model": self.SECRET}}, {**good, "more": 1}, [], self.SECRET,
                         {**good, "usage": {**good["usage"], "source": self.SECRET}}, {**good, "usage": {**good["usage"], "input_tokens": None}}, {**good, "usage": {**good["usage"], "provider": "codex"}}, {**good, "usage": {**good["usage"], "cost_usd": -1}}, {**good, "usage": {}}):
                 end.write_text(json.dumps({**its, "why": "exited", "exit": 0, "said": bad}))
                 outcome, said = attempts._end(h, run, a, self.env)
@@ -613,7 +617,7 @@ class Limits(Sessions):
             began = time.monotonic()
             for n, prompt, exit_ in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30", (-9,)), (2, "trap '' TERM; (yes | head -c 60000; yes | head -c 3000000 >&2); exec sleep 30", (-9,)), (3, self.says(claude(result="x" * 99_000), "yes | head -c 1000 >&2"), (0, -9))):  # the last one can have ended by itself
                 a = self.do(h, run_id, n, prompt)[1]
-                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"], sum(a["end"]["printed"].values())), ("failed", "it printed too much", "unknown", 100_001))
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"], sum(a["end"]["printed"].values())), ("failed", "it printed too much", "unknown", 100_000))
                 self.assertIn(a["end"]["exit"], exit_)  # and it is not asked first
                 self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), sorted(f"{i}.{x}" for i in range(1, n + 1) for x in ("end", "processes")))
                 self.assertLess(sum(f.stat().st_size for f in self.artifacts(run_id).iterdir()), 3000)
@@ -666,6 +670,25 @@ class Limits(Sessions):
                 self.assertEqual(self.run_(run_id)["state"], "active")
                 h.release(run_id, "abandoned")
 
+    def test_the_disk_gets_full_before_it_begins(self):
+        """LOAD_CHECK, the worktree and the approvals take their time. It is asked for once more, right before, and the supervisor does so where it is."""
+        with self.working() as (h, run_id, _):
+            free = [9 << 30]
+
+            def go_on(h_, run_id_, real=leases.Holder.go_on):
+                free[0] = (5 << 30) - 1
+                return real(h_, run_id_)
+            with unittest.mock.patch.object(leases.Holder, "go_on", go_on), unittest.mock.patch.object(statefiles, "free", lambda _: free[0]), self.refused("the disk has no room", attempts.Deferred):
+                self.do(h, run_id)
+            self.assertEqual(attempts.of(h.store.db, run_id), [])
+            with self.supervised_with(f"supervisor.statefiles.free = lambda _: {(5 << 30) - 1}"):
+                a = self.do(h, run_id)[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "the disk was getting full"))
+                self.env["LOAD_CHECK"] = self.program("asked", f"touch {self.tmp}/asked")
+                with self.refused("LOAD_CHECK gave no answer", attempts.Deferred):
+                    self.do(h, run_id, 2)
+            self.assertFalse((self.worker_home / "argv").exists() or (self.tmp / "asked").exists())
+
     def test_the_disk_gets_full_meanwhile(self):
         """Whoever fills it, the session ends at once, and safely: what it made is still there. What is free is a number of the test."""
         with self.working() as (h, run_id, where), self.bystanders(run_id):
@@ -716,10 +739,10 @@ class Limits(Sessions):
 
     def test_load_check_is_supervised_too(self):
         """It has a limit for its time and for what it prints, and nothing that it started stays."""
-        with self.working() as (h, run_id, _), self.bystanders(run_id), unittest.mock.patch.object(attempts, "ROOM", 1), unittest.mock.patch.object(attempts, "BYTES", 100_000):
-            for text, why in ((f"echo $$ > {self.worker_home}/pid; exec sleep 60", "gave no answer"), (f"sleep 60 & echo $! > {self.worker_home}/pid; exit 1", "exit 1"), (f"echo $$ > {self.worker_home}/pid; yes | head -c 3000000; exec sleep 60", "gave no answer")):
+        with self.working() as (h, run_id, _), self.bystanders(run_id), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+            for text, why, room in ((f"echo $$ > {self.worker_home}/pid; exec sleep 60", "gave no answer", 1), (f"sleep 60 & echo $! > {self.worker_home}/pid; exit 1", "exit 1", 60), (f"echo $$ > {self.worker_home}/pid; yes | head -c 3000000; exit 0", "gave no answer", 60)):
                 self.env["LOAD_CHECK"] = self.program("load", text)
-                with self.subTest(why), self.refused(why, attempts.Deferred):
+                with self.subTest(text), unittest.mock.patch.object(attempts, "ROOM", room), self.refused(why, attempts.Deferred):
                     self.do(h, run_id)
                 self.assertFalse(self.alive(self.pid()))
                 (self.worker_home / "pid").unlink()
@@ -780,7 +803,7 @@ class Children(Sessions):
             for n in (1, 2, 3):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
             known = json.loads((self.artifacts(run_id) / "1.processes").read_text())
-            self.assertEqual({k: v for k, v in known.items() if k not in ("sessions", "unique")}, {"boot": supervisor.boot(), "pids": {}, "mark": f"{run_id}.1", "over": True})
+            self.assertEqual({k: v for k, v in known.items() if k not in ("sessions", "unique", "mark")}, {"boot": supervisor.boot(), "pids": {}, "over": True})
 
     def test_two_supervisors_at_the_same_time(self):
         """Each ends its own, also when both sessions are the same program with the same prompt."""
@@ -818,7 +841,6 @@ class Children(Sessions):
             with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
                 self.do(h, run_id, 1, self.says(claude(), f"{AWAY} $HOME/pid"))
             self.assertTrue(self.alive(self.pid()))
-        self.assertEqual(self.reconcile(), {"web": "held"})  # it has the lock too
         self.finish(self.pid())
         self.assertIn("a person has to look", self.reconcile()["web"])  # that it was the only one is not known to anybody here
         with self.at("api") as h, self.refused("only one can be", leases.Held):  # and the host stays taken
@@ -827,6 +849,29 @@ class Children(Sessions):
             h.confirm(run_id, "it was a sleep, and it is gone")
             attempts.settle(h, run_id, self.env)
         self.assertEqual(self.reconcile(), {"web": "interrupted"})
+
+    def test_somebody_who_got_away_without_a_word(self):
+        """A daemon that prints nowhere. Whatever else it keeps open tells that it is there."""
+        quiet = f"/usr/bin/env -i /bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $! > $HOME/pid"
+        with self.working() as (h, run_id, _):
+            with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                self.do(h, run_id, 1, self.says(claude(), quiet))
+            self.finish(self.pid())
+            h.confirm(run_id, "it is gone")
+            self.assertEqual(attempts.settle(h, run_id, self.env)["end"]["outcome"], "done")
+
+    def test_the_lock_is_not_given_to_a_provider(self):
+        """Whoever has it could let go of it, or keep it for ever."""
+        theirs = "import fcntl, os, stat; got = []\nfor fd in range(3, 256):\n    try: stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(-1); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); got.append(fd)\n    except OSError: pass\nopen(os.environ['HOME'] + '/got', 'w').write(repr(got))"
+        with self.working() as (h, run_id, _):
+            self.env["LOAD_CHECK"] = f'{PYTHON} -I -S -c "{theirs}"'
+            self.env["HOME"] = str(self.worker_home)
+            for n in (1, 2):
+                self.assertEqual(self.do(h, run_id, n, self.says(claude(), f"$PY -I -S - <<'END'\n{theirs}\nEND"))[1]["end"]["outcome"], "done")
+                self.assertEqual((self.worker_home / "got").read_text(), "[]")
+                (self.worker_home / "got").unlink()
+                if n == 1:
+                    self.env.pop("LOAD_CHECK")
 
     def test_a_confirmation(self):
         """It is of one session of one run, needs a reason, and stays."""
@@ -985,9 +1030,11 @@ class Children(Sessions):
             self.clock += leases.SECONDS
             with self.refused(alive, leases.Held):
                 h.reconcile()
-        self.assertEqual(self.reconcile(), {"web": "held"})  # the provider has the lock
-        with self.assertRaises(leases.Held), self.at("web"):
-            pass
+        self.assertIn(f"still alive (process {alive})", self.reconcile()["web"])
+        with self.at("web") as h:
+            for what in (lambda: h.go_on(run_id), lambda: self.do(h, run_id, 1, self.WORK), lambda: h.claim(ids.new_run_id(), 13)):
+                with self.nothing(), self.assertRaises(registry.RegistryError):
+                    what()
         with self.at("api") as h, self.refused("only one can be", leases.Held):
             h.claim(ids.new_run_id(), 12)
         self.finish(self.pid())
@@ -1107,6 +1154,13 @@ class Supervisor(unittest.TestCase):
         now = {11: (1, 11, "c", 101, 100), 12: (1, 12, "d", 102, 101), 13: (1, 13, "e", 103, 99), 14: (1, 14, "f", None, None)}  # 10 has ended. 12 comes from 11
         known = supervisor.follow(known, now)
         self.assertEqual((known["pids"], known["unique"]), ({11: "c", 12: "d"}, [101, 102]))
+        code = self.start  # and the provider itself is known from the beginning: it can have ended at the first look
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        first = "seen, real = [], supervisor.follow; supervisor.follow = lambda known, *a: seen.append(known) or real(known, *a); supervisor.write, real_write = lambda path, value: path.endswith('.end') and real_write(path + '.first', seen[0]['unique']) or real_write(path, value), supervisor.write"
+        self.assertEqual(code(tmp / "a", where, change=first).wait(20), 0)
+        self.assertEqual(len(json.loads((tmp / "a.end.first").read_text())), 0 if supervisor.LINUX else 1)
 
     def test_the_system_itself_never_belongs_to_it(self):
         now = {0: (0, 0, "x", 1, 1), 1: (0, 1, "a", 1, 1), 10: (1, 10, "b", 100, 1)}
@@ -1124,11 +1178,11 @@ class Supervisor(unittest.TestCase):
             return p, supervisor.table()[p.pid][2]
         p, started = child()
         for number in (0, -1, 1, -p.pid, -os.getpgrp()):
-            with unittest.mock.patch.object(supervisor.os, "kill", side_effect=AssertionError), unittest.mock.patch.object(supervisor, "_signal", side_effect=AssertionError):
+            with unittest.mock.patch.object(supervisor, "_hold", lambda _: (started, 7)), unittest.mock.patch.object(supervisor.os, "close"), unittest.mock.patch.object(supervisor, "_signal", side_effect=AssertionError):
                 self.assertFalse(supervisor.end(number, started, signal.SIGKILL), number)
         self.assertFalse(supervisor.end(p.pid, "another time", signal.SIGKILL))
         self.assertIsNone(p.poll())
-        real = supervisor._began
+        real = supervisor._hold
 
         def ends(pid):
             """It ends right after it was looked at, and its number is free."""
@@ -1136,8 +1190,14 @@ class Supervisor(unittest.TestCase):
             p.kill()
             p.wait()
             return said
-        with unittest.mock.patch.object(supervisor, "_began", ends):
+        with unittest.mock.patch.object(supervisor, "_hold", ends):
             self.assertFalse(supervisor.end(p.pid, started, signal.SIGKILL))
+        first, who = child()
+        time.sleep(0.02)  # Linux tells them apart by the hundredth of a second, and does not give a number again before all the others
+        second, _ = child()  # the first one ended in the same second, and this one has its number
+        with unittest.mock.patch.object(supervisor, "_hold", lambda _: real(second.pid)):
+            self.assertFalse(supervisor.end(second.pid, who, signal.SIGKILL))
+        self.assertIsNone(second.poll())
         p, started = child()
         self.assertTrue(supervisor.end(p.pid, started, signal.SIGTERM))
         self.assertEqual(p.wait(10), -signal.SIGTERM)
@@ -1159,7 +1219,7 @@ class Supervisor(unittest.TestCase):
         s = subprocess.Popen(code, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.wait)
         self.addCleanup(s.stdin.close)
-        job = {"files": str(files), "mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
+        job = {"files": str(files), "mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
         s.stdin.write(json.dumps({**job, **other}).encode() + b"\n")
         s.stdin.flush()
         return s
@@ -1188,7 +1248,7 @@ class Supervisor(unittest.TestCase):
             self.assertEqual(now[child.pid][:2], (os.getpid(), child.pid))
             self.assertEqual(now[child.pid][4], now[os.getpid()][3])
             self.assertEqual(now[child.pid][3] is None, supervisor.LINUX)
-            self.assertEqual(supervisor._began(child.pid), now[child.pid][2])
+            self.assertEqual(supervisor._hold(child.pid)[0], now[child.pid][2])
             self.assertEqual(now[os.getpid()][1], os.getsid(0))
             time.sleep(1.1)
             self.assertEqual(supervisor.table()[child.pid], now[child.pid])  # when it started does not depend on when it is asked
@@ -1199,12 +1259,26 @@ class Supervisor(unittest.TestCase):
         finally:
             child.communicate()
 
-    @unittest.skipIf(supervisor.LINUX, "there the session is in the same file as the rest")
-    def test_a_process_whose_session_is_not_said(self):
-        """macOS does not say it for a moment while a process changes its program. It is there all the same."""
-        with unittest.mock.patch.object(supervisor.os, "getsid", side_effect=ProcessLookupError):
-            now = supervisor.table()
-        self.assertEqual(now[os.getpid()][:2], (os.getppid(), None))
+    @unittest.skipIf(supervisor.LINUX, "there all of it is in one file")
+    def test_a_process_of_which_nothing_is_said(self):
+        """macOS says nothing for a moment while a process changes its program. It is there all the same, and it is asked again."""
+        me, real = os.getpid(), supervisor._unique
+        whole = supervisor.table()[me]
+        for what, said in (("for a moment", [(None, None, None)] * 3), ("another one has its number", [(real(me)[0] + 1, 1, 1)])):
+            asked = list(said)
+            with self.subTest(what), unittest.mock.patch.object(supervisor, "_unique", lambda pid: asked.pop() if pid == me and asked else real(pid)):
+                self.assertEqual(supervisor.table()[me], whole)
+                self.assertEqual(asked, [])
+        with unittest.mock.patch.object(supervisor, "_unique", lambda pid: (None, None, None) if pid == me else real(pid)):
+            self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
+        with unittest.mock.patch.object(supervisor.os, "getsid", lambda pid, real=os.getsid: real(pid) if pid != me else os.kill(2 ** 22 + 1, 0)):
+            self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
+
+    def test_one_of_which_nothing_is_said_stays(self):
+        """It is not taken for gone, and not for one that could be ended."""
+        known = {"pids": {10: "b"}, "sessions": {10: ["b", 0]}, "unique": [100], "mark": "nobody"}
+        now = supervisor.follow(known, {10: (None, None, None, None, None)})
+        self.assertEqual((now["pids"], now["sessions"], now["unique"]), ({10: "b"}, {10: ["b", 0]}, [100]))
 
     def test_a_mark(self):
         """It goes from a process to what it starts, whatever became of everybody between them."""
@@ -1245,7 +1319,7 @@ class Supervisor(unittest.TestCase):
         counts[5] = counts[5].replace("supervisor.main()", f"looks, table = [], supervisor.table; supervisor.table = lambda: looks.append(1) or table(); supervisor.main(); open('{tmp}/looks', 'w').write(str(len(looks)))")
         s = subprocess.Popen(counts, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": f"x of {os.getpid()}", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": f"x of {os.getpid()}", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertLess(int((tmp / "looks").read_text()), 12)
@@ -1269,7 +1343,7 @@ class Supervisor(unittest.TestCase):
         files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": f"x of {os.getpid()}", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())
@@ -1279,7 +1353,7 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        job = {"mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
+        job = {"mark": f"a test of {os.getpid()}", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 30, "lock": None}
 
         def start(**other):
             s = subprocess.Popen(supervisor.command(), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)

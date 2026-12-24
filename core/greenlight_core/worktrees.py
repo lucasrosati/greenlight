@@ -14,7 +14,6 @@ import contextlib
 import hashlib
 import os
 import pathlib
-import shutil
 import stat
 import tempfile
 
@@ -95,13 +94,10 @@ def _about(where) -> bytes:
         return f"{onboarding._access_of(fd)} ".encode() + onboarding._attributes(fd)
 
 
-def _content(where) -> str:
-    """Everything that is in it, byte for byte: names, kinds, permissions, what is inside, and when anything about it was changed last. The system sets that time, also when only an
-    attribute, an owner or a date changes, and nobody can set it back.
-
-    Only the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these two everything else is compared.
-    """
-    said, where = hashlib.sha256(_about(where) + _about(where / ".git")), os.fsencode(where)
+def _inventory(where) -> dict:
+    """{name: (mode, when anything about it was changed last, what is inside)} of everything that is in it. The system sets that time, also when only an attribute, an owner or a date
+    changes, and nobody can set it back."""
+    out, where = {}, os.fsencode(where)
 
     def failed(e):
         raise e
@@ -114,8 +110,19 @@ def _content(where) -> str:
                     inside = hashlib.file_digest(f, "sha256").digest()
             elif stat.S_ISLNK(st.st_mode):
                 inside = os.readlink(path_)
-            if name != b".git/index":
-                said.update(repr((name, st.st_mode, st.st_ctime_ns if name != b".git" else None, inside)).encode())
+            out[name] = st.st_mode, st.st_ctime_ns, inside
+    return out
+
+
+def _content(where, inventory=None) -> str:
+    """All of its inventory, byte for byte, and who may do what with it.
+
+    Only the index of git is left out, which git writes anew when it looks. Its directory changes with it, and the one of the worktree with its name: of these two everything but that time is compared.
+    """
+    said = hashlib.sha256(_about(where) + _about(where / ".git"))
+    for name, (mode, changed, inside) in (_inventory(where) if inventory is None else inventory).items():
+        if name != b".git/index":
+            said.update(repr((name, mode, changed if name != b".git" else None, inside)).encode())
     return said.hexdigest()
 
 
@@ -140,14 +147,34 @@ def _files(h, where, commit, env) -> tuple[int, int]:
     return len(entries) - added, added
 
 
-def _changed(h, where, run, made, env) -> str | None:
-    """Why it is not as it was made, or None: then nothing is lost with it."""
+def _changed(h, where, run, made, env) -> tuple[str | None, dict]:
+    """(why it is not as it was made, or None: then nothing is lost with it; what was looked at)."""
     _check(where, made, env)
-    if _content(where) != made.rpartition(" ")[2]:
-        return "it is not as it was made: something in it was changed, added or taken away"
+    seen = _inventory(where)
+    if _content(where, seen) != made.rpartition(" ")[2]:
+        return "it is not as it was made: something in it was changed, added or taken away", seen
     if _git(h, where, ["diff-index", "--cached", "--name-only", run["base_commit"]], env):
-        return "something is staged in it"
-    return None
+        return "something is staged in it", seen
+    return None, seen
+
+
+def _delete(fd, name, seen, at=b""):
+    """Delete `name` in the directory `fd`, and what is in it, for as long as it is what was `seen`. What was added or changed since then stays, and all that it is in."""
+    its, st = at + name, os.lstat(name, dir_fd=fd)
+    if seen.get(its, ())[:2] != (st.st_mode, st.st_ctime_ns):
+        raise WorktreeError("something in it was changed, added or taken away after it was looked at")
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(name, dir_fd=fd)
+        return
+    inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        if not os.path.samestat(os.fstat(inner), st):
+            raise WorktreeError("something in it was replaced after it was looked at")
+        for n in os.listdir(inner):
+            _delete(inner, os.fsencode(n), seen, its + b"/")
+    finally:
+        os.close(inner)
+    os.rmdir(name, dir_fd=fd)  # refused by the system if something is in it
 
 
 @contextlib.contextmanager
@@ -291,7 +318,7 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
     if os.path.lexists(away):
         try:
             with _held(away) as fd:
-                why = _changed(h, away, run, made, env)
+                why, seen = _changed(h, away, run, made, env)
                 if not os.path.samestat(os.fstat(fd), os.lstat(away)):
                     raise WorktreeError(f"{away} was replaced while it was looked at")
                 if not why:
@@ -299,8 +326,10 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
                         with h._tx():
                             _say(h, run, "removing", made)
                         said = "removing"
+                        if not os.path.samestat(os.fstat(fd), os.lstat(away)):  # somebody moved it: that is a doubt, and it stays
+                            raise WorktreeError(f"{away} was replaced after it was looked at")
                     for name in os.listdir(fd):  # through its descriptor: whatever gets its name meanwhile is not it
-                        shutil.rmtree(name, dir_fd=fd) if stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode) else os.unlink(name, dir_fd=fd)
+                        _delete(fd, os.fsencode(name), seen)
                     if not os.path.samestat(os.fstat(fd), os.lstat(away)):
                         raise WorktreeError(f"{away} was replaced while it was deleted")
                     os.rmdir(away)

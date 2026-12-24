@@ -16,7 +16,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 | Tokens | the sum of `modelUsage`, with subagents and the cache | `usage` of `turn.completed` |
 | Cost | `total_cost_usd`: its own **estimate** at API prices, not a bill | not reported: unknown |
 
-- The prompt goes in on the standard input, the working directory is the worktree, and the environment is exactly the one that the host set for that worker, plus `GREENLIGHT_SESSION`, which marks the processes of the session. Nothing of Greenlight's own environment gets there.
+- The prompt goes in on the standard input, the working directory is the worktree, and the environment is exactly the one that the host set for that worker, plus `GREENLIGHT_SESSION`, which marks the processes of the session with a random value that nobody else can have by chance. Nothing of Greenlight's own environment gets there.
 - **There is one provider: `agents.implementer` of the configuration that the claim names.** If it is missing, cannot be trusted or fails, the attempt is refused or fails. No other one is tried. Changing it takes another configuration, and so another approval.
 - **These permissions are the implementer's.** Whoever reviews only reads: the `--sandbox read-only` of spec §11 is for that role. No reviewer is started here, and it gets an adapter and an identity of its own.
 - What a provider prints decides nothing. It is read for numbers and for a few known words, and is neither repeated nor kept.
@@ -30,7 +30,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 2. There is room: on the disks, and by `LOAD_CHECK`.
 3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at.
 4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)).
-5. The attempt is recorded, with what it is allowed.
+5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed.
 6. The session runs. Every 30 seconds the lease gets its heartbeat.
 7. When it is proved that nothing is left of what it started, its end is recorded.
 
@@ -38,12 +38,12 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 | Limit | From | Kept by | When it is reached |
 |---|---|---|---|
-| room on the disks | 30 GiB free where Greenlight, the home and the temporary directory of the worker are: 10 that always stay free, and 20 for the session | looked at before anything starts | deferred. Nothing is recorded |
+| room on the disks | 30 GiB free where Greenlight, the home and the temporary directory of the worker are: 10 that always stay free, and 20 for the session | looked at before anything starts, and right before the session. The supervisor looks a last time, where the session will be | deferred. Nothing is recorded. If only the supervisor finds it, the session never begins, and is `interrupted` |
 | room on the host | `LOAD_CHECK` of the operator's environment: an absolute path, and arguments | the supervisor, with a minute and the limits of a session for what it prints and writes | any answer but 0, or none in time, defers it. Nothing is recorded |
 | attempts | `limits.max_attempts`: one, and up to two corrections | the ledger | no more, under this approval of the ticket, in any run |
 | time | `limits.task_timeout_s` | the supervisor | the session is ended: `timed-out` |
 | budget | `limits.budget` ([policy.md](policy.md#budgets)) | the provider, and the ledger after it | no other attempt. Claude Code is told how much is left, and stops by itself |
-| what it prints | 8 MiB, on both outputs together | the supervisor reads no more than that, so **it is exact**, whatever the provider does | the session is ended, at once: `failed` |
+| what it prints | 8 MiB, on both outputs together | the supervisor accepts no more than that, so **it is exact**, whatever the provider does. It reads one byte more, only to know that there is more. What is still in the two pipes stays in the kernel, at most 64 KiB each, and is thrown away | the session is ended, at once: `failed` |
 | one file | 2 GiB | the kernel (`RLIMIT_FSIZE`), for everything that the session starts: **exact** | the program that writes it is ended or gets an error |
 | the disks meanwhile | less than 10 GiB free, or 20 GiB less than at the start, whoever wrote them | the supervisor, twice a second: **not exact** | the session is ended, at once: `interrupted` |
 
@@ -70,11 +70,11 @@ Both rows are only added. The first is written before anything starts: the provi
 | `timed-out`, `over-budget` | it reached that limit |
 | `interrupted` | Greenlight went away or lost its lease, what it started could not be written down, or nobody saw it end |
 
-With it: the reason, the exit, the time it took, how many other processes had to be ended, how many bytes it printed, its turns and session, its usage with quality and source as in the v1 checkpoint contract, which amounts were more than allowed, and what is in the worktree (commits and counts).
+With it: the reason, the exit, the time it took, how many other processes had to be ended, how many bytes of what it printed were accepted, its turns, its usage with quality and source as in the v1 checkpoint contract, which amounts were more than allowed, and what is in the worktree (commits and counts).
 
 **What was said is not kept.** Not the prompt (only its hash, to know whether an attempt is repeated), nor what the provider printed, nor the names that it gave to files, branches or commits. Any of them can have a secret in it. So:
 
-- The supervisor reads the answer and writes down **numbers, and words that are known here**: an outcome, one of a fixed list of reasons, a UUID, names that have the form of a model's. What has another form is unknown. The core checks all of that again when it reads it.
+- The supervisor reads the answer and writes down **numbers, and words that are known here**: an outcome, one of a fixed list of reasons, and the names of models, which are made of a family that is listed here (`claude-opus`, for example) and the numbers of a version and a date. A model with another name is unknown, and so is its name. The name that the provider gives to its session is not kept. The core checks all of that again when it reads it.
 - `artifacts/<project_id>/<run_id>/` has two small files for each attempt: `<number>.processes`, with numbers of processes, and `<number>.end`. Neither has a text of the provider.
 - No copy of the memory of a session is written when it crashes (`RLIMIT_CORE`).
 - There is no option to keep the raw output. A phase that needs one has to ask for that decision, and to say who removes the secrets.
@@ -84,17 +84,17 @@ With it: the reason, the exit, the time it took, how many other processes had to
 
 A run keeps its lease, and the place on the host, **until it is proved that nothing is left** of what it started. Three things are looked at:
 
-1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It and the provider inherit the lock of the lease, so the kernel keeps everybody out while one of them is alive, also when Greenlight is not.
+1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It inherits the lock of the lease, so the kernel keeps everybody out while it is alive, also when Greenlight is not. The provider does not get the lock: it could let go of it, or keep it for ever.
 2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by who started it (macOS remembers that also when that one is gone), by a session that one of them began, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
    writes that down, and the provider does not begin before its own number is written. On macOS the system does not say for a moment in which session a new process is, so nobody is left only when two looks in a row show nobody. A session where nobody is seen any more is forgotten, because its number can be of somebody else later. If it cannot be written, or the table cannot be read for ten seconds, the session is ended.
-3. **What it printed to.** Whoever still has an output of the session keeps it open, also if nobody sees that process.
+3. **What the provider was given.** Its two outputs, and one more pipe that nobody uses. Whoever still has one of them keeps it open, and the kernel says so, also if nobody sees that process.
 
 **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force. When nobody is left by all three, it writes that down as proved. When it cannot get there within another minute, it gives up, and says so.
 
 ### Who is ended
 
-**Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later: the supervisor compares when it was started, and gives the signal through what names that one process to the kernel (a `pidfd` on Linux, its version on macOS). If it is
-gone, nobody gets the signal. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
+**Only a process that is proved to belong to the session, one at a time.** Its number is not enough, because it can be of somebody else a moment later. So a process is written down with who it is: on macOS by a number that no other process gets until the computer starts again, and on Linux by when it was started, to a hundredth of a second (Linux gives
+no number a second time before it has given all the others). The signal goes through what names that one process to the kernel, a `pidfd` on Linux and its version on macOS, and only if it is still that one. If it is gone, nobody gets the signal. On a system that cannot do this nothing is started. Nothing is ever ended by a name, a pattern, a group or an age: the core has one place that ends a process, and a test looks for any other.
 
 `LOAD_CHECK` runs under the same supervisor, with the same rules.
 
@@ -102,7 +102,7 @@ gone, nobody gets the signal. On a system that cannot do this nothing is started
 
 Then the run keeps its lease and its place on the host, nothing else starts, and **a person has to look**. That is so when
 
-- the supervisor was killed, or gave up, because somebody could not be ended or still has an output open;
+- the supervisor was killed, or gave up, because somebody could not be ended or still has something that the provider was given;
 - what it wrote down is missing, cannot be read or has another form.
 
 If a process that was written down is alive, it is named, and nothing else helps than its end. If not, `confirm(run_id, reason)` records that a person looked and what at, for that session and no other, and it is only added. Nothing in the core calls it. No command does yet either: the one that will has to be for a person at a terminal.
@@ -112,10 +112,10 @@ Starting the computer again is a proof too: nothing of before is left, and the r
 
 ## Limits
 
-- **A process can still get away unseen**: one that begins a session of its own, keeps neither the lock nor an output, whose parent ended before any look showed it, **and** whose environment does not have the mark, because it was cleared, or because on macOS the program comes with the system, which hides it. On Linux
+- **A process can still get away unseen**: one that begins a session of its own, closes everything that the provider was given, whose parent ended before any look showed it, **and** whose environment does not have the mark, because it was cleared, or because on macOS the program comes with the system, which hides it. On Linux
   the supervisor adopts it all the same, so it only gets away if the supervisor is killed too, and then a person has to look. Closing that takes workers that run as another user, where "nobody is left" can be asked of the system (#47).
-- **What the supervisor writes is believed if it has the right form.** A worker of the same user could write there, let go of the lock, or end the supervisor (#47).
-- The signal to one process on macOS uses a call that is in its headers and not in its documentation. If it is gone in a later version, or does not tell a process from a later one any more, nothing is started.
+- **What the supervisor writes is believed if it has the right form.** A worker of the same user could write there, or end the supervisor (#47).
+- The number for ever and the signal to one process on macOS use calls that are not in its documentation. If it is gone in a later version, or does not tell a process from a later one any more, nothing is started.
 - The 8 MiB and the other limits are constants. No profile or override changes them.
 - Codex does not document whether its input tokens include the cached ones, nor its exit when it fails. The number is taken as it is.
 - The options of Claude Code were checked against version 2.1.353, without a connection, and have not been checked against later ones. No real session was made.

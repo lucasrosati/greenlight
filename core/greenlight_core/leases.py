@@ -16,7 +16,6 @@ import fcntl
 import os
 import re
 import sqlite3
-import subprocess
 
 from . import ids, registry, statefiles, supervisor
 
@@ -237,7 +236,7 @@ class Holder:
                     continue
                 alive |= supervisor.left(known).keys()
                 doubts[session] = f"nobody saw everything end that {run_id} started"
-            except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError, subprocess.SubprocessError) as e:  # that nothing is known is not that nothing is left
+            except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError) as e:  # that nothing is known is not that nothing is left
                 doubts[session] = f"what {run_id} started cannot be told ({e})"
         return alive, doubts
 

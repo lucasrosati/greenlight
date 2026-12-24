@@ -86,11 +86,15 @@ def _allowed(limits, provider, run_id, made) -> dict:
     return out
 
 
-def _room(h, run_id, worker, env):
-    """Refuse when the disks have no room for a session, or when LOAD_CHECK of the operator (spec §11) says so: a program by its absolute path, and its arguments. Any answer but 0 defers."""
+def _space(h, worker):
+    """Refuse when a disk that a session is expected to write on has no room for it."""
     for place in (h.store.path.parent, *(worker.env[k] for k in ("HOME", "TMPDIR") if os.path.isdir(worker.env.get(k, "")))):
         if (free := statefiles.free(place)) < statefiles.SPARE + DISK:
             raise Deferred(f"the disk has no room for a session: {free} bytes are free, and {statefiles.SPARE + DISK} are needed; nothing was started")
+
+
+def _room(h, run_id, env):
+    """Refuse when LOAD_CHECK of the operator (spec §11) says so: a program by its absolute path, and its arguments. Any answer but 0 defers."""
     said = env.get("LOAD_CHECK", "")
     if not said.strip():
         return
@@ -102,8 +106,9 @@ def _room(h, run_id, worker, env):
     files, slash = _place(h, run_id) / f"load-{os.urandom(8).hex()}", os.open("/", os.O_RDONLY)
     text = {k: v for k, v in env.items() if (k + v).encode("utf-8", "ignore").decode() == k + v}
     try:
-        supervisor.write(f"{files}.processes", supervisor.nobody(files.name))
-        _supervise(h, run_id, {"files": str(files), "mark": f"{run_id}.{files.name}", "argv": argv, "env": {**text, "PATH": "/usr/bin:/bin"}, "where": slash, "prompt": "", "reads": None, "timeout_s": ROOM, **_limits()})
+        mark = _mark(run_id, files.name)
+        supervisor.write(f"{files}.processes", supervisor.nobody(mark))
+        _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": argv, "env": {**text, "PATH": "/usr/bin:/bin"}, "where": slash, "prompt": "", "reads": None, "timeout_s": ROOM, **_limits()})
     finally:
         os.close(slash)
     h.quiet(run_id)  # until that is proved, or confirmed, there is no session either
@@ -120,6 +125,11 @@ def _room(h, run_id, worker, env):
 # ------------------------------------------------------------------------------------------ a session
 def _place(h, run_id):
     return h.store.path.parent / "artifacts" / h.project_id / run_id
+
+
+def _mark(run_id, session) -> str:
+    """For the environment of a session. Whoever has it got it from there: nobody else can have it by chance, or because they know the run."""
+    return f"{run_id}.{session}.{os.urandom(16).hex()}"
 
 
 def _limits() -> dict:
@@ -157,10 +167,12 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     files = _place(h, run_id)
     for d in (files.parent.parent, files.parent, files):
         statefiles.directory(d)
-    _room(h, run_id, worker, env)
-    files, mark = files / str(number), f"{run_id}.{number}"
+    _space(h, worker)
+    _room(h, run_id, env)
+    files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
         commit = h.go_on(run_id)  # right before it: a session is an effect
+        _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():
             h.at_work(run_id)
@@ -175,6 +187,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
 
 def _supervise(h, run_id, job):
     """Start the supervisor, and give signs for as long as it is there. Whatever goes wrong here ends the session."""
+    job["lock"] = h.lock
     s = executables.start(supervisor.command(), {}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", pass_fds=(h.lock, job["where"]), start_new_session=True)
     try:
         with contextlib.suppress(BrokenPipeError):  # it is gone, and settle() sees that
@@ -246,5 +259,5 @@ def _end(h, run, a, env) -> tuple[str, dict]:
         work = worktrees.look(h, run, env)
     except worktrees.WorktreeError:  # why is for whoever looks there: it can name what the worker made
         outcome, reason = ("failed", "its worktree cannot be used") if outcome == "done" else (outcome, f"{reason}, and its worktree cannot be used")
-    return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns, "session": said and said.session,
+    return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns,
                      "usage": used, "over": over, "work": work, "printed": end and end["printed"]}

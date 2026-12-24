@@ -7,8 +7,8 @@
 ## Context
 
 Greenlight starts a program that it does not trust: a coding agent that reads untrusted text and changes files. Phase B3 put a supervisor between both. It limits a session, follows its processes, ends only what is proved to belong to it, and keeps
-nothing of what was said. All of that is done by one system user for another program **of the same user**, and the kernel protects a user from others, not from itself. So a worker of today could read the operator's credentials, merge with the operator's login (finding F1), write in
-`GREENLIGHT_HOME`, let go of a lock, end the supervisor or get away from it.
+nothing of what was said but numbers and known words. All of that is done by one system user for another program **of the same user**, and the kernel protects a user from others, not from itself. So a worker of today could read the operator's credentials, merge with the operator's login (finding F1), write in
+`GREENLIGHT_HOME`, end the supervisor or get away from it.
 
 Spec §12 already asks for a separate worker identity, and §17 leaves open which one.
 
@@ -50,10 +50,10 @@ not the login of a person, so what a person did can be told from what a worker d
 |---|---|---|
 | A worker merges or approves with the operator's login (F1) | no worker can be started | it has no such credential, and GitHub refuses its own |
 | It changes the Registry, a lease or a confirmation | what the supervisor wrote is checked for its form; what is false and has the right form is believed | it cannot write there |
-| It ends the supervisor, or lets go of the lock | nothing is taken for ended, and a person has to look | it cannot reach them |
-| A process hides from the supervisor | it is noticed if it kept an output or the lock; if not, it is not | the system is asked for everything of that identity |
+| It ends the supervisor | nothing is taken for ended, and a person has to look | it cannot reach it |
+| A process hides from the supervisor | it is noticed if it kept anything that the provider was given; if not, it is not | the system is asked for everything of that identity |
 | A process of somebody else is ended by mistake | only one that is proved to belong to the session gets a signal, and the kernel is asked for that one | the controller could not do it if it tried |
-| It fills the disk | the kernel limits each file and what is printed; the whole is looked at twice a second | a limit for all of it, kept by the system |
+| It fills the disk | the kernel limits each file, and the supervisor what is printed; the whole is looked at twice a second | a limit for all of it, kept by the system |
 | A secret gets into a record, a log or a page | nothing that was said is kept, only numbers and known words | the worker does not have secrets of others |
 | It reads or changes another project | nothing prevents it | it cannot |
 
