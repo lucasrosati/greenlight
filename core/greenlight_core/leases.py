@@ -16,8 +16,9 @@ import fcntl
 import os
 import re
 import sqlite3
+import subprocess
 
-from . import ids, registry, statefiles, strictjson, supervisor
+from . import ids, registry, statefiles, supervisor
 
 SECONDS = 120  # how long a lease lasts without a sign of its holder
 CLOSED = ("finished", "abandoned")
@@ -36,7 +37,7 @@ class Held(registry.Conflict):
 
 
 class Alive(Held):
-    """Whoever held the lease is gone, or has ended its session, and something that the run started is not."""
+    """Something that the run started is alive, or nothing proves that all of it has ended. The run keeps its lease, and its place on the host."""
 
 
 class Stale(registry.RegistryError):
@@ -220,17 +221,49 @@ class Holder:
         self._here()
         return self._run(run_id)
 
-    def quiet(self, run_id):
-        """Refuse while something that the run started is alive. Its lease, and the place on the host, stay taken until then."""
-        where, alive = self.store.path.parent / "artifacts" / self.project_id / run_id, set()
+    def _doubts(self, run_id) -> tuple[set, dict]:
+        """(processes that are alive, {session: why nothing proves that all of it has ended}), of the sessions of a run that have no end in the ledger, and that nobody confirmed."""
+        where, alive, doubts, db = self.store.path.parent / "artifacts" / self.project_id / run_id, set(), {}, self.store.db
+        made = {str(n): outcome for n, outcome in db.execute("SELECT number, outcome FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
+        sure = {n for n, outcome in made.items() if outcome} | {s for (s,) in db.execute("SELECT session FROM confirmations WHERE run_id = ?", (run_id,))}
         try:
-            for name in sorted(os.listdir(where)) if os.path.lexists(where) else ():
-                if name.endswith(".processes"):
-                    alive |= supervisor.left(strictjson.loads(statefiles.read(where / name).decode()))
-        except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError) as e:  # that nothing is known is not that nothing is left
+            there = {n.removesuffix(".processes") for n in os.listdir(where) if n.endswith(".processes")} if os.path.lexists(where) else set()
+        except OSError as e:
             raise Alive(f"what {run_id} started cannot be told ({e}): a person has to look") from None
+        for session in sorted((there | made.keys()) - sure):
+            try:
+                known = supervisor.read(statefiles.read(where / f"{session}.processes").decode())
+                if supervisor.proved(known):
+                    continue
+                alive |= supervisor.left(known).keys()
+                doubts[session] = f"nobody saw everything end that {run_id} started"
+            except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError, subprocess.SubprocessError) as e:  # that nothing is known is not that nothing is left
+                doubts[session] = f"what {run_id} started cannot be told ({e})"
+        return alive, doubts
+
+    def quiet(self, run_id):
+        """Refuse unless it is proved that nothing is left of what the run started, or a person confirmed it. Its lease, and the place on the host, stay taken until then."""
+        alive, doubts = self._doubts(run_id)
         if alive:
             raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): nothing goes on until it has ended")
+        if doubts:
+            raise Alive(f"{'; '.join(dict.fromkeys(doubts.values()))}: a person has to look, and to confirm that nothing is left")
+
+    def confirm(self, run_id, reason) -> list:
+        """A person looked, and says that nothing is left of what the run started. Returns the sessions that this was needed for.
+
+        Nothing in the core calls this, and nothing that works by itself may. It settles a doubt, and not a fact: while a process is known to be alive it is refused.
+        """
+        if not reason.strip() or len(reason) > 500 or not reason.isprintable():
+            raise ValueError("a confirmation says in one line what was looked at")
+        with self._tx():
+            self._run(run_id)
+            alive, doubts = self._doubts(run_id)
+            if alive:
+                raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): that cannot be confirmed away")
+            for session in doubts:
+                self.store.db.execute("INSERT INTO confirmations VALUES (NULL, ?, ?, ?, ?, ?, ?)", (run_id, self.project_id, session, reason, registry._actor(), ids.now()))
+        return list(doubts)
 
     # ---------------------------------------------------------------- inside a transaction
     def _event(self, run_id, status, reason=""):

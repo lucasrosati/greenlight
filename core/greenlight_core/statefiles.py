@@ -14,6 +14,7 @@ import pathlib
 import stat
 
 DB_SUFFIXES = ("", "-wal", "-shm", "-journal", ".init.lock")
+SPARE = 10 << 30  # bytes that Greenlight always leaves free on a disk
 
 
 class StateError(RuntimeError):
@@ -65,6 +66,12 @@ def open_checked(path, flags) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def free(place) -> int:
+    """How many bytes this user can still write on the disk of a path or a descriptor."""
+    st = os.statvfs(place)
+    return st.f_bavail * st.f_frsize
 
 
 def directory(path):

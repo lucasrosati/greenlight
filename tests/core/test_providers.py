@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tracemalloc
 import unittest
 import unittest.mock
 
@@ -97,8 +98,12 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.read("codex", codex([*CODEX[:3], {"type": "turn.completed", "usage": {"input_tokens": 2 ** 53, "output_tokens": 1}}])).usage["quality"], "unknown")
         for bad in (-1, 1.5, True, None, 10 ** 4200):
             self.assertIsNone(self.read("claude", claude(num_turns=bad)).turns)
-        said = self.read("claude", claude(session_id="x y", num_turns=-1, modelUsage={"a\nb": TOKENS}))
-        self.assertEqual((said.session, said.turns, said.usage["model"], said.usage["quality"]), (None, None, None, "observed"))
+        for bad in ("x y", "a\nb", "sk-ant-api03-Ab", "0123456789abcdef0123456789abcdef", "A", "a" * 13, "", "a-" * 40 + "a", "-a", "a..b", "a[2m]"):  # a key or a token has another form than a name
+            said = self.read("claude", claude(session_id=bad, num_turns=-1, modelUsage={bad: TOKENS}))
+            self.assertEqual((said.session, said.turns, said.usage["model"], said.usage["quality"]), (None, None, None, "observed"), bad)
+            self.assertIsNone(self.read("codex", codex([{"type": "thread.started", "thread_id": bad}, *CODEX[1:]])).session)
+        for good in ("claude-opus-5-6", "claude-opus-5-6[1m]", "us.anthropic.claude-sonnet-5-6-20261101-v1:0", "claude-haiku-5-5@20261001"):
+            self.assertEqual(self.read("claude", claude(modelUsage={good: TOKENS})).usage["model"], good)
 
     def test_what_is_no_answer(self):
         bad = {"claude": ("", "null", "[]", "text", claude()[:-1], claude() * 2, json.dumps(without(CLAUDE, "subtype")), json.dumps(without(CLAUDE, "is_error")), claude(is_error=0), claude(type="system"), claude()[:-1] + ', "is_error": false}'),
@@ -122,6 +127,9 @@ class Answers(unittest.TestCase):
         self.assertEqual(providers.workers(), {})
 
 
+# A supervisor that sees nobody but the program that it started, and somebody who does not have its mark: that one got away
+BLIND = "supervisor.follow = lambda known, now, parent=None: {**known, 'pids': {p: s for p, s in known['pids'].items() if p in now}, 'sessions': {}, 'unique': []}"
+AWAY = "/usr/bin/env -i /bin/sleep 60 & echo $! >"
 PROVIDER = """\
 #!/bin/bash
 printf '%s\\n' "$@" > "$HOME/argv"
@@ -146,7 +154,7 @@ class Sessions(Repositories):
         self.worker = providers.Worker(str(program), {"HOME": str(self.worker_home), "PATH": f"{os.path.dirname(GIT)}:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PY": PYTHON,
                                                      **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "a worker"), ("EMAIL", "worker@example.invalid"))}})
         self.workers = {self.implementer: self.worker}
-        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (attempts, "LOOK", 0.1)):
+        for where, name, value in ((providers, "workers", lambda: self.workers), (supervisor, "GRACE", self.grace), (supervisor, "PATIENCE", 1), (attempts, "LOOK", 0.1), (statefiles, "SPARE", 1 << 30), (attempts, "DISK", 4 << 30)):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -156,9 +164,8 @@ class Sessions(Repositories):
         """Of a test that failed. Only what is proved to be of one of its sessions, by when it started: a number alone can be of somebody else by now."""
         for known in self.db.parent.glob("artifacts/*/*/*.processes"):
             with contextlib.suppress(OSError, LookupError, ValueError, AttributeError, TypeError):
-                for pid in supervisor.left(json.loads(known.read_text())):
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(pid, signal.SIGKILL)
+                for pid, started in supervisor.left(supervisor.read(known.read_text())).items():
+                    supervisor.end(pid, started, signal.SIGKILL)
 
     def shipped(self):
         doc = policy.read(VALIDATOR, cli.POLICY, "generic", 1)
@@ -195,6 +202,36 @@ class Sessions(Repositories):
     def alive(pid):
         return pid in supervisor.table()
 
+    def finish(self, pid):
+        """End a process that the test itself had started, and wait until it is gone."""
+        self.assertTrue(supervisor.end(pid, supervisor.table()[pid][2], signal.SIGKILL))
+        self.gone(pid)
+
+    @contextlib.contextmanager
+    def bystanders(self, run_id):
+        """Processes of others that look as much like the ones of the session as they can. Nobody may touch them."""
+        waits = [PYTHON, "-I", "-S", "-c", "import time; time.sleep(60)"]
+        theirs = [subprocess.Popen(argv, env=env, start_new_session=alone, stdin=subprocess.DEVNULL) for argv, env, alone in (
+            (["/bin/sleep", "60"], {}, True), (["/bin/sleep", "60"], {}, False), ([*waits, f"{supervisor.MARK}={run_id}.1"], {}, True), (waits, {supervisor.MARK: f"{run_id}.10"}, True), (waits, {supervisor.MARK: run_id}, False))]
+        try:
+            time.sleep(0.1)  # each is the program that it will be
+            before = supervisor.table()
+            yield
+            now = supervisor.table()
+            for p in theirs:
+                self.assertIsNone(p.poll())
+                self.assertEqual(now[p.pid], before[p.pid])
+        finally:
+            for p in theirs:
+                p.kill()  # a child that nobody has waited for keeps its number
+                p.wait()
+
+    def supervised_with(self, change):
+        """The supervisor, with something in it that is not as it should be."""
+        code = supervisor.command()
+        code[5] = code[5].replace("supervisor.main()", f"{change}; supervisor.main()")
+        return unittest.mock.patch.object(supervisor, "command", lambda: code)
+
     def gone(self, pid, wait=10):
         until = time.monotonic() + wait
         while self.alive(pid):
@@ -213,11 +250,9 @@ class Attempt(Sessions):
             end, head = a.pop("end"), self.git("rev-parse", "HEAD", cwd=where)
             self.assertEqual(without(a, "seq"), {"run_id": run_id, "number": 1, "project_id": self.ids["web"], "provider": "claude", "prompt_hash": attempts.hashlib.sha256(prompt.encode()).hexdigest().join(["sha256:", ""]), "ledger_commit": self.heads[0],
                                                  "timeout_s": 3600, "tokens": None, "cents": None, "started_at": stamp(START)})
-            out = {x: (self.artifacts(run_id) / f"1.{x}").read_bytes() for x in ("out", "err")}
             self.assertEqual({k: v for k, v in end.items() if k != "duration_ms"}, {
                 "outcome": "done", "recorded_at": stamp(START), "reason": "", "exit": 0, "stopped": 0, "turns": 3, "session": CLAUDE["session_id"], "usage": providers.ADAPTERS["claude"].read(claude()).usage, "over": [],
-                "work": {"head": head, "branch": head, "commits": 1, "changed": 0, "added": 1}, "printed": {x: "sha256:" + attempts.hashlib.sha256(d).hexdigest() for x, d in out.items()}})
-            self.assertEqual((out["out"].decode(), out["err"]), (claude() + "\n", b"complaint\n"))
+                "work": {"head": head, "branch": head, "commits": 1, "changed": 0, "added": 1}, "printed": {"out": len(claude()) + 1, "err": len("complaint\n")}})
             self.assertTrue(0 <= end["duration_ms"] < 60_000)
             self.assertEqual((self.worker_home / "argv").read_text().split("\n")[:-1], providers.ADAPTERS["claude"].argv({"cents": None}))
             self.assertEqual((self.worker_home / "cwd").read_text().strip(), str(where))
@@ -226,7 +261,7 @@ class Attempt(Sessions):
             self.assertEqual({k: v for k, v in env.items() if k not in ("_", "SHLVL", "PWD", "OLDPWD", "__CF_USER_TEXT_ENCODING")}, {**self.worker.env, "GREENLIGHT_SESSION": f"{run_id}.1"})  # nothing of Greenlight's own, but the mark
             for f in self.artifacts(run_id).iterdir():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600, f)
-            self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), ["1.end", "1.err", "1.out", "1.processes"])
+            self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), ["1.end", "1.processes"])  # and nothing of what it was told or printed
             with self.nothing():
                 self.assertEqual(self.do(h, run_id, 1, prompt), ("unchanged", {**a, "end": end}))
                 with self.assertRaisesRegex(registry.Conflict, "had another prompt"):
@@ -237,6 +272,84 @@ class Attempt(Sessions):
             h.release(run_id, "finished")
             self.assertEqual(self.do(h, run_id, 1, prompt)[0], "unchanged")
 
+    SECRET = "sk-ant-api03-" + "Canary_0" * 9
+
+    def nowhere(self, *also):
+        """The secret is in no file of Greenlight and in nothing that it gives to others. In the worktree it can be: that is where the work is."""
+        kept = [p for d in (self.db.parent, self.tmp / "tmp") for p in d.rglob("*") if p.is_file() and self.db.parent / "worktrees" not in p.parents]
+        self.assertIn(self.db, kept)
+        for p in kept:
+            self.assertNotIn(self.SECRET.encode(), p.read_bytes(), p)
+            self.assertNotIn("Canary", p.name)
+        self.assertNotIn("Canary", repr([self.sql(f"SELECT * FROM {t}") for (t,) in self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")]))
+        self.assertNotIn("Canary", repr(also))
+
+    def test_nothing_that_was_said_is_kept(self):
+        """What a provider is told, what it prints and what it calls things can have a secret in it. What is kept is numbers, and words that are known here."""
+        self.limit(max_attempts=3)
+        self.workers = {"claude": self.worker._replace(env={**self.worker.env, "TOKEN": self.SECRET})}
+        named = {"result": self.SECRET, "session_id": self.SECRET, "modelUsage": {self.SECRET: TOKENS}, "errors": [self.SECRET]}
+        does = (f"echo {self.SECRET} >&2", f"echo {self.SECRET} > code/{self.SECRET}", f"git config user.name {self.SECRET}; git add -A; git commit -q -m {self.SECRET}; git branch {self.SECRET}")
+        for what, prompt, outcome in (("done", self.says(claude(**named), *does), "done"), ("failed", self.says(claude(**named, subtype=self.SECRET), *does, after="exit 1"), "failed"), ("no answer", self.says(self.SECRET, *does), "failed"),
+                                      ("a worktree that cannot be used", self.says(claude(**named), *does, f"git config alias.x {self.SECRET}; ln -s {self.SECRET} .git/{self.SECRET}"), "failed")):
+            with self.subTest(what), self.working() as (h, run_id, _):
+                a = self.do(h, run_id, 1, prompt)[1]
+                self.assertEqual(a["end"]["outcome"], outcome)
+                self.assertGreater(a["end"]["printed"]["err"], 0)
+                self.nowhere(a)
+                h.release(run_id, "abandoned")
+                self.new_approval()
+
+    def test_nor_when_it_does_not_end_well(self):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
+            a = self.do(h, run_id, 1, self.says(self.SECRET, after="exec sleep 60"))[1]
+            self.assertEqual(a["end"]["outcome"], "timed-out")
+            self.nowhere(a)
+            h.release(run_id, "abandoned")
+        self.new_approval()
+        for killed in (("core",), ("supervisor", "core")):
+            run_id = Children.run_until_killed(self, f"echo {self.SECRET}; echo {self.SECRET} >&2; {Children.WORK}", *killed)
+            self.nowhere()  # also while it is at work, and for whoever comes after a crash
+            while len(killed) == 1 and self.alive(self.watcher):
+                time.sleep(0.05)
+            self.nowhere()
+            self.nobody_left()
+            (self.worker_home / "pid").unlink()
+            self.gone_on(run_id)
+            self.new_approval()
+
+    def gone_on(self, run_id):
+        """A person confirms that nothing is left, and the run is given up."""
+        with self.at("web") as h:
+            h.confirm(run_id, "the test ended them")
+            attempts.settle(h, run_id, self.env)
+            h.reconcile()
+            h.release(run_id, "abandoned")
+
+    def test_what_was_written_of_a_session_is_read_with_suspicion(self):
+        """Whoever runs as the same user can write there too. What is not what the supervisor writes is not known, and is not repeated."""
+        run_id = Children.run_until_killed(self, Children.WORK, "core")
+        while self.alive(self.watcher):
+            time.sleep(0.05)
+        end = self.artifacts(run_id) / "1.end"
+        its, good = json.loads(end.read_text()), providers.ADAPTERS["claude"].read(claude())._asdict()
+        self.assertEqual((its["why"], its["said"], its["printed"]), ("stopped", None, {"out": 0, "err": 0}))
+        with self.at("web") as h:
+            run = h.run(run_id)
+            a = attempts.of(h.store.db, run_id)[0]
+            self.assertEqual(attempts._end(h, run, a, self.env)[1]["exit"], -15)
+            for bad in ({**its, "why": self.SECRET}, {**its, "more": 1}, {**its, "exit": "0"}, {**its, "printed": {"out": 0, "err": self.SECRET}}, {**its, "duration_ms": -1}, [], None):
+                end.write_text(json.dumps(bad))
+                outcome, said = attempts._end(h, run, a, self.env)
+                self.assertEqual((outcome, said["reason"], said["exit"], said["printed"]), ("interrupted", "nobody saw it end", None, None))
+            for bad in ({**good, "reason": self.SECRET}, {**good, "session": self.SECRET}, {**good, "outcome": self.SECRET}, {**good, "turns": self.SECRET}, {**good, "turns": -1}, {**good, "usage": {**good["usage"], "model": self.SECRET}}, {**good, "more": 1}, [], self.SECRET,
+                        {**good, "usage": {**good["usage"], "source": self.SECRET}}, {**good, "usage": {**good["usage"], "input_tokens": None}}, {**good, "usage": {**good["usage"], "provider": "codex"}}, {**good, "usage": {**good["usage"], "cost_usd": -1}}, {**good, "usage": {}}):
+                end.write_text(json.dumps({**its, "why": "exited", "exit": 0, "said": bad}))
+                outcome, said = attempts._end(h, run, a, self.env)
+                self.assertEqual((outcome, said["reason"], said["usage"]), ("failed", "what it printed is not an answer", providers.usage("claude")))
+            end.write_text(json.dumps({**its, "why": "exited", "exit": 0, "said": good}))
+            self.assertEqual((attempts._end(h, run, a, self.env)[0], attempts._end(h, run, a, self.env)[1]["usage"]), ("done", good["usage"]))
+
     def test_how_it_can_end(self):
         """AC5: it is only done if its exit, its answer and the worktree all say so."""
         self.limit(max_attempts=3)
@@ -246,7 +359,7 @@ class Attempt(Sessions):
                 ("it says that it is done, and fails", self.says(claude(), after="exit 3"), "failed", "it ended with 3", 3), ("it dies", self.says(claude(), after="kill -9 $$"), "failed", "it ended with -9", -9),
                 ("it says nothing", "exit 0", "failed", "not an answer", 0), ("it says something else", "echo done", "failed", "not an answer", 0), ("not a text", "printf '\\377'", "failed", "not an answer", 0),
                 ("its budget is over", self.says(claude(subtype="error_max_budget_usd", is_error=True), after="exit 1"), "over-budget", "error_max_budget_usd", 1),
-                ("the worktree cannot be used", self.says(claude(), branch), "failed", "does not come from the commit of the claim", 0)):
+                ("the worktree cannot be used", self.says(claude(), branch), "failed", "its worktree cannot be used", 0)):
             with self.subTest(what), self.working() as (h, run_id, _):
                 a = self.do(h, run_id, 1, prompt)[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["exit"]), (outcome, exit_))
@@ -313,12 +426,12 @@ class Attempt(Sessions):
                 a = self.do(h, run_id, 1, self.says(claude(), "echo mine > new.txt"))[1]
             self.assertEqual(((aside / "new.txt").exists(), (where / "new.txt").exists()), (True, False))
             self.assertEqual((a["end"]["outcome"], a["end"]["work"]), ("failed", None))
-            self.assertIn("is not the directory that Greenlight made", a["end"]["reason"])
+            self.assertEqual(a["end"]["reason"], "its worktree cannot be used")
 
     def test_a_change_while_the_host_is_asked_for_room(self):
         """That can take a minute, so the worktree is looked at after it."""
         with self.working() as (h, run_id, where):
-            with unittest.mock.patch.object(attempts, "_room", lambda _: self.git("config", "core.hooksPath", self.evil, cwd=where)), self.refused("git configuration", worktrees.WorktreeError):
+            with unittest.mock.patch.object(attempts, "_room", lambda *_: self.git("config", "core.hooksPath", self.evil, cwd=where)), self.refused("git configuration", worktrees.WorktreeError):
                 self.do(h, run_id)
         self.assertFalse((self.worker_home / "argv").exists())
 
@@ -477,21 +590,74 @@ class Limits(Sessions):
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["work"]["changed"]), ("timed-out", 0, 1))
 
     def test_what_it_prints(self):
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60):
+        """Both of its outputs count together. No more than that is ever read, and none of it is written anywhere: what is over it is not even kept in memory."""
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60), self.bystanders(run_id):
             began = time.monotonic()
-            for n, prompt in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30"), (2, self.says(claude(result="x" * 100_000)))):
+            for n, prompt, exit_ in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30", -9), (2, "trap '' TERM; (yes | head -c 60000; yes | head -c 3000000 >&2); exec sleep 30", -9), (3, self.says(claude(result="x" * 99_000), "yes | head -c 1000 >&2"), 0)):
                 a = self.do(h, run_id, n, prompt)[1]
-                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"]), ("failed", "it printed too much", "unknown"))  # it is not even read
-                self.assertEqual(a["end"]["exit"], -9 if n == 1 else 0)  # and it is not asked first
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"], sum(a["end"]["printed"].values())), ("failed", "it printed too much", "unknown", 100_001))
+                self.assertEqual(a["end"]["exit"], exit_)  # and it is not asked first
+                self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), sorted(f"{i}.{x}" for i in range(1, n + 1) for x in ("end", "processes")))
+                self.assertLess(sum(f.stat().st_size for f in self.artifacts(run_id).iterdir()), 3000)
             self.assertLess(time.monotonic() - began, 20)
-            a = self.do(h, run_id, 3, self.says(claude(), "head -c 100000 /dev/zero >&2"))[1]  # and whoever ends before anybody looks
-            self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("failed", "it printed too much", 0))
-            self.new_approval()
             h.release(run_id, "abandoned")
+        self.new_approval()
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+            long = claude(result="x" * (99_999 - len(claude(result=""))))
+            self.assertEqual(self.do(h, run_id, 1, self.says(long))[1]["end"]["outcome"], "done")  # to the last byte
             prompt = self.says(claude(), "bash -c 'trap \"head -c 200000 /dev/zero; exit\" TERM; echo $$ > $HOME/pid; while true; do sleep 0.1; done' >&2 &\nwhile [ ! -s $HOME/pid ]; do sleep 0.05; done")
-            a = self.do(h, run_id, 1, prompt)[1]  # and what stays behind, when it is asked to end
+            a = self.do(h, run_id, 2, prompt)[1]  # and what stays behind, when it is asked to end
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["stopped"] > 0), ("failed", "it printed too much", True))
+        self.assertLessEqual(attempts.BYTES, 8 << 20)
+
+    def test_what_it_takes_to_read_an_answer(self):
+        """The most memory is for one that is made for it: a list of lists. It is a multiple of what may be printed, and nothing else has a part in it."""
+        for provider, text in (("claude", "[" + "[]," * 33_000 + "[]]"), ("codex", '{"type":""}\n' * 8_300)):
+            tracemalloc.start()
+            try:
+                with contextlib.suppress(LookupError, TypeError, ValueError):
+                    providers.ADAPTERS[provider].read(text)
+                self.assertLess(tracemalloc.get_traced_memory()[1], 40 * len(text), provider)
+            finally:
+                tracemalloc.stop()
+
+    def test_a_long_prompt(self):
+        """It goes in as it is read, and whoever does not read it is not waited for."""
+        text = "#" + "x" * 300_000 + "\n"
+        with self.working() as (h, run_id, _):
+            self.assertEqual(self.do(h, run_id, 1, text + self.says(claude()))[1]["end"]["outcome"], "done")
+            pathlib.Path(self.worker.program).write_text(f"#!/bin/sh\ncat <<'END'\n{claude()}\nEND\n")
+            self.assertEqual(self.do(h, run_id, 2, text)[1]["end"]["outcome"], "done")
+
+    def test_a_large_file(self):
+        """The kernel keeps every file of a session small, whoever writes it."""
+        with self.working() as (h, run_id, where), unittest.mock.patch.object(attempts, "FILE", 50_000):
+            a = self.do(h, run_id, 1, self.says(claude(), "bash -c 'head -c 3000000 /dev/zero > code/big'; echo $? > $HOME/how", "ulimit -f unlimited || echo no > $HOME/more", "ulimit -c > $HOME/core"))[1]
+            self.assertEqual((a["end"]["outcome"], (where / "code/big").stat().st_size), ("done", 50_000))
+            self.assertEqual([(self.worker_home / n).read_text().strip() for n in ("how", "more", "core")], [str(128 + signal.SIGXFSZ), "no", "0"])
+
+    def test_no_room_on_the_disk(self):
+        """It is asked for before anything begins. Nothing is recorded, so it can be tried again."""
+        for where, what in ((statefiles, "SPARE"), (attempts, "DISK")):
+            with self.subTest(what), self.working() as (h, run_id, _):
+                self.env["LOAD_CHECK"] = self.program("asked", f"touch {self.tmp}/asked")
+                with unittest.mock.patch.object(where, what, 1 << 60), self.refused("the disk has no room for a session", attempts.Deferred):
+                    self.do(h, run_id)
+                self.assertFalse((self.tmp / "asked").exists())
+                self.assertFalse((self.worker_home / "argv").exists())
+                self.assertEqual(self.run_(run_id)["state"], "active")
+                h.release(run_id, "abandoned")
+
+    def test_the_disk_gets_full_meanwhile(self):
+        """Whoever fills it, the session ends at once, and safely: what it made is still there. What is free is a number of the test."""
+        with self.working() as (h, run_id, where), self.bystanders(run_id):
+            says = self.worker_home / "free"
+            for n, free, outcome in ((1, (1 << 30) - 1, "interrupted"), (2, (5 << 30) - 1, "interrupted"), (3, 5 << 30, "done")):  # less than is spared; more gone than a session may take; and as much as it may
+                says.write_text(str(9 << 30))
+                with self.supervised_with(f"supervisor.statefiles.free = lambda _: int(open('{says}').read())"), unittest.mock.patch.object(supervisor, "GRACE", 60):
+                    a = self.do(h, run_id, n, self.says(claude(), f"trap '' TERM; echo {n} > code/mine; echo {free} > $HOME/new; mv $HOME/new $HOME/free", after="exec sleep 1.5"))[1]
+                self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("interrupted", "the disk was getting full", -9) if outcome != "done" else ("done", "", 0))
+                self.assertEqual((where / "code/mine").read_text(), f"{n}\n")
 
     def test_what_it_prints_when_it_is_asked_to_end(self):
         """It has until its grace is over, unless it fills the disk with it."""
@@ -503,30 +669,63 @@ class Limits(Sessions):
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"]), ("timed-out", -9))
             self.assertLess(time.monotonic() - began, 20)
 
+    def program(self, name, text):
+        p = self.tmp / "bin" / name
+        p.write_text(f"#!/bin/bash\n{text}\n")
+        p.chmod(0o755)
+        return f"{p} --for 'a session'"
+
     def test_load_check(self):
-        """It runs before a session. Any answer but 0 defers it, and nothing is written."""
-        def check(text):
-            p = self.tmp / "bin" / "load"
-            p.write_text(f"#!/bin/bash\n{text}\n")
-            p.chmod(0o755)
-            self.env["LOAD_CHECK"] = f"{p} --for 'a session'"
+        """It runs before a session. Any answer but 0 defers it, and nothing is recorded."""
         with self.working() as (h, run_id, _):
-            check(f"echo \"$#$2\" > {self.tmp}/asked; exit 1")
+            self.env["LOAD_CHECK"] = self.program("load", f"echo \"$#$2\" > {self.tmp}/asked; env > {self.tmp}/env; exit 1")
+            self.env |= {"MINE": "its own", "NO_TEXT": "\udcff"}
             self.asked.clear()
             with self.refused("this is not the moment (exit 1)", attempts.Deferred):
                 self.do(h, run_id)
             self.assertEqual(((self.tmp / "asked").read_text(), self.asked, self.run_(run_id)["state"]), ("2a session\n", [], "active"))
+            self.assertIn("MINE=its own\nPATH=/usr/bin:/bin\n", "\n".join(sorted((self.tmp / "env").read_text().splitlines())))
             for bad, why in (("load", "is not an absolute path"), ("'", "is not a command"), (str(self.tmp / "nothing"), "is not an executable file")):
                 self.env["LOAD_CHECK"] = bad
                 with self.refused_program(why):
                     self.do(h, run_id)
-            check("exit 0")
-            with unittest.mock.patch.object(executables, "run_given", side_effect=subprocess.TimeoutExpired("x", 60)), self.refused("gave no answer", attempts.Deferred):
-                attempts._room(self.env)
             self.assertFalse((self.worker_home / "argv").exists())
+            self.env["LOAD_CHECK"] = self.program("load", "exit 0")
             self.assertEqual(self.do(h, run_id)[1]["end"]["outcome"], "done")
             self.env["LOAD_CHECK"] = "  "
             self.assertEqual(self.do(h, run_id, 2)[1]["end"]["outcome"], "done")
+            self.assertEqual(sorted(f.name for f in self.artifacts(run_id).iterdir()), ["1.end", "1.processes", "2.end", "2.processes"])
+
+    def test_load_check_is_supervised_too(self):
+        """It has a limit for its time and for what it prints, and nothing that it started stays."""
+        with self.working() as (h, run_id, _), self.bystanders(run_id), unittest.mock.patch.object(attempts, "ROOM", 1), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+            for text, why in ((f"echo $$ > {self.worker_home}/pid; exec sleep 60", "gave no answer"), (f"sleep 60 & echo $! > {self.worker_home}/pid; exit 1", "exit 1"), (f"echo $$ > {self.worker_home}/pid; yes | head -c 3000000; exec sleep 60", "gave no answer")):
+                self.env["LOAD_CHECK"] = self.program("load", text)
+                with self.subTest(why), self.refused(why, attempts.Deferred):
+                    self.do(h, run_id)
+                self.assertFalse(self.alive(self.pid()))
+                (self.worker_home / "pid").unlink()
+            self.env["LOAD_CHECK"] = self.program("load", f"sleep 60 & echo $! > {self.worker_home}/pid; exit 0")
+            self.assertEqual(self.do(h, run_id)[1]["end"]["outcome"], "done")
+            self.assertFalse(self.alive(self.pid()))
+        self.assertEqual(attempts.ROOM, 60)
+
+    def test_what_load_check_left_is_not_proved_to_be_gone(self):
+        """Then the run keeps its lease, and there is no session, until a person has looked."""
+        with self.working() as (h, run_id, _):
+            self.env["LOAD_CHECK"] = self.program("load", f"{AWAY} {self.worker_home}/pid; exit 0")
+            with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                self.do(h, run_id)
+            self.assertEqual(attempts.of(h.store.db, run_id), [])
+            with self.nothing():
+                for what in (lambda: self.do(h, run_id), lambda: h.release(run_id, "abandoned")):
+                    with self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                        what()
+            self.finish(self.pid())
+            session, = h.confirm(run_id, "it was a sleep, and it is gone")
+            self.assertRegex(session, r"^load-[0-9a-f]{16}$")
+            self.env.pop("LOAD_CHECK")
+            self.assertEqual(self.do(h, run_id)[1]["end"]["outcome"], "done")
 
     refused_program = Attempt.refused_program
     new_approval = Attempt.new_approval
@@ -556,27 +755,99 @@ class Children(Sessions):
         return f"$PY -I -S {self.tmp}/bin/daemon.py {name} {stay}"
 
     def test_what_stays_behind_is_ended(self):
-        """In its group, in another one, and in a session of its own whose parents are gone."""
-        with self.working() as (h, run_id, _):
+        """In its group, in another one, and in a session of its own whose parents are gone. And nobody else, however alike."""
+        with self.working() as (h, run_id, _), self.bystanders(run_id):
             a = self.do(h, run_id, 1, self.says(claude(), "sleep 60 & echo $! > $HOME/pid1", "set -m; sleep 60 & echo $! > $HOME/pid2", self.daemon("pid3")))[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["stopped"]), ("done", 3))
             for n in (1, 2, 3):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
             known = json.loads((self.artifacts(run_id) / "1.processes").read_text())
-            self.assertEqual({k: v for k, v in known.items() if k != "sessions"}, {"boot": supervisor.boot(), "pids": {}, "mark": f"{run_id}.1", "over": True})
+            self.assertEqual({k: v for k, v in known.items() if k not in ("sessions", "unique")}, {"boot": supervisor.boot(), "pids": {}, "mark": f"{run_id}.1", "over": True})
+
+    def test_two_supervisors_at_the_same_time(self):
+        """Each ends its own, also when both sessions are the same program with the same prompt."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        both = [Supervisor.start(self, tmp / n, where, argv=["/bin/sh", "-c", f"sleep 60 & echo $! > {tmp}/{n}.pid; sleep 60"], mark=n, timeout_s=t) for n, t in (("a", 1), ("b", 60))]
+        self.assertEqual(both[0].wait(20), 0)
+        self.assertEqual(json.loads((tmp / "a.end").read_text())["why"], "timed-out")
+        a, b = (int((tmp / f"{n}.pid").read_text()) for n in "ab")
+        self.assertEqual((self.alive(a), self.alive(b)), (False, True))
+        both[1].stdin.close()
+        self.assertEqual((both[1].wait(20), self.alive(b)), (0, False))
+
+    def test_whoever_cannot_be_ended(self):
+        """A program of another user, for example. Nobody waits for ever, the lease stays, and it is named."""
+        with self.working() as (h, run_id, _):
+            with self.supervised_with("supervisor.end = lambda *_: False"), self.assertRaisesRegex(leases.Alive, "still alive"):
+                self.do(h, run_id, 1, self.says(claude(), "sleep 60 & echo $! > $HOME/pid"))
+            alive = str(self.pid())
+            with self.nothing():
+                for what in (lambda: h.release(run_id, "abandoned"), lambda: h.confirm(run_id, "I think so"), lambda: self.do(h, run_id, 2)):  # what is known to be alive cannot be confirmed away
+                    with self.assertRaisesRegex(leases.Alive, alive):
+                        what()
+            self.finish(self.pid())
+            with self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                attempts.settle(h, run_id, self.env)
+            self.assertEqual(h.confirm(run_id, "it is gone"), ["1"])
+            a = attempts.settle(h, run_id, self.env)
+            self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["usage"]["cost_usd"]), ("done", 0, 0.254))  # what is known of it is not lost
+
+    def test_somebody_who_got_away(self):
+        """Nobody sees it. It still has the output of the session, and that is enough to know that somebody is there."""
+        with self.working() as (h, run_id, _):
+            with self.supervised_with(BLIND), self.assertRaisesRegex(leases.Alive, "a person has to look"):
+                self.do(h, run_id, 1, self.says(claude(), f"{AWAY} $HOME/pid"))
+            self.assertTrue(self.alive(self.pid()))
+        self.assertEqual(self.reconcile(), {"web": "held"})  # it has the lock too
+        self.finish(self.pid())
+        self.assertIn("a person has to look", self.reconcile()["web"])  # that it was the only one is not known to anybody here
+        with self.at("api") as h, self.refused("only one can be", leases.Held):  # and the host stays taken
+            h.claim(ids.new_run_id(), 12)
+        with self.at("web") as h:
+            h.confirm(run_id, "it was a sleep, and it is gone")
+            attempts.settle(h, run_id, self.env)
+        self.assertEqual(self.reconcile(), {"web": "interrupted"})
+
+    def test_a_confirmation(self):
+        """It is of one session of one run, needs a reason, and stays."""
+        with self.working() as (h, run_id, _):
+            with self.nothing():
+                self.assertEqual(h.confirm(run_id, "nothing to confirm"), [])
+            with self.supervised_with(BLIND), self.assertRaises(leases.Alive):
+                self.do(h, run_id, 1, self.says(claude(), f"{AWAY} $HOME/pid"))
+            self.finish(self.pid())
+            for bad in ("", "  ", "a\nb", "x" * 501):
+                with self.nothing(), self.assertRaisesRegex(ValueError, "in one line"):
+                    h.confirm(run_id, bad)
+            self.assertEqual(h.confirm(run_id, "I looked"), ["1"])
+            with self.nothing():
+                self.assertEqual(h.confirm(run_id, "I looked again"), [])
+            self.assertEqual(self.sql("SELECT run_id, project_id, session, reason, recorded_at FROM confirmations"), [(run_id, self.ids["web"], "1", "I looked", stamp(START))])
+            attempts.settle(h, run_id, self.env)
+            with self.supervised_with(BLIND), self.assertRaises(leases.Alive):  # the next one has to be looked at again
+                self.do(h, run_id, 2, self.says(claude(), f"{AWAY} $HOME/pid"))
+            self.finish(self.pid())
+            self.assertEqual(h.confirm(run_id, "I looked"), ["2"])
+        for change in ("UPDATE confirmations SET reason = 'x'", "DELETE FROM confirmations", "INSERT OR REPLACE INTO confirmations SELECT * FROM confirmations", "INSERT OR REPLACE INTO confirmations SELECT NULL, run_id, project_id, session, 'x', actor, recorded_at FROM confirmations"):
+            with self.subTest(change), self.nothing(), self.assertRaisesRegex(registry.sqlite3.IntegrityError, "append-only"):
+                self.sql(change)
 
     def test_what_could_not_be_written_down(self):
         """Whoever comes after the supervisor would not know of it: the session is ended, and it is tried again until everybody is gone."""
         with self.working() as (h, run_id, _):
-            files = [self.artifacts(run_id) / f"{n}.processes" for n in range(1, 4)]
+            files = [self.artifacts(run_id) / f"{n}.processes" for n in (1, 2)]
             a = self.do(h, run_id, 1, f"trap 'rmdir {files[0]}.new' TERM; mkdir {files[0]}.new; sleep 60 & echo $! > $HOME/pid; wait; wait")[1]
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"]), ("interrupted", "what it started could not be written down"))
             self.assertFalse(self.alive(self.pid()))
             self.assertEqual((json.loads(files[0].read_text())["pids"], json.loads(files[0].read_text())["over"]), ({}, True))
-            for n, more in ((2, f"mkdir {files[1]}.new"), (3, f"rm {self.artifacts(run_id)}/3.out")):  # also when it ends at the same moment, and without the file it is measured by
-                (self.worker_home / "pid").unlink()
-                a = self.do(h, run_id, n, self.says(claude(), f"{more}; sleep 60 & echo $! > $HOME/pid"))[1]
-                self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["stopped"], self.alive(self.pid())), ("interrupted" if n == 2 else "failed", 0, 1, False))
+            (self.worker_home / "pid").unlink()
+            with self.assertRaisesRegex(leases.Alive, "a person has to look"):  # and if it stays so, nobody can read that they are gone
+                self.do(h, run_id, 2, self.says(claude(), f"mkdir {files[1]}.new; sleep 60 & echo $! > $HOME/pid"))
+            self.assertFalse(self.alive(self.pid()))
+            h.confirm(run_id, "I looked")
+            self.assertEqual((attempts.settle(h, run_id, self.env)["end"]["outcome"], attempts.of(h.store.db, run_id)[1]["end"]["stopped"]), ("interrupted", 1))
 
     def run_until_killed(self, prompt, *kill):
         """A run in a process that is killed while its provider works. Returns its run_id; `kill`: "core", "supervisor", in this order."""
@@ -599,7 +870,7 @@ class Children(Sessions):
         os.close(r)
         self.addCleanup(self.end, core)
         self.pid()
-        watcher, session = next((p, session) for p, (parent, session, _) in supervisor.table().items() if parent == core)
+        watcher, session = next((p, row[1]) for p, row in supervisor.table().items() if row[0] == core)
         self.assertEqual(session, watcher)  # Control-C in the terminal of Greenlight does not reach it
         for who in kill:
             os.kill({"core": core, "supervisor": watcher}[who], signal.SIGKILL)
@@ -639,7 +910,7 @@ class Children(Sessions):
         with self.at("web") as h, unittest.mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "dev/web")}):
             a = attempts.settle(h, run_id, self.env)
             self.assertEqual((a["end"]["outcome"], a["end"]["work"]), ("interrupted", None))
-            self.assertIn("TMPDIR", a["end"]["reason"])
+            self.assertEqual(a["end"]["reason"], "it was stopped, and its worktree cannot be used")
 
     def test_a_run_is_not_closed_with_an_open_attempt(self):
         """What is known of it would be lost for whoever counts what was used."""
@@ -650,13 +921,10 @@ class Children(Sessions):
             for status in ("abandoned", "finished"):
                 with self.refused("settle it first"):
                     h.release(run_id, status)
-            end, out = (self.artifacts(run_id) / f"1.{x}" for x in ("end", "out"))  # and it can always be: what cannot be read is not known
-            end.write_text('{"why": "exited"}')
-            out.unlink()
-            out.symlink_to(self.tmp / "nothing")
-            with unittest.mock.patch.object(attempts.hashlib, "file_digest", side_effect=OSError("I/O error")):  # of the one that is left
-                a = attempts.settle(h, run_id, self.env)
-            self.assertEqual((a["end"]["reason"], a["end"]["printed"]), ("nobody saw it end", {}))
+            (self.artifacts(run_id) / "1.end").unlink()  # and it can always be: what cannot be read is not known
+            (self.artifacts(run_id) / "1.end").symlink_to(self.tmp / "nothing")
+            a = attempts.settle(h, run_id, self.env)
+            self.assertEqual((a["end"]["reason"], a["end"]["printed"]), ("nobody saw it end", None))
             h.release(run_id, "abandoned")
 
     @contextlib.contextmanager
@@ -687,7 +955,7 @@ class Children(Sessions):
                 h.release(run_id, "abandoned")
 
     def test_its_supervisor_is_gone(self):
-        """The provider is still there, and keeps everybody out: this process too."""
+        """The provider is still there, and keeps everybody out: this process too. When it has ended, nobody knows who else is there."""
         with self.working() as (h, run_id, _):
             with self.signalled(signal.SIGKILL):
                 with self.assertRaisesRegex(leases.Held, "still alive"):
@@ -704,34 +972,44 @@ class Children(Sessions):
             pass
         with self.at("api") as h, self.refused("only one can be", leases.Held):
             h.claim(ids.new_run_id(), 12)
-        os.kill(self.pid(), signal.SIGTERM)
-        self.gone(self.pid())
-        self.assertEqual(self.reconcile(), {"web": "interrupted"})
+        self.finish(self.pid())
+        with self.nothing():
+            self.assertIn("a person has to look", self.reconcile()["web"])
         with self.at("web") as h:
+            self.assertEqual(h.confirm(run_id, "I looked"), ["1"])
             a = attempts.settle(h, run_id, self.env)
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"], a["end"]["duration_ms"]), ("interrupted", "nobody saw it end", None, None))
+        self.assertEqual(self.reconcile(), {"web": "interrupted"})
 
     def test_only_what_the_provider_started_is_left(self):
         """Both were killed, the provider has ended, and a process that has no lock lives on in a session of its own."""
         run_id = self.run_until_killed(f"{self.daemon('child')}; {self.WORK}", "supervisor", "core")
         child = self.pid("child")
-        os.kill(self.pid(), signal.SIGKILL)
-        self.gone(self.pid())
+        self.finish(self.pid())
         with self.nothing():
             self.assertEqual(self.reconcile(), {"web": f"{run_id} started something that is still alive (process {child}): nothing goes on until it has ended"})
         with self.at("web") as h, self.refused(str(child), leases.Held):
             h.reconcile()
+        with self.at("web") as h, self.refused(str(child), leases.Held):
+            h.confirm(run_id, "I did not look")
         with self.at("api") as h, self.refused("only one can be", leases.Held):
             h.claim(ids.new_run_id(), 12)
-        os.kill(child, signal.SIGKILL)
-        self.gone(child)
+        self.finish(child)
+        with self.nothing():
+            self.assertIn("a person has to look", self.reconcile()["web"])
+
+    def test_the_computer_was_started_again_meanwhile(self):
+        """That is a proof: nothing of before is left."""
+        run_id = self.run_until_killed(self.WORK, "supervisor", "core")
+        self.finish(self.pid())
+        known = self.artifacts(run_id) / "1.processes"
+        known.write_text(json.dumps({**json.loads(known.read_text()), "boot": "another"}))
         self.assertEqual(self.reconcile(), {"web": "interrupted"})
 
     def test_what_is_known_of_its_processes_cannot_be_read(self):
         """Then nobody can say that none is left."""
         run_id = self.run_until_killed(self.WORK, "supervisor", "core")
-        os.kill(self.pid(), signal.SIGKILL)
-        self.gone(self.pid())
+        self.finish(self.pid())
         known = self.artifacts(run_id) / "1.processes"
         text = known.read_text()
         for bad in ("", "{}", "[]", text.replace('"pids": {"', '"pids": {"x'), text + "x"):
@@ -744,7 +1022,8 @@ class Children(Sessions):
             with self.nothing():
                 self.assertIn(f"what {run_id} started cannot be told", self.reconcile()["web"])
             known.rmdir() if known.is_dir() else known.unlink()
-        known.write_text(text)
+        self.assertIn("a person has to look", self.reconcile()["web"])  # nor when nothing is there at all: something was written before the session began
+        known.write_text(text.replace('"over": false', '"over": true'))
         self.assertEqual(self.reconcile(), {"web": "interrupted"})
 
     def test_whoever_ends_greenlight_politely(self):
@@ -769,9 +1048,10 @@ class Supervisor(unittest.TestCase):
     """Who belongs to a provider, on tables that the test writes."""
 
     def follow(self, known, now, parent=None, **sessions):
-        found = supervisor.follow({"pids": known, "sessions": {int(s[1:]): when for s, when in sessions.items()}, "mark": "nobody"}, now, parent)
-        self.assertEqual(found.pop("mark"), "nobody")
-        return found
+        now = {p: (*row, None, None)[:5] for p, row in now.items()}
+        found = supervisor.follow({"pids": known, "sessions": {int(s[1:]): [when, 0] for s, when in sessions.items()}, "unique": [], "mark": "nobody"}, now, parent)
+        self.assertEqual((found.pop("mark"), found.pop("unique")), ("nobody", []))
+        return {"pids": found["pids"], "sessions": {s: when for s, (when, _) in found["sessions"].items()}}
 
     def test_who_belongs_to_it(self):
         now = {1: (0, 1, "a"), 10: (1, 10, "b"), 11: (10, 10, "c"), 12: (11, 12, "d"), 13: (1, 12, "e"), 20: (1, 20, "f"), 21: (20, 21, "g")}
@@ -787,7 +1067,97 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.follow({21: "g"}, {**now, 21: (1, 20, "g")}), {"pids": {21: "g"}, "sessions": {}})  # in a session of somebody else
         self.assertEqual(self.follow({}, now, parent=20), {"pids": {21: "g"}, "sessions": {21: "g"}})
 
-    def test_a_look_before_the_provider_has_begun_its_session(self):
+    def test_a_session_where_nobody_is_seen_any_more(self):
+        """Its number can be of a session of somebody else after a while. So it is forgotten at the second look that shows nobody in it."""
+        known, looks = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "mark": "nobody"}, []
+        others = {5: (1, 5, "a", None, None)}
+        for now in (others, {**others, 11: (1, 10, "c", None, None)}, others, others, {**others, 11: (1, 10, "z", None, None)}):  # nobody; one of its own; nobody, twice; and then a session of somebody else, whose leader is gone too
+            known = supervisor.follow(known, now)
+            looks.append((known["pids"], sorted(known["sessions"])))
+        self.assertEqual(looks, [({}, [10]), ({11: "c"}, [10]), ({}, [10]), ({}, []), ({}, [])])
+        unsaid = {**others, 12: (1, None, "d", None, None)}  # it can be in any session, so this look does not count
+        known = {"pids": {}, "sessions": {10: ["b", 0]}, "unique": [], "mark": "nobody"}
+        for _ in range(4):
+            known = supervisor.follow(known, unsaid)
+        self.assertEqual(sorted(known["sessions"]), [10])
+
+    def test_who_started_it(self):
+        """macOS remembers that of every process, also when the one that did is gone: then one look that showed it is enough."""
+        now = {10: (1, 10, "b", 100, 1)}
+        known = supervisor.follow({"pids": {10: "b"}, "sessions": {}, "unique": [], "mark": "nobody"}, now)
+        self.assertEqual(known["unique"], [100])
+        now = {11: (1, 11, "c", 101, 100), 12: (1, 12, "d", 102, 101), 13: (1, 13, "e", 103, 99), 14: (1, 14, "f", None, None)}  # 10 has ended. 12 comes from 11
+        known = supervisor.follow(known, now)
+        self.assertEqual((known["pids"], known["unique"]), ({11: "c", 12: "d"}, [101, 102]))
+
+    def test_the_system_itself_never_belongs_to_it(self):
+        now = {0: (0, 0, "x", 1, 1), 1: (0, 1, "a", 1, 1), 10: (1, 10, "b", 100, 1)}
+        for known in ({"pids": {1: "a", 0: "x", 10: "b"}, "sessions": {}}, {"pids": {10: "b"}, "sessions": {0: ["x", 0], 1: ["a", 0]}}):
+            self.assertEqual(supervisor.follow({**known, "unique": [1], "mark": "nobody"}, {k: v for k, v in now.items()})["pids"], {10: "b"})
+        with unittest.mock.patch.object(supervisor, "marked", lambda *_: True):
+            self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "mark": "x"}, now)["pids"], {10: "b"})
+
+    def test_one_process_and_no_other_is_ended(self):
+        """By its number and by who it is. The kernel is asked for that one: when it is gone meanwhile, whoever has its number now gets nothing."""
+        def child():
+            p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            return p, supervisor.table()[p.pid][2]
+        p, started = child()
+        for number in (0, -1, 1, -p.pid, -os.getpgrp()):
+            with unittest.mock.patch.object(supervisor.os, "kill", side_effect=AssertionError), unittest.mock.patch.object(supervisor, "_signal", side_effect=AssertionError):
+                self.assertFalse(supervisor.end(number, started, signal.SIGKILL), number)
+        self.assertFalse(supervisor.end(p.pid, "another time", signal.SIGKILL))
+        self.assertIsNone(p.poll())
+        real = supervisor._began
+
+        def ends(pid):
+            """It ends right after it was looked at, and its number is free."""
+            said = real(pid)
+            p.kill()
+            p.wait()
+            return said
+        with unittest.mock.patch.object(supervisor, "_began", ends):
+            self.assertFalse(supervisor.end(p.pid, started, signal.SIGKILL))
+        p, started = child()
+        self.assertTrue(supervisor.end(p.pid, started, signal.SIGTERM))
+        self.assertEqual(p.wait(10), -signal.SIGTERM)
+        self.assertFalse(supervisor.end(p.pid, started, signal.SIGTERM))
+
+    def test_a_system_that_cannot_end_only_one(self):
+        """Then nothing is started."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        s = self.start(tmp / "a", where, change="supervisor._signal = lambda *_: int('not here')", argv=["/usr/bin/touch", str(tmp / "ran")])
+        self.assertNotEqual(s.wait(20), 0)
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), [])
+
+    def start(self, files, where, change="0", **other):
+        """A supervisor with a job of the test."""
+        code = supervisor.command()
+        code[5] = code[5].replace("supervisor.main()", f"{change}; supervisor.main()")
+        s = subprocess.Popen(code, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
+        self.addCleanup(s.wait)
+        self.addCleanup(s.stdin.close)
+        job = {"files": str(files), "mark": "a test", "argv": ["/usr/bin/true"], "env": {}, "where": where, "prompt": "", "reads": None, "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
+        s.stdin.write(json.dumps({**job, **other}).encode() + b"\n")
+        s.stdin.flush()
+        return s
+
+    def test_the_table_cannot_be_read(self):
+        """For a moment that is nothing. When it stays so, nobody sees what the session starts: it is ended, and nobody says that nothing is left."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="greenlight-core-"))).resolve()
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        blind = "real, looks = supervisor.table, []; supervisor.table = lambda: looks.append(1) or (real() if {} else int('no table'))"
+        self.assertEqual(self.start(tmp / "a", where, change=blind.format("len(looks) != 3"), argv=["/bin/sleep", "2"]).wait(20), 0)
+        self.assertEqual((json.loads((tmp / "a.end").read_text())["why"], json.loads((tmp / "a.processes").read_text())["over"]), ("exited", True))
+        self.assertEqual(self.start(tmp / "b", where, change=blind.format("len(looks) < 3"), argv=["/bin/sleep", "30"]).wait(20), 0)
+        end = json.loads((tmp / "b.end").read_text())
+        self.assertEqual((end["why"], end["exit"], json.loads((tmp / "b.processes").read_text())["over"]), ("not-seen", -signal.SIGTERM, supervisor.LINUX))  # on Linux, that it has no child left is a proof
+
         """It is still in the one of whoever looks, who is not one of them. And its own is not forgotten: it can have ended at the next look."""
         found = self.follow({10: "b"}, {10: (5, 5, "b"), 5: (1, 5, "a")}, s10="b")
         self.assertEqual(found, {"pids": {10: "b"}, "sessions": {10: "b"}})
@@ -798,6 +1168,9 @@ class Supervisor(unittest.TestCase):
         try:
             now = supervisor.table()
             self.assertEqual(now[child.pid][:2], (os.getpid(), child.pid))
+            self.assertEqual(now[child.pid][4], now[os.getpid()][3])
+            self.assertEqual(now[child.pid][3] is None, supervisor.LINUX)
+            self.assertEqual(supervisor._began(child.pid), now[child.pid][2])
             self.assertEqual(now[os.getpid()][1], os.getsid(0))
             time.sleep(1.1)
             self.assertEqual(supervisor.table()[child.pid], now[child.pid])  # when it started does not depend on when it is asked
@@ -813,7 +1186,7 @@ class Supervisor(unittest.TestCase):
         """macOS does not say it for a moment while a process changes its program. It is there all the same."""
         with unittest.mock.patch.object(supervisor.os, "getsid", side_effect=ProcessLookupError):
             now = supervisor.table()
-        self.assertEqual(now[os.getpid()][:2], (os.getppid(), 0))
+        self.assertEqual(now[os.getpid()][:2], (os.getppid(), None))
 
     def test_a_mark(self):
         """It goes from a process to what it starts, whatever became of everybody between them."""
@@ -825,19 +1198,22 @@ class Supervisor(unittest.TestCase):
         ours, others, none, empty = start(A="1", GREENLIGHT_SESSION="run_x.1", Z="1"), start(GREENLIGHT_SESSION="run_x.10"), start(A="GREENLIGHT_SESSION=run_x.1"), start()
         self.assertEqual([supervisor.marked(p, "run_x.1") for p in (ours, others, none, empty, 1, 2 ** 22 + 1)], [True, False, False, False, False, False])  # an argument is no mark
         now = supervisor.table()
-        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "mark": "run_x.1"}, now)["pids"], {ours: now[ours][2]})
+        self.assertEqual(supervisor.follow({"pids": {}, "sessions": {}, "unique": [], "mark": "run_x.1"}, now)["pids"], {ours: now[ours][2]})
 
     def test_the_computer_was_started_again(self):
         """Then nobody of before is left, whoever has those numbers now."""
         self.assertEqual(supervisor.boot(), supervisor.boot())
-        me = {"boot": supervisor.boot(), "mark": "x", "pids": {str(os.getpid()): supervisor.table()[os.getpid()][2]}, "sessions": {}, "over": False}
+        me = {"boot": supervisor.boot(), "mark": "x", "pids": {os.getpid(): supervisor.table()[os.getpid()][2]}, "sessions": {}, "unique": [], "over": False}
         self.assertIn(os.getpid(), supervisor.left(me))
-        self.assertEqual(supervisor.left({**me, "boot": "another"}), set())
-        self.assertEqual(supervisor.left({**me, "over": True}), set())
+        self.assertFalse(supervisor.proved(me))
+        for proof in ({"boot": "another"}, {"over": True}):
+            self.assertEqual((supervisor.left({**me, **proof}), supervisor.proved({**me, **proof})), ({}, True))
+        for bad in ({"over": 1}, {"over": "true"}, {"over": None}):
+            self.assertFalse(supervisor.proved({**me, **bad}))
         child = subprocess.Popen([PYTHON, "-I", "-S", "-c", "import sys; print(1, flush=True); sys.stdin.read()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"GREENLIGHT_SESSION": "x"})
         self.addCleanup(child.communicate)
         child.stdout.readline()
-        self.assertEqual(supervisor.left({**me, "pids": {}}), {child.pid})  # the last look can have missed it: only the end says that nobody is left
+        self.assertEqual(set(supervisor.left({**me, "pids": {}})), {child.pid})  # the last look can have missed it: only the end says that nobody is left
         with unittest.mock.patch.object(supervisor, "_sysctl", lambda name: b"\0"), unittest.mock.patch.object(pathlib.Path, "read_bytes", lambda p: b"\n"), self.assertRaises(OSError):
             supervisor.boot()
 
@@ -850,7 +1226,7 @@ class Supervisor(unittest.TestCase):
         counts[5] = counts[5].replace("supervisor.main()", f"looks, table = [], supervisor.table; supervisor.table = lambda: looks.append(1) or table(); supervisor.main(); open('{tmp}/looks', 'w').write(str(len(looks)))")
         s = subprocess.Popen(counts, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sleep", "2"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertLess(int((tmp / "looks").read_text()), 12)
@@ -874,7 +1250,7 @@ class Supervisor(unittest.TestCase):
         files = tmp / f"a{len(change)}"
         s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
         self.addCleanup(s.stdin.close)
-        s.stdin.write(json.dumps({"files": str(files), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
+        s.stdin.write(json.dumps({"files": str(files), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "patience": 9, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}).encode() + b"\n")
         s.stdin.flush()
         self.assertEqual(s.wait(20), 0)
         self.assertTrue((tmp / "ran").exists())
@@ -884,7 +1260,7 @@ class Supervisor(unittest.TestCase):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
-        job = {"mark": "a test", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "bytes": 1000}
+        job = {"mark": "a test", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "patience": 1, "bytes": 1000, "reads": None, "file": 1 << 20, "spare": 0, "disk": 1 << 40}
 
         def start(**other):
             s = subprocess.Popen(supervisor.command(), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, pass_fds=(where,), start_new_session=True)
@@ -901,11 +1277,6 @@ class Supervisor(unittest.TestCase):
         os.mkfifo(tmp / "f.processes.new")  # nobody waits for whoever reads it
         self.assertEqual(start(files=str(tmp / "f")), 0)
         (tmp / "ran").unlink()
-        (tmp / "b.out").write_text("of another session")
-        self.assertNotEqual(start(files=str(tmp / "b")), 0)
-        time.sleep(0.3)
-        self.assertFalse((tmp / "ran").exists())
-        self.assertEqual((tmp / "b.out").read_text(), "of another session")
         self.assertEqual(start(files=str(tmp / "c")), 0)
         self.assertTrue((tmp / "ran").exists())
         self.assertEqual(json.loads((tmp / "c.end").read_text())["why"], "exited")
@@ -936,7 +1307,9 @@ class Record(Sessions):
                     self.sql("INSERT INTO attempt_ends VALUES (NULL, ?, ?, 'failed', '{}', 'x')", run_id, n)
                 with self.store() as s, self.assertRaisesRegex(registry.InconsistentRecord, "do not follow"):
                     attempts.of(s.db, run_id)
-                self.reconcile()
+                with self.at(alias) as h:
+                    h.confirm(run_id, "there was no session")
+                    h.reconcile()
 
     def test_an_interruption_at_every_write(self):
         """AC6: killed before and after each write of Greenlight. Each attempt is there once, with one end, and the run goes on."""

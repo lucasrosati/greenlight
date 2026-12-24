@@ -1,7 +1,10 @@
 """The sessions of a provider that a run made: what each was allowed, how it ended and what it used (B3; spec v1 §5, §10, §11; docs/providers.md).
 
-An attempt is written down before it starts, and its end when nothing that it started is alive. Both are only added. The provider is the one of the project's
-configuration, which the claim names by its hash. When that one cannot be used there is no attempt: no other provider takes its place.
+An attempt is written down before it starts, and its end when it is proved that nothing is left of what it started. Both are only added. The provider is the one of the
+project's configuration, which the claim names by its hash. When that one cannot be used there is no attempt: no other provider takes its place.
+
+What is kept of a session is numbers, hashes, and words that are known here. The prompt, what the provider printed and the names that it gave to things are not:
+any of them can have a secret in it.
 
 No command uses this yet: nothing is eligible, and no host has a worker (providers.workers()).
 """
@@ -19,13 +22,16 @@ from . import approvals, executables, ids, leases, providers, registry, statefil
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
-BYTES = 64 << 20  # the most that a session may print
+ROOM = 60  # seconds for LOAD_CHECK
+BYTES = 8 << 20  # the most that a session may print, on both of its outputs together. No more is ever read, and that is in memory only
+FILE = 2 << 30  # bytes of one file that it writes: the kernel keeps to it
+DISK = 20 << 30  # how much less may be free on its disks while it runs, whoever uses it. Checked at each look, so this one is not exact
 _MEASURES = {"tokens": lambda u: None if u["quality"] == "unknown" else u["input_tokens"] + u["output_tokens"],
              "cents": lambda u: None if u["cost_quality"] == "unknown" else int((decimal.Decimal(str(u["cost_usd"])) * 100).to_integral_value(decimal.ROUND_CEILING))}
 
 
 class Deferred(registry.RegistryError):
-    """The host has no room for a session now (LOAD_CHECK). Nothing was started or written; it can be asked again."""
+    """The host has no room for a session now (the disk, or LOAD_CHECK). No session was started or recorded; it can be asked again."""
 
 
 class Exhausted(registry.RegistryError):
@@ -80,8 +86,11 @@ def _allowed(limits, provider, run_id, made) -> dict:
     return out
 
 
-def _room(env):
-    """LOAD_CHECK of the operator (spec §11): a program by its absolute path, and its arguments. Any answer but 0 defers."""
+def _room(h, run_id, worker, env):
+    """Refuse when the disks have no room for a session, or when LOAD_CHECK of the operator (spec §11) says so: a program by its absolute path, and its arguments. Any answer but 0 defers."""
+    for place in (h.store.path.parent, *(worker.env[k] for k in ("HOME", "TMPDIR") if os.path.isdir(worker.env.get(k, "")))):
+        if (free := statefiles.free(place)) < statefiles.SPARE + DISK:
+            raise Deferred(f"the disk has no room for a session: {free} bytes are free, and {statefiles.SPARE + DISK} are needed; nothing was started")
     said = env.get("LOAD_CHECK", "")
     if not said.strip():
         return
@@ -90,17 +99,31 @@ def _room(env):
         executables.given("LOAD_CHECK", argv[0])
     except ValueError:
         raise executables.ProgramError("LOAD_CHECK is not a command") from None
+    files, slash = _place(h, run_id) / f"load-{os.urandom(8).hex()}", os.open("/", os.O_RDONLY)
+    text = {k: v for k, v in env.items() if (k + v).encode("utf-8", "ignore").decode() == k + v}
     try:
-        rc = executables.run_given("LOAD_CHECK", argv, env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode
-    except subprocess.TimeoutExpired:
-        raise Deferred("LOAD_CHECK gave no answer; nothing was started") from None
-    if rc != 0:
-        raise Deferred(f"LOAD_CHECK says that this is not the moment (exit {rc}); nothing was started")
+        supervisor.write(f"{files}.processes", supervisor.nobody(files.name))
+        _supervise(h, run_id, {"files": str(files), "mark": f"{run_id}.{files.name}", "argv": argv, "env": {**text, "PATH": "/usr/bin:/bin"}, "where": slash, "prompt": "", "reads": None, "timeout_s": ROOM, **_limits()})
+    finally:
+        os.close(slash)
+    h.quiet(run_id)  # until that is proved, or confirmed, there is no session either
+    end = _told(files)
+    for kind in ("processes", "end"):  # it was no session, and nothing of it is left
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{files}.{kind}")
+    if end is None or end["why"] != "exited":
+        raise Deferred("LOAD_CHECK gave no answer; nothing was started")
+    if end["exit"] != 0:
+        raise Deferred(f"LOAD_CHECK says that this is not the moment (exit {end['exit']}); nothing was started")
 
 
 # ------------------------------------------------------------------------------------------ a session
 def _place(h, run_id):
     return h.store.path.parent / "artifacts" / h.project_id / run_id
+
+
+def _limits() -> dict:
+    return {"grace": supervisor.GRACE, "patience": supervisor.PATIENCE, "bytes": BYTES, "file": FILE, "spare": statefiles.SPARE, "disk": DISK}
 
 
 def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
@@ -117,6 +140,7 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
         return "unchanged", made[number - 1]
     if number != len(made) + 1:
         raise ValueError(f"the next attempt of {run_id} is number {len(made) + 1}")
+    h.quiet(run_id)
     return "ended", _session(h, h.at_work(run_id), number, prompt, prompt_hash, env)
 
 
@@ -130,18 +154,20 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
         raise registry.RegistryError(f"this host has no worker for {provider}, the provider of this project; the owner has to set it up (spec §17). No other one is used")
     program = executables.given(provider, worker.program)
     allowed = _allowed(rec["limits"], provider, run_id, _made(h.store.db, "a.project_id = ? AND c.ticket_approval = ?", h.project_id, run["ticket_approval"]))
-    _room(env)
     files = _place(h, run_id)
     for d in (files.parent.parent, files.parent, files):
         statefiles.directory(d)
+    _room(h, run_id, worker, env)
+    files, mark = files / str(number), f"{run_id}.{number}"
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
         commit = h.go_on(run_id)  # right before it: a session is an effect
+        supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():
             h.at_work(run_id)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *allowed.values(), ids.now()))
         try:
-            _supervise(h, run_id, {"files": str(files / str(number)), "mark": f"{run_id}.{number}", "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt,
-                                   "timeout_s": allowed["timeout_s"], "grace": supervisor.GRACE, "bytes": BYTES})
+            _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
+                                   "timeout_s": allowed["timeout_s"], **_limits()})
         finally:
             done = settle(h, run_id, env)
     return done
@@ -169,7 +195,7 @@ def _supervise(h, run_id, job):
 
 
 def settle(h, run_id, env) -> dict | None:
-    """Write down how the last attempt of a run ended, if that is not known yet. Refused while something that it started is alive. Returns the last attempt."""
+    """Write down how the last attempt of a run ended, if that is not known yet. Refused until it is proved, or confirmed, that nothing is left of what it started. Returns the last attempt."""
     run, made = h.run(run_id), of(h.store.db, run_id)
     if not made or made[-1]["end"]:
         return made[-1] if made else None
@@ -180,29 +206,35 @@ def settle(h, run_id, env) -> dict | None:
     return of(h.store.db, run_id)[-1]
 
 
-def _end(h, run, a, env) -> tuple[str, dict]:
-    """(its outcome, everything else there is to know). It is only "done" if everybody who can tell says so."""
-    files, provider = _place(h, run["run_id"]) / str(a["number"]), a["provider"]
-    end = said = work = None
-    unreadable = OSError, statefiles.StateError, LookupError, TypeError, ValueError, AttributeError
-    with contextlib.suppress(*unreadable):  # nobody saw it end
+_ENDS = {  # what is said of a session that did not end by itself
+    "timed-out": ("timed-out", "its time was over"), "printed-too-much": ("failed", "it printed too much"), "disk-full": ("interrupted", "the disk was getting full"), "stopped": ("interrupted", "it was stopped"),
+    "not-written-down": ("interrupted", "what it started could not be written down"), "not-seen": ("interrupted", "what it started could not be seen")}
+
+
+def _told(files) -> dict | None:
+    """What the supervisor wrote when a session was over, only if it has exactly that form. Nobody saw it end if not."""
+    with contextlib.suppress(OSError, statefiles.StateError, ValueError):
         end = strictjson.loads(statefiles.read(files.with_name(f"{files.name}.end")).decode())
-        end = end if approvals.fits(end, {"why": str, "exit": int, "duration_ms": int, "stopped": int}) else None
-    printed = {}
-    for x in ("out", "err"):
-        with contextlib.suppress(OSError, statefiles.StateError), os.fdopen(statefiles.open_checked(files.with_name(f"{files.name}.{x}"), os.O_RDONLY), "rb") as f:  # what cannot be read is not known
-            printed[x] = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-            if x == "out" and f.tell() <= BYTES:
-                f.seek(0)
-                with contextlib.suppress(*unreadable):
-                    said = providers.ADAPTERS[provider].read(f.read().decode())
-    why = end and end["why"]
-    if why == "exited":
+        if approvals.fits(end, {"why": str, "exit": (int, type(None)), "duration_ms": int, "stopped": int, "printed": {"out": int, "err": int}, "said": object}) \
+                and end["why"] in supervisor.WHY and min(end["duration_ms"], end["stopped"], *end["printed"].values()) >= 0:
+            return end
+    return None
+
+
+def _end(h, run, a, env) -> tuple[str, dict]:
+    """(its outcome, everything else there is to know). It is only "done" if everybody who can tell says so. Every text in it is one that is known here."""
+    provider, said, work = a["provider"], None, None
+    end = _told(_place(h, run["run_id"]) / str(a["number"]))
+    with contextlib.suppress(LookupError, TypeError, ValueError):
+        said = providers.told(provider, end["said"])
+    if end is None:
+        outcome, reason = "interrupted", "nobody saw it end"
+    elif end["why"] != "exited":
+        outcome, reason = _ENDS[end["why"]]
+    else:
         outcome, reason = (said.outcome, said.reason) if said else ("failed", "what it printed is not an answer")
         if end["exit"] != 0 and outcome == "done":
             outcome, reason = "failed", f"it ended with {end['exit']}"
-    else:
-        outcome, reason = {"timed-out": ("timed-out", "its time was over"), "printed-too-much": ("failed", "it printed too much"), "not-written-down": ("interrupted", "what it started could not be written down")}.get(why, ("interrupted", "it was stopped" if end else "nobody saw it end"))
     used = said.usage if said else providers.usage(provider)
     counts = {m: count(used) for m, count in _MEASURES.items() if a[m] is not None}
     over = [m for m, n in counts.items() if n is not None and n > a[m]]
@@ -212,7 +244,7 @@ def _end(h, run, a, env) -> tuple[str, dict]:
         outcome, reason = "failed", "it had a budget, and does not say what it used"
     try:
         work = worktrees.look(h, run, env)
-    except worktrees.WorktreeError as e:
-        outcome, reason = ("failed", str(e)) if outcome == "done" else (outcome, f"{reason}; {e}")
+    except worktrees.WorktreeError:  # why is for whoever looks there: it can name what the worker made
+        outcome, reason = ("failed", "its worktree cannot be used") if outcome == "done" else (outcome, f"{reason}, and its worktree cannot be used")
     return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns, "session": said and said.session,
-                     "usage": used, "over": over, "work": work, "printed": printed}
+                     "usage": used, "over": over, "work": work, "printed": end and end["printed"]}

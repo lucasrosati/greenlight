@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import resource
 import stat
 import subprocess
 import sys
@@ -127,6 +128,13 @@ def start(argv, env, **options) -> subprocess.Popen:
 def become(argv, env):
     """The same, in the place of this process."""
     os.execve(argv[0], argv, env)
+
+
+def limit_files(most):
+    """No file that this process writes, or whatever it starts, gets larger than this many bytes: the kernel keeps to it. It is not raised above what it is."""
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    most = most if hard == resource.RLIM_INFINITY else min(most, hard)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
 
 
 def run_given(what, argv, env, input="", **options) -> subprocess.CompletedProcess:
