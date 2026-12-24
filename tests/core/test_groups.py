@@ -76,6 +76,10 @@ class Harmless(unittest.TestCase):
             handler(signal.SIGALRM, None)
         self.assertLessEqual(support.LOST, 16 << 30)
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:  # and whoever writes is stopped, not only whoever waits
+            def ask(pid, number, real=os.kill):
+                if pid == gone.pid:
+                    raise ProcessLookupError
+                real(pid, number)
             gone = subprocess.Popen(["/bin/sleep", "60"])  # it ends before its turn, and that keeps nobody else from being asked
             self.addCleanup(gone.wait)
             self.addCleanup(gone.kill)
@@ -84,7 +88,7 @@ class Harmless(unittest.TestCase):
                 while not os.path.exists(f"{d}/20"):
                     self.assertIsNone(writes.poll())
                 with unittest.mock.patch.object(support.shutil, "disk_usage", lambda _: unittest.mock.Mock(free=support.START - support.LOST - 1)), self.assertRaisesRegex(KeyboardInterrupt, "the disk lost"), \
-                        unittest.mock.patch.object(support.os, "kill", side_effect=lambda pid, number, real=os.kill: real(4000001 if pid == gone.pid else pid, number)) as asked:
+                        unittest.mock.patch.object(support.os, "kill", side_effect=ask) as asked:
                     handler(signal.SIGALRM, None)
                 self.assertCountEqual(asked.call_args_list, [unittest.mock.call(p.pid, signal.SIGTERM) for p in (gone, writes)])  # and not the program that told who there is, whose number can be of somebody else
                 self.assertEqual(writes.wait(10), -signal.SIGTERM)
@@ -138,6 +142,6 @@ class Harmless(unittest.TestCase):
         for name, text in code.items():
             for n, line in enumerate(text.splitlines(), 1):
                 with self.subTest(f"{name}:{n}"):
-                    self.assertNotRegex(line, r"\b(pkill|killall|killall5|killpg|taskkill)\b|\bkill (-\S+ )*(-- )?-1\b|os\.kill\(\s*(-|0\b)")
+                    self.assertNotRegex(line, r"\b(pkill|killall|killall5|killpg|taskkill)\b|\bkill (-\S+ )*(-- )?-1\b|os\.kill\(\s*(-|\d)")  # nor by a number that somebody made up
             if name.startswith("core/") and not name.endswith("/supervisor.py"):
                 self.assertNotRegex(text, r"os\.kill|send_signal|\.terminate\(|\.kill\(")

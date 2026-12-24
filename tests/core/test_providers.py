@@ -1433,7 +1433,7 @@ class Supervisor(unittest.TestCase):
                 self.assertEqual(asked, [])
         with unittest.mock.patch.object(supervisor, "_unique", lambda pid: (None, None, None) if pid == me else real(pid)):
             self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
-        with unittest.mock.patch.object(supervisor.os, "getsid", lambda pid, real=os.getsid: real(pid) if pid != me else os.kill(2 ** 22 + 1, 0)):
+        with unittest.mock.patch.object(supervisor.os, "getsid", lambda pid, real=os.getsid: real(pid if pid != me else 2 ** 22 + 1)):
             self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
         with unittest.mock.patch.object(supervisor, "_unique", lambda pid: (None, None, None) if pid == me else real(pid)), unittest.mock.patch.object(supervisor, "_sysctl", lambda _: None):  # that it failed is not that it is gone
             self.assertEqual(supervisor.table()[me], (None, None, None, None, None))
