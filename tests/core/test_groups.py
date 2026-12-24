@@ -28,45 +28,57 @@ class Groups(unittest.TestCase):
     def test_every_test_is_in_exactly_one_group(self):
         self.assertEqual(check_core_groups.problems(CI), [])
 
+    @staticmethod
+    def change(old, new):
+        assert CI.count(old) == 1, (CI.count(old), old)
+        return CI.replace(old, new)
+
     def test_what_is_said_of_wrong_groups(self):
-        """The guard has to notice each way in which a test could be left out, or run twice, or in which there is no job for it."""
-        def change(old, new):
-            self.assertEqual(CI.count(old), 1, old)
-            return CI.replace(old, new)
+        """The guard has to notice each way in which a test could be left out, or run twice."""
         first = re.search(r"modules: (\S+)", CI)[1]
         for what, text, said in (
-                ("a file in no group", change(f"modules: {first} ", "modules: "), f"{first}."),
-                ("a file in two groups", change("- group: 2\n            modules: ", f"- group: 2\n            modules: {first} "), "2 times"),
-                ("a file that is not there", change(f"modules: {first} ", f"modules: {first} test_nothing "), "test_nothing"),
-                ("a group without files", re.sub(r"(- group: 3\n +modules:) .*", r"\1", CI), "group 3"),
-                ("a group without a job", change("group: [1, 2, 3]", "group: [1, 2]"), "group 3"),
-                ("a job without a group", change("group: [1, 2, 3]", "group: [1, 2, 3, 4]"), "group 4"),
-                ("two jobs for a group", change("group: [1, 2, 3]", "group: [1, 2, 3, 3]"), "group 3"),
-                ("no job on macOS", change("system: [ubuntu, macos]", "system: [ubuntu]"), "matrix"),
-                ("other files on one system", change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            system: macos\n            modules: test_canon\n    steps:\n"), "matrix"),
-                ("other files for a group", change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            modules: test_canon\n    steps:\n"), "group 2"),
-                ("a group left out", change("        include:\n", "        exclude:\n          - group: 2\n        include:\n"), "matrix"),
-                ("both systems on one machine", change("runs-on: ${{ matrix.system }}-latest", "runs-on: ubuntu-latest"), "runs-on"),
-                ("another command", change("-m unittest -v ${{ matrix.modules }}\n", "-m unittest -v test_canon\n"), "last step"),
-                ("a step that is skipped", change("      - name: core tests, one group", "      - if: matrix.group != 2\n        name: core tests, one group"), "`if:`"),
-                ("and with its condition at the end", CI + "        if: matrix.group != 2\n", "last step"),
-                ("a guard that is skipped", change('"$PY" tests/ci/check_core_groups.py\n', '"$PY" tests/ci/check_core_groups.py\n        if: false\n'), "`if:`"),
-                ("no guard", change('"$PY" tests/ci/check_core_groups.py\n', '"$PY" --version\n'), "`lint` does not run"),
-                ("a job that waits for another", change("\n  core:\n", "\n  core:\n    needs: lint\n"), "`needs:`"),
-                ("the suite once more", change("  lint:\n", "  again:\n    steps:\n      - run: python3 -m unittest discover -s tests/core\n  lint:\n"), "once"),
-                ("only sometimes", change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n"), "`if:`"),
-                ("under another name", change("\n  core:\n", "\n  tests:\n"), "no job `core`"),
-                ("failures that are ignored", change("      fail-fast: false\n", "      fail-fast: false\n    continue-on-error: true\n"), "continue-on-error")):
+                ("a file in no group", self.change(f"modules: {first} ", "modules: "), f"{first}."),
+                ("a file in two groups", self.change("- group: 2\n            modules: ", f"- group: 2\n            modules: {first} "), "2 times"),
+                ("a file that is not there", self.change(f"modules: {first} ", f"modules: {first} test_nothing "), "test_nothing"),
+                ("a group without files", re.sub(r"(- group: 3\n +modules:) .*", r"\1", CI), "group 3")):
             with self.subTest(what):
-                self.assertIn(said, "\n".join(check_core_groups.problems(text)))
+                found = check_core_groups.problems(text)
+                self.assertIn(said, "\n".join(found))
+                self.assertNotIn("workflow", "\n".join(found))  # the lists are for everybody to change
+
+    def test_anything_else_in_the_workflow(self):
+        """A condition, an entry of the matrix, a job that waits, another command: there is no end to the ways in which GitHub skips something and calls it passed. So nothing changes without the guard."""
+        probe = "      - name: launcher shell is bash 3.2\n        if: matrix.system == 'macos'\n"
+        guard = "      - name: every core test is in exactly one group, and each group has its jobs\n"
+        for what, text in (
+                ("a group without a job", self.change("group: [1, 2, 3]", "group: [1, 2]")),
+                ("no job on macOS", self.change("system: [ubuntu, macos]", "system: [ubuntu]")),
+                ("other files on one system", self.change("test_worktrees\n    steps:\n", "test_worktrees\n          - group: 2\n            system: macos\n            modules: test_canon\n    steps:\n")),
+                ("the same, on one line", self.change("test_worktrees\n    steps:\n", "test_worktrees\n          - {group: 2, system: macos, modules: test_canon}\n    steps:\n")),
+                ("a condition", self.change("\n  core:\n", "\n  core:\n    if: github.event_name == 'push'\n")),
+                ("the same, in quotes", self.change("\n  core:\n", "\n  core:\n    \"if\": github.event_name == 'push'\n")),
+                ("a condition that moved to the guard", self.change(probe, "      - name: launcher shell is bash 3.2\n").replace(guard, guard + "        if: matrix.system == 'macos'\n")),
+                ("a job with another name", self.change("name: core-${{ matrix.system }}", "name: suite-${{ matrix.system }}")),
+                ("the suite once more", self.change("  lint:\n", "  again:\n    steps:\n      - run: |\n          python3 -m \\\n            unittest test_schema\n  lint:\n")),
+                ("only a space", CI + " ")):
+            with self.subTest(what):
+                self.assertIn("the workflow is not the one", "\n".join(check_core_groups.problems(text)))
+
+    def test_a_file_where_nobody_looks(self):
+        """unittest does not go into a directory that is no package, and says nothing about it."""
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            for at in ("core/test_here.py", "core/new/test_there.py", "ci/test_elsewhere.py", "core/new/helper.py"):
+                (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
+                (pathlib.Path(d) / at).write_text("")
+            self.assertEqual([p.split()[0] for p in check_core_groups.problems(CI, pathlib.Path(d))], ["ci/test_elsewhere.py", "core/new/test_there.py"])
 
     def test_the_guard_does_not_depend_on_the_groups(self):
         """Whoever takes this file out of its group does not take the guard away: another job runs it, and it ends with an error."""
-        for text, code in ((CI, 0), (CI.replace("group: [1, 2, 3]", "group: [1, 2]"), 1)):
+        for text, code in ((CI, 0), (self.change("group: [1, 2, 3]", "group: [1, 2]"), 1)):
             with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "ci.yml").write_text(text)
                 p = subprocess.run([support.PYTHON, "tests/ci/check_core_groups.py", f"{d}/ci.yml"], cwd=ROOT, env={"PYTHONPATH": "core:tests/core", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-            self.assertEqual((p.returncode, "group 3" in p.stderr), (code, bool(code)), p.stderr)
+            self.assertEqual((p.returncode, "the workflow is not the one" in p.stderr), (code, bool(code)), p.stderr)
 
     def test_each_job_is_about_one_thing(self):
         self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core"})
