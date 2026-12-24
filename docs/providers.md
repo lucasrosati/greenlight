@@ -68,7 +68,7 @@ Both rows are only added. The first is written before anything starts: the provi
 | `done` | its exit, its answer and the worktree all say so. It does not say that the work is good: nobody has verified it |
 | `failed` | any of the three does not |
 | `timed-out`, `over-budget` | it reached that limit |
-| `interrupted` | Greenlight went away or lost its lease, what it started could not be written down, or nobody saw it end |
+| `interrupted` | Greenlight went away or lost its lease, the disk was getting full, what it started could not be written down or seen, or nobody saw it end |
 
 With it: the reason, the exit, the time it took, how many other processes had to be ended, how many bytes of what it printed were accepted, its turns, its usage with quality and source as in the v1 checkpoint contract, which amounts were more than allowed, and what is in the worktree (commits and counts).
 
@@ -106,6 +106,7 @@ after the table was read, or that the supervisor has adopted it; on both, the ma
 Then the run keeps its lease and its place on the host, nothing else starts, and **a person has to look**. That is so when
 
 - the supervisor was killed, or failed (then it first ends what it knows of), or gave up, because somebody could not be ended or still has something that the provider was given;
+- somebody is there of whom the system says nothing, or who could still be of the session and is not proved to be;
 - what it wrote down is missing, cannot be read or has another form.
 
 If a process that was written down is alive, it is named, and nothing else helps than its end. If not, `confirm(run_id, reason)` records that a person looked and what at, for that session and no other, and it is only added. Nothing in the core calls it. No command does yet either: the one that will has to be for a person at a terminal.
@@ -119,7 +120,7 @@ Starting the computer again is a proof too: nothing of before is left, and the r
   the supervisor adopts it all the same, so it only gets away if the supervisor is killed too, and then a person has to look. Closing that takes workers that run as another user, where "nobody is left" can be asked of the system (#47).
 - On Linux, a program with the rights of root can choose the number of a process, for example to restore one from a checkpoint. If it gave the number of a process of a session to another one in the hundredth of a second in which that one had begun, nobody could tell them apart. An identity for workers does (#47).
 - **What the supervisor writes is believed if it has the right form.** A worker of the same user could write there, or end the supervisor (#47).
-- The number for ever and the signal to one process on macOS use calls that are not in its documentation. If it is gone in a later version, or does not tell a process from a later one any more, nothing is started.
+- The number for ever and the signal to one process on macOS use calls that are not in its documentation. If they are gone in a later version, or do not tell a process from a later one any more, nothing is started.
 - The 8 MiB and the other limits are constants. No profile or override changes them.
 - Codex does not document whether its input tokens include the cached ones, nor its exit when it fails. The number is taken as it is.
 - The options of Claude Code were checked against version 2.1.353, without a connection, and have not been checked against later ones. No real session was made.
