@@ -21,7 +21,7 @@ import unittest.mock
 import pathlib
 
 from greenlight_core import approvals, cli, eligibility, identity, ids, intake, leases, policy, registry
-from support import ROOT
+from support import ROOT, discard
 from test_integrity import VALIDATOR
 from test_approval_model import BASE, LEDGER as LEDGER_NODE
 from test_tickets import CLOSED, NODE, Case as TicketCase, body, issue, reopened
@@ -49,7 +49,7 @@ class Host(unittest.TestCase):
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(discard, self.tmp)
         self.db = self.tmp / "state" / "greenlight.db"
         self.clock = START
         p = unittest.mock.patch.object(ids, "lasting", lambda seconds: (stamp(self.clock), stamp(self.clock + seconds)))
@@ -64,9 +64,16 @@ class Host(unittest.TestCase):
         self.asked = []
         with contextlib.closing(registry.Store(self.db, VALIDATOR)) as s:
             for alias in ALIASES:
-                s.register(project(alias))
-                s.apply_config(alias, policy.read(VALIDATOR, cli.POLICY, "generic", 1), None)
+                s.register(self.record(alias))
+                s.apply_config(alias, self.shipped(), None)
             self.ids = {r["alias"]: r["project_id"] for r in s.list()}
+
+    # ---------------------------------------------------------------- what is registered: other modules say more of it
+    record = staticmethod(project)
+
+    @staticmethod
+    def shipped():
+        return policy.read(VALIDATOR, cli.POLICY, "generic", 1)
 
     # ---------------------------------------------------------------- what is asked, and answered
     @staticmethod

@@ -89,6 +89,25 @@ class Layers(unittest.TestCase):
         self.refused("task_timeout_s", o=overrides_doc(limits={"task_timeout_s": 3601}))
         self.refused("task_timeout_s", p=profile_doc(limits={"task_timeout_s": 3601}))
 
+    def test_a_budget_can_only_get_tighter(self):
+        """#45: for each provider, scope and measure on its own. Nothing said is no limit, so what the layer above said has to be said again, or left out as a whole."""
+        above = {"claude": {"attempt": {"cents": 100}, "ticket": {"cents": 300, "tokens": 1000}}}
+        given = lambda b: {"p": profile_doc(limits={"budget": above}), "o": overrides_doc(limits={"budget": b})}  # noqa: E731
+        self.assertNotIn("budget", resolve().doc["limits"])
+        self.assertEqual(resolve(p=profile_doc(limits={"budget": above}), o=overrides_doc(limits={"max_attempts": 1})).doc["limits"]["budget"], above)
+        tighter = {"claude": {"attempt": {"cents": 99, "tokens": 5}, "ticket": {"cents": 300, "tokens": 1000}, "run": {"tokens": 7}}, "codex": {"run": {"tokens": 1}}}
+        e = resolve(**given(tighter))
+        self.assertEqual(e.doc["limits"]["budget"], tighter)
+        self.assertEqual(policy.record_fields(e)["limits"]["budget"], tighter)
+        self.assertNotEqual(e.config_hash, resolve(**given(above)).config_hash)
+        for what, b in (("attempt.cents grows from 100 to 101", {"claude": {**above["claude"], "attempt": {"cents": 101}}}), ("ticket.tokens grows from 1000 to no limit", {"claude": {**above["claude"], "ticket": {"cents": 1}}}),
+                        ("attempt.cents", {"claude": {"ticket": above["claude"]["ticket"]}}), ("ticket.cents", {"codex": above["claude"]}), ("claude.ticket.cents", {})):
+            with self.subTest(what):
+                self.refused("limits.budget.claude", what, **given(b))
+                self.assertTrue(policy.relaxations(resolve(**given(above)).doc, {**resolve().doc, "limits": {**resolve().doc["limits"], "budget": b}}))
+        self.assertEqual(policy.relaxations(resolve().doc, e.doc), [])
+        self.assertEqual(len(policy.relaxations(e.doc, resolve().doc)), 6)
+
     def test_a_check_cannot_be_redefined(self):
         for other in (a_check("lint", path=".github/workflows/other.yml"), a_check("lint", app="someone-else")):
             self.refused("lint", "source", o=overrides_doc(add_required_checks=[other]))
@@ -198,6 +217,11 @@ class Documents(unittest.TestCase):
                 self.refused("profile", profile_doc(**{key: value}))
         for key in ("max_concurrent_implementations", "budget", "max_corrections"):
             self.refused("overrides", overrides_doc(limits={key: 1}))
+        for bad in ({"claude": {"run": {"cents": 0}}}, {"claude": {"run": {"cents": 1.5}}}, {"claude": {"run": {"cents": 1.0}}}, {"claude": {"run": {"cents": None}}}, {"claude": {"run": {"usd": 1}}}, {"claude": {"day": {"cents": 1}}},
+                    {"claude": {"run": 1}}, {"claude": 1}, {"other": {"run": {"cents": 1}}}, {"claude": {"run": {"cents": True}}}, {"claude": {"run": {"tokens": 2 ** 53}}}, None):
+            with self.subTest(bad):
+                self.refused("overrides", overrides_doc(limits={"budget": bad}))
+        self.refused("global", global_doc(limits={**global_doc()["limits"], "budget": {}}))
         self.refused("overrides", {**overrides_doc(), "approved": True})
 
     def test_the_global_policy_itself_cannot_enable_autonomy(self):

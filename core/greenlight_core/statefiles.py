@@ -8,11 +8,13 @@ between this check and SQLite's own open() is outside what P1 can detect.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import stat
 
 DB_SUFFIXES = ("", "-wal", "-shm", "-journal", ".init.lock")
+SPARE = 10 << 30  # bytes that Greenlight always leaves free on a disk
 
 
 class StateError(RuntimeError):
@@ -64,6 +66,30 @@ def open_checked(path, flags) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def free(place) -> int:
+    """How many bytes this user can still write on the disk of a path or a descriptor."""
+    st = os.statvfs(place)
+    return st.f_bavail * st.f_frsize
+
+
+def places(env) -> list[str]:
+    """Where a program with this environment is expected to write, besides where it is started: its home, and what is said for temporary files, or /tmp if that cannot be used."""
+    home, tmp = (p if p.startswith("/") and os.path.isdir(p) else None for p in (env.get(k, "") for k in ("HOME", "TMPDIR")))
+    return [p for p in (home, tmp if tmp and os.access(tmp, os.W_OK | os.X_OK) else "/tmp") if p]
+
+
+def directory(path):
+    """Make a private directory of Greenlight's own, or accept the one that is there: never a link, nor of another user."""
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, 0o700)
+        st = os.lstat(path)
+    except OSError as e:
+        raise StateError(f"state directory {path} could not be made ({e.strerror})") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise StateError(f"state directory {path} is not a directory of this user; Greenlight only uses its own")
 
 
 def read(path) -> bytes:

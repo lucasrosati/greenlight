@@ -87,7 +87,7 @@ jobs:
       matrix:
         include:
           - group: 1
-            modules: test_bootstrap_cli test_doctor test_lifecycle test_onboarding
+            modules: test_bootstrap_cli test_doctor test_lifecycle test_onboarding test_providers test_worktrees
           - group: 2
             modules: test_approval_model test_executables test_integrity test_policy_verification
           - group: 3

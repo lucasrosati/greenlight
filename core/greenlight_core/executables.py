@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import resource
 import stat
 import subprocess
 import sys
@@ -108,8 +109,37 @@ def refuse_inside(roots, env):
 
 def run(name, args, env, input="", **options) -> subprocess.CompletedProcess:
     """Run git, gh or ssh-keygen. Whatever they start in turn comes from the operating system's own directories."""
-    program = find(name, env)
+    return run_given(name, [find(name, env), *args], env, input, **options)
+
+
+def given(what, path) -> str:
+    """`path`, if the host may use the program that it names there: the same rule as for a variable."""
+    why = why_not(path)
+    if why:
+        raise ProgramError(f"{what} ({path!r}) {why}; it is not run")
+    return path
+
+
+def start(argv, env, **options) -> subprocess.Popen:
+    """Start a program that find() or given() accepted, and do not wait for it. It gets this environment, and no other."""
+    return subprocess.Popen(argv, env=env, **options)
+
+
+def become(argv, env):
+    """The same, in the place of this process."""
+    os.execve(argv[0], argv, env)
+
+
+def limit_files(most):
+    """No file that this process writes, or whatever it starts, gets larger than this many bytes: the kernel keeps to it. It is not raised above what it is."""
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    most = most if hard == resource.RLIM_INFINITY else min(most, hard)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+
+
+def run_given(what, argv, env, input="", **options) -> subprocess.CompletedProcess:
+    """Run a program that find() or given() accepted."""
     try:
-        return subprocess.run([program, *args], env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)
+        return subprocess.run(argv, env={**env, "PATH": "/usr/bin:/bin"}, input=input, **options)
     except OSError as e:
-        raise ProgramError(f"{name} ({program}) could not be started ({e.strerror})") from None
+        raise ProgramError(f"{what} ({argv[0]}) could not be started ({e.strerror})") from None

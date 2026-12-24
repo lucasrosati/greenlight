@@ -23,6 +23,11 @@ safe_path() { [[ "$1" =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "unsafe path for the ha
 safe_path "$ROOT"
 echo "# runner shell: $("$RUNNER_BASH" -c 'echo "$BASH_VERSION"') ($RUNNER_BASH)"
 
+room() { # asked at the start, and before each world
+  [[ "$(df -Pk "${TMPDIR:-/tmp}" | awk 'NR == 2 { print $4 }')" -gt 6291456 ]] || { echo "not enough room on the disk for the harness: 6 GiB have to be free" >&2; exit 2; }
+}
+room
+ulimit -c 0; ulimit -f 65536   # no file of a scenario gets larger than 64 MiB (KiB blocks), whatever is wrong with it (docs/testing.md)
 pass=0; fail=0; xfailed=0; RPID=""; RPIDS=(); WORLDS=(); GENV=()
 ok()  { echo "ok   - $1"; pass=$((pass + 1)); }
 nok() { echo "FAIL - $1"; fail=$((fail + 1)); }
@@ -81,6 +86,7 @@ genv_vars() {
 genv() { (cd "$W" && exec env -i "${GENV[@]}" "$@"); }
 
 new_world() { # new_world <name> — sets W
+  room
   W="$(mktemp -d "${TMPDIR:-/tmp}/greenlight-harness-$1.XXXXXX")"
   W="$(cd "$W" && pwd -P)"
   WORLDS+=("$W")
@@ -146,13 +152,13 @@ kill_hard() { # kill_hard <pid> — simulated crash/OOM of the runner's process 
 wait_for() { # wait_for <seconds> <cmd...> — polls until cmd succeeds
   local deadline=$(( $(date +%s) + $1 )); shift
   until "$@" >/dev/null 2>&1; do
-    [[ $(date +%s) -lt $deadline ]] || return 1
+    [[ $(date +%s) -lt $deadline ]] || return 1; room; :
     sleep 0.2
   done
 }
 wait_exit() { # wait_exit <pid> → sets RC (bounded: after 60s kills the runner's whole process group)
   local i=0
-  while kill -0 "$1" 2>/dev/null; do i=$((i + 1)); [[ $i -lt 300 ]] || kill -KILL -- -"$1" 2>/dev/null || true; sleep 0.2; done
+  while kill -0 "$1" 2>/dev/null; do i=$((i + 1)); room; [[ $i -lt 300 ]] || kill -KILL -- -"$1" 2>/dev/null || true; sleep 0.2; done
   RC=0; wait "$1" 2>/dev/null || RC=$?
   kill -KILL -- -"$1" 2>/dev/null || true   # descendants left in the leader's group
   [[ "$1" != "$RPID" ]] || RPID=""

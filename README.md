@@ -220,6 +220,8 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/policy.md](docs/policy.md) — effective configuration (P2): restrict-only layers, hashes, revisions, drift.
 - [docs/tickets.md](docs/tickets.md) — Tickets (B1): whether work could be taken for a GitHub Issue, requirement by requirement. Read-only; nothing is eligible yet.
 - [docs/leases.md](docs/leases.md) — Leases and the execution ledger (B2): who may work on a ticket, what became of every claim, and what to do after an interruption. No command uses it yet.
+- [docs/worktrees.md](docs/worktrees.md) — Worktrees of a run (B3): where a run works, and the one thing Greenlight may delete. No command uses them yet.
+- [docs/providers.md](docs/providers.md) — Providers and attempts (B3): how Claude Code and Codex are started, their limits, what is recorded, and what keeps a run exclusive. No provider can be started yet.
 - [docs/registry.md](docs/registry.md) — Project Registry (P1): `bin/greenlight register/projects/doctor`, setup, what is checked, several projects on one host (P5), limits.
 
 ## License

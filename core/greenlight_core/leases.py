@@ -17,7 +17,7 @@ import os
 import re
 import sqlite3
 
-from . import ids, registry, statefiles
+from . import ids, registry, statefiles, supervisor
 
 SECONDS = 120  # how long a lease lasts without a sign of its holder
 CLOSED = ("finished", "abandoned")
@@ -33,6 +33,10 @@ _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")  # what ids.lasting() giv
 
 class Held(registry.Conflict):
     """Somebody else is at work, or has the lease."""
+
+
+class Alive(Held):
+    """Something that the run started is alive, or nothing proves that all of it has ended. The run keeps its lease, and its place on the host."""
 
 
 class Stale(registry.RegistryError):
@@ -110,10 +114,12 @@ _UNRECORDED = {}  # run_id -> (why it is blocked, the answer, _mark() before it)
 # ------------------------------------------------------------------------------------------ the lease
 @contextlib.contextmanager
 def holding(store, ref, ask):
-    """Be the one process at work on a project, or Held. Leaving it without a release() is what a crash is: an interruption.
+    """Be the one process at work on a project, or Held. Leaving it without a release() is what a crash is: an interruption. Whoever makes a prompt does so in here, where nobody gets a
+    copy of the memory of this process.
 
     `ask(project_id, issue, going_on)` gives (record, answer, reread) as cli._evaluate() does.
     """
+    supervisor.private()
     with _locked(store, store.get(ref)["project_id"], ask) as holder:
         yield holder
 
@@ -126,7 +132,7 @@ def _locked(store, project_id, ask=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Held("a process is at work on this project; nothing was written") from None
-        holder = Holder(store, project_id, ask)
+        holder = Holder(store, project_id, ask, fd)
         try:
             yield holder
         finally:
@@ -143,6 +149,8 @@ def reconcile(store) -> dict:
             with _locked(store, project_id) as h:  # not by its record, which could be damaged: its place on the host is of all
                 run = h.reconcile()
                 out[project_id] = run and run["state"]
+        except Alive as e:
+            out[project_id] = str(e)
         except Held:
             out[project_id] = "held"
         except (registry.RegistryError, statefiles.StateError, sqlite3.Error, OSError) as e:
@@ -153,8 +161,9 @@ def reconcile(store) -> dict:
 class Holder:
     """What the process at work on one project may do. Made by holding()."""
 
-    def __init__(self, store, project_id, ask):
+    def __init__(self, store, project_id, ask, lock):
         self.store, self.project_id, self.ask = store, project_id, ask
+        self.lock = lock  # its descriptor: what a run starts inherits it
         self.token = os.urandom(16).hex()  # a pid is used again, and one process can hold a lease twice
         self.pid = os.getpid()
 
@@ -199,6 +208,63 @@ class Holder:
         if run["state"] == "blocked":
             raise Blocked(f"{run_id} is blocked: {next(e['reason'] for e in run['events'] if e['status'] == 'blocked')}")
         return run if run["state"] == "interrupted" else self._in_time(run, now)
+
+    def at_work(self, run_id) -> dict:
+        """The run, only if this process holds its lease now and in time, and nothing blocked it."""
+        self._here()
+        run = self._able(run_id, ids.now())
+        if run["state"] != "active":
+            raise Stale(f"{run_id} was interrupted: it has to go on first")
+        return run
+
+    def run(self, run_id) -> dict:
+        """A run of this project, whatever became of it. Nobody else can change that meanwhile."""
+        self._here()
+        return self._run(run_id)
+
+    def _doubts(self, run_id) -> tuple[set, dict]:
+        """(processes that are alive, {session: why nothing proves that all of it has ended}), of the sessions of a run that have no end in the ledger, and that nobody confirmed."""
+        where, alive, doubts, db = self.store.path.parent / "artifacts" / self.project_id / run_id, set(), {}, self.store.db
+        made = {str(n): outcome for n, outcome in db.execute("SELECT number, outcome FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
+        sure = {n for n, outcome in made.items() if outcome} | {s for (s,) in db.execute("SELECT session FROM confirmations WHERE run_id = ?", (run_id,))}
+        try:
+            there = {n.removesuffix(".processes") for n in os.listdir(where) if n.endswith(".processes")} if os.path.lexists(where) else set()
+        except OSError as e:
+            raise Alive(f"what {run_id} started cannot be told ({e}): a person has to look") from None
+        for session in sorted((there | made.keys()) - sure):
+            try:
+                known = supervisor.read(statefiles.read(where / f"{session}.processes").decode())
+                if supervisor.proved(known):
+                    continue
+                alive |= supervisor.left(known).keys()
+                doubts[session] = f"nobody saw everything end that {run_id} started"
+            except (LookupError, TypeError, ValueError, AttributeError, OSError, RuntimeError) as e:  # that nothing is known is not that nothing is left
+                doubts[session] = f"what {run_id} started cannot be told ({e})"
+        return alive, doubts
+
+    def quiet(self, run_id):
+        """Refuse unless it is proved that nothing is left of what the run started, or a person confirmed it. Its lease, and the place on the host, stay taken until then."""
+        alive, doubts = self._doubts(run_id)
+        if alive:
+            raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): nothing goes on until it has ended")
+        if doubts:
+            raise Alive(f"{'; '.join(dict.fromkeys(doubts.values()))}: a person has to look, and to confirm that nothing is left")
+
+    def confirm(self, run_id, reason) -> list:
+        """A person looked, and says that nothing is left of what the run started. Returns the sessions that this was needed for.
+
+        Nothing in the core calls this, and nothing that works by itself may. It settles a doubt, and not a fact: while a process is known to be alive it is refused.
+        """
+        if not reason.strip() or len(reason) > 500 or not reason.isprintable():
+            raise ValueError("a confirmation says in one line what was looked at")
+        with self._tx():
+            self._run(run_id)
+            alive, doubts = self._doubts(run_id)
+            if alive:
+                raise Alive(f"{run_id} started something that is still alive (process {', '.join(map(str, sorted(alive)))}): that cannot be confirmed away")
+            for session in doubts:
+                self.store.db.execute("INSERT INTO confirmations VALUES (NULL, ?, ?, ?, ?, ?, ?)", (run_id, self.project_id, session, reason, registry._actor(), ids.now()))
+        return list(doubts)
 
     # ---------------------------------------------------------------- inside a transaction
     def _event(self, run_id, status, reason=""):
@@ -358,6 +424,9 @@ class Holder:
             if (run := self._run(run_id))["state"] == status:
                 return "unchanged", run
             run = self._open(run_id)
+            self.quiet(run_id)
+            if self.store.db.execute("SELECT 1 FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ? AND outcome IS NULL", (run_id,)).fetchone():
+                raise registry.RegistryError(f"an attempt of {run_id} has no end: settle it first")
             if status == "finished":
                 if run["state"] == "blocked" or unrecorded:
                     raise Blocked(f"{run_id} is blocked: it cannot be finished")
@@ -383,6 +452,7 @@ class Holder:
                 why = f"it expired at {lease['expires_at']}, and process {lease['pid']} was late"
             else:
                 return run
+            self.quiet(run_id)
             self._event(run_id, "interrupted", why)
             self.store.db.execute("UPDATE leases SET slot = NULL, holder = NULL, pid = NULL WHERE run_id = ?", (run_id,))
             return self._run(run_id)

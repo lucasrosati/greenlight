@@ -68,11 +68,31 @@ keys and local repositories: what ends an approval, what only stops it, what doe
 `READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `test_leases.py` covers [leases.md](leases.md): real processes that compete for a lease, with the lock of the kernel and with the database alone; a kill and an error before and after every write of every operation, each followed by the recovery; a clock that
 belongs to the test; every order of up to five events; and the whole way from the claim to the release with the synthetic GitHub, ledger and keys of `test_tickets.py`.
+`test_worktrees.py` covers [worktrees.md](worktrees.md) with real repositories, whose operator has hooks and settings that leave a mark if they are used: what is made, who may, everything that makes a worktree stay, and a kill at the steps of making and of removing one.
+`test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
+parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
 PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discover -s tests/core -t tests/core
 ```
+
+### The computer that runs the tests
+
+A test can be wrong, and so can the core that it tests, above all when somebody takes a rule out of it to see whether a test notices. So the tests have limits of their own, which do not depend on the core:
+
+- **No file gets larger than 32 MiB**, whoever writes it: `support.contain()` sets `RLIMIT_FSIZE` before the first test, and everything that a test starts inherits it. The bash harness has the same with `ulimit -f`, at 64 MiB. There are no core dumps.
+- **All of it together has a limit too.** Nothing starts with less than 6 GiB free. While the core tests run, the disk is looked at every second, and no other test begins, and what this one started is asked to end, when it lost more than 16 GiB, or half of what was free, whoever used it. A test that leaves more than 256 MiB in its directory fails.
+- `test_groups.py` reads the code of the core, the scripts and the tests, and fails for a source without end (`yes`, `/dev/zero`) that has no `head -c` right after it, for a loop without end that does more than wait, and for anything that ends processes by a name, a pattern, a group or all at once.
+
+**Rules for whoever works on this, a person or an agent:**
+
+1. **End a process only by a number that you know is yours.** You started it, or you looked at its command and when it began, right before. Never `pkill`, `killall`, `kill -1`, or a list of processes filtered by a name: other sessions run the same programs. When it is not clear whose it is, leave it, and ask.
+2. **Test a limit with a small value**, given by the test, and with a source that has an end of its own. If the limit is missing, the test has to fail, and not the disk.
+3. **Before you take a limit out of a copy**, put another one around it: `RLIMIT_FSIZE`, a temporary directory of its own, a time, and a look at the disk before and after. Run it on its own first.
+4. **Look at the disk** before a run that writes a lot or is repeated many times, and stop when less than 20 GiB are free.
+5. **At the end, look for what is left**: processes that you started, and temporary directories. Look at what is in one before you delete it.
+6. **Say so when something went wrong** with the computer, at once, also when it is repaired.
 
 ### Open findings as expected failures
 
@@ -131,7 +151,7 @@ The groups are independent: each has its own machine, none waits for another to 
 
 | Group | Files in `tests/core/` | Tests in #37 | Before | Now |
 |---|---|---|---|---|
-| 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding` | 216 | 201–271 s | 209 s |
+| 1 | `test_bootstrap_cli`, `test_doctor`, `test_lifecycle`, `test_onboarding`, `test_providers` and `test_worktrees` (since #45) | 216 | 201–271 s | 209 s |
 | 2 | `test_approval_model`, `test_executables`, `test_integrity`, `test_policy_verification` | 178 | 193–265 s | 311 s |
 | 3 | `test_canon`, `test_config_cli`, `test_discover`, `test_groups`, `test_isolation`, `test_leases` (since #42), `test_paths`, `test_policy`, `test_registry_cli`, `test_schema`, `test_tickets` | 333 | 179–272 s | 265 s |
 

@@ -163,12 +163,65 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 """CREATE TRIGGER IF NOT EXISTS leases_no_replace BEFORE INSERT ON leases
   WHEN EXISTS (SELECT 1 FROM leases WHERE run_id = NEW.run_id OR project_id = NEW.project_id OR repository = NEW.repository OR slot = NEW.slot)
   BEGIN SELECT RAISE(ABORT, 'a lease is never replaced'); END""",
+# What became of the worktree of a run (B3, worktrees.py). `building`: it is whole, and gets its name next; `removing`: it was proved that nothing
+# would be lost
+"""CREATE TABLE IF NOT EXISTS worktree_events (
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('building', 'ready', 'removing', 'removed')),
+  made        TEXT NOT NULL,  -- which directory it is, and the digest of all that was in it
+  recorded_at TEXT NOT NULL,
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+# Every session of a provider (B3, attempts.py): what it was allowed, written before it starts, and how it ended
+"""CREATE TABLE IF NOT EXISTS attempts (
+  seq           INTEGER PRIMARY KEY,
+  run_id        TEXT NOT NULL,
+  number        INTEGER NOT NULL CHECK (number >= 1),
+  project_id    TEXT NOT NULL,
+  provider      TEXT NOT NULL CHECK (provider IN ('claude', 'codex')),
+  prompt_hash   TEXT NOT NULL,
+  ledger_commit TEXT NOT NULL,  -- where the approvals of the claim were found right before it
+  timeout_s     INTEGER NOT NULL,
+  tokens        INTEGER,  -- the most it may use, NULL without a budget
+  cents         INTEGER,
+  started_at    TEXT NOT NULL,
+  UNIQUE (run_id, number),
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+"""CREATE TABLE IF NOT EXISTS attempt_ends (
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  number      INTEGER NOT NULL,
+  outcome     TEXT NOT NULL CHECK (outcome IN ('done', 'failed', 'timed-out', 'over-budget', 'interrupted')),
+  result_json TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  UNIQUE (run_id, number),
+  FOREIGN KEY (run_id, number) REFERENCES attempts(run_id, number)
+)""",
+# That a person looked, and says that nothing is left of what a run started, where the core could not prove it (B3, leases.py)
+"""CREATE TABLE IF NOT EXISTS confirmations (
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  session     TEXT NOT NULL,  -- the number of an attempt, or the name of a LOAD_CHECK
+  reason      TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  UNIQUE (run_id, session),
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits") for op in ("UPDATE", "DELETE")),
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations")
+  for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"))),
+  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"), ("worktree_events", "seq"))),
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE run_id = NEW.run_id AND {key} = NEW.{key} OR seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("attempts", "number"), ("attempt_ends", "number"), ("confirmations", "session"))),
 ]
 
 

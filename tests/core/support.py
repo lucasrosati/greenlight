@@ -1,9 +1,13 @@
 """Test worlds for the core: temporary HOME and GREENLIGHT_HOME, an authorized root with synthetic
 git repositories, and a fail-closed `gh` shim. Nothing reads the caller's HOME, credentials or network."""
+import atexit
+import contextlib
 import json
 import os
 import pathlib
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +19,51 @@ import urllib.request  # noqa: F401 — pathlib imports it for as_uri(); once he
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PYTHON = os.path.realpath(sys.executable)  # of a virtual environment, the Python it was made from
 CLI = ROOT / "bin" / "greenlight"
+# What a test may do to the disk, whatever is wrong with it, or taken out of the core that it tests (docs/testing.md)
+FILE = 32 << 20  # bytes of one file: the kernel keeps to it, in this process and in all that it starts
+ALL = 256 << 20  # bytes that one test may leave in its directory
+ROOM = 6 << 30  # bytes that have to be free before anything begins
+START = shutil.disk_usage(tempfile.gettempdir()).free
+LOST = min(16 << 30, START // 2)  # bytes that may go while the tests run, whoever uses them
+
+
+class DiskLost(KeyboardInterrupt):
+    """Not a failure of one test: no other one begins. When this process is gone, every supervisor that it started ends its session."""
+
+
+def contain():
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    if free < ROOM:
+        raise RuntimeError(f"not enough room for the tests: {free} bytes are free, and {ROOM} are needed")
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    most = FILE if hard == resource.RLIM_INFINITY else min(FILE, hard)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))  # the core has to take the rest away by itself
+
+    def look(*_):
+        free_now = shutil.disk_usage(tempfile.gettempdir()).free
+        if free_now < START - LOST:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # as far as they are told
+                with subprocess.Popen(["/bin/ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True) as ps:
+                    for pid, parent in (map(int, line.split()) for line in ps.stdout.read().splitlines()):
+                        if parent == os.getpid() and pid != ps.pid:  # a child that nobody has waited for keeps its number. A supervisor that is asked to end ends its session first
+                            with contextlib.suppress(OSError):
+                                os.kill(pid, signal.SIGTERM)
+            raise DiskLost(f"the disk lost {START - free_now} bytes while the tests ran: they stop")
+    signal.signal(signal.SIGALRM, look)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)  # it interrupts whatever the test waits for. What it starts does not inherit it
+    atexit.register(signal.setitimer, signal.ITIMER_REAL, 0)
+
+
+contain()
+
+
+def discard(tmp):
+    """Delete the directory of a test, which fails if it wrote more than a test should."""
+    size = sum(os.lstat(os.path.join(d, n)).st_blocks * 512 for d, _, names in os.walk(tmp) for n in names)
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert size <= ALL, f"a test wrote {size} bytes"
 
 GH_SHIM = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -130,7 +179,7 @@ class World:
                                   "[init]\n\tdefaultBranch = main\n")
 
     def close(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        discard(self.tmp)
 
     # ------------------------------------------------------------------ environment
     def env(self, **extra):

@@ -14,9 +14,11 @@ Untrusted inputs are neutralized:
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import subprocess
+import tempfile
 
 from . import canon, executables
 
@@ -44,16 +46,24 @@ class GitUnavailable(GitError):
     """no answer from git (killed, timed out) or from the disk: this says nothing about the repository."""
 
 
-def run(args, cwd, env, timeout=20, input=""):
-    """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly."""
+def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spool=None):
+    """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly.
+
+    `extra` are GIT_* variables of the core itself: those of the caller never get through. `keep` are descriptors that git inherits.
+    `most`: the kernel ends a git that makes a larger file. With `spool`, a private directory, its output is one of these files, and not kept in memory before its size is known.
+    """
     text = {} if isinstance(input, bytes) else {"encoding": "utf-8", "errors": "surrogateescape"}  # as Python decodes paths
-    try:
-        p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], clean_env(env), capture_output=True, timeout=timeout, input=input, **text)
-    except subprocess.TimeoutExpired as e:
-        raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
-    if p.returncode < 0:
-        raise GitUnavailable(f"git {args[0]} was killed (signal {-p.returncode})")
-    return p.returncode, p.stdout
+    limited = {} if most is None else {"preexec_fn": lambda: executables.limit_files(most)}
+    with tempfile.TemporaryFile(dir=spool) if spool else contextlib.nullcontext(subprocess.PIPE) as out:
+        try:
+            p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, input=input, pass_fds=keep, **limited, **text)
+        except subprocess.TimeoutExpired as e:
+            raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
+        if p.returncode < 0:
+            raise GitUnavailable(f"git {args[0]} was killed (signal {-p.returncode})")
+        if spool:
+            out.seek(0)
+        return p.returncode, out.read() if spool else p.stdout
 
 
 def git(args, cwd, env, timeout=20) -> str:
@@ -98,6 +108,8 @@ def read_config(config) -> str:
             data = b""
             while part := os.read(fd, 1 << 20):
                 data += part
+                if len(data) > 1 << 20:
+                    raise GitUnavailable(f"{name} is larger than a configuration is")
         finally:
             os.close(fd)
     except OSError as e:
