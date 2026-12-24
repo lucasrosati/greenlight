@@ -169,6 +169,13 @@ def _as_claimed(h, run) -> dict:
     return rec
 
 
+def _not_again(h, run, env):
+    """Refuse when the last attempt implemented it and the work is as it was left, and when no checkpoint could say what is there."""
+    made, proof = of(h.store.db, run["run_id"]), checkpoints.observed(h, run, env)
+    if checkpoints.holds(h, run, made, proof):
+        raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
+
+
 def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     run_id, rec = run["run_id"], _as_claimed(h, run)
     provider = rec["agents"]["implementer"]
@@ -185,10 +192,10 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     _room(h, run_id, env)
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
-        made, proof = of(h.store.db, run_id), checkpoints.observed(h, run, env)  # refused if no checkpoint could say what is there
-        if checkpoints.holds(h, run, made, proof):  # as late as this: somebody can have put it back meanwhile
-            raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
+        _not_again(h, run, env)
         commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
+        if number > 1:
+            _not_again(h, run, env)  # that took its time, and somebody can have put the work back
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():

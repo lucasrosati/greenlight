@@ -371,6 +371,10 @@ class Evidence(Runs):
         self.git("commit", "-q", "-m", "a submodule", cwd=checkout)
         self.bases["web"] = self.git("rev-parse", "HEAD", cwd=checkout)
         with self.working() as (h, run_id, where):
+            (where / "sub/x").write_text("x")
+            with self.nothing(), self.assertRaisesRegex(worktrees.WorktreeError, "another repository"):
+                self.implement(h, run_id)
+            (where / "sub/x").unlink()
             self.implement(h, run_id)
             self.assertEqual(self.next(h, run_id)["next"], "verify")
             seen = self.kept(h, run_id)[0]["git"]
@@ -603,6 +607,11 @@ class Resume(Runs):
             with unittest.mock.patch.dict(self.env, LOAD_CHECK=self.program("restores", f"echo changed > {file}")), self.assertRaisesRegex(registry.Conflict, "attempt 1 implemented it"):
                 self.implement(h, run_id, "echo x >> $HOME/times", number=2)
             self.assertEqual((len(attempts.of(h.store.db, run_id)), self.next(h, run_id)["next"]), (1, "verify"))
+            file.write_text("by hand\n")
+            self.during = lambda: file.write_text("changed\n")  # while the approvals are asked for
+            with self.assertRaisesRegex(registry.Conflict, "attempt 1 implemented it"):
+                self.implement(h, run_id, "echo x >> $HOME/times", number=2)
+            self.assertEqual(len(attempts.of(h.store.db, run_id)), 1)
         self.assertEqual((self.worker_home / "times").read_text(), "x\n")
 
     program = test_providers.Limits.program
