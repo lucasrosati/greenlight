@@ -173,13 +173,13 @@ core-macos (3)
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone, in the nine complete runs until `026e975`: the median, and the longest.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone. Those of the files are medians on macOS, of the nine complete runs until `026e975`. Those of the groups are of the first seven complete runs with these groups: the median, and the longest.
 
 | Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
 |---|---|---|---|---|
-| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 420 | 437 s, 491 s | 131 s, 147 s |
-| 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 421 s, 469 s | 168 s, 186 s |
-| 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 421 s, 474 s | 155 s, 187 s |
+| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 420 | 366 s, 409 s | 132 s, 138 s |
+| 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 411 s, 488 s | 151 s, 183 s |
+| 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 448 s, 495 s | 151 s, 175 s |
 
 Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
 
@@ -188,7 +188,7 @@ Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 90
   and says the new digest. Whoever changes the workflow looks at whether every job, step and test still runs, and then writes the digest into `tests/ci/check_core_groups.py`.
 - **Every `def test…` in `tests/` has to run, once.** unittest says nothing about a file that it does not find, a copy whose name was not changed, a class that is no test case, or a class that another file imports or another class inherits. So `lint` compares what is written with what runs. A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it. The files are `tests/core/test_<name>.py`, and the name is one that Python can import.
 - **Each test runs once on each system.** A few have nothing to test on one of them. Those are named in `tests/ci/run_core_group.py`, which runs the groups, and none is there for both systems. Any other test that is skipped in CI fails its job, because unittest counts it as passed. The same for a test that is expected to fail, that never begins, or that ends the program, also with 0.
-- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone is two thirds of its group. A new group is two new checks, and has to be required too.
+- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone is most of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most five macOS jobs of an account at the same time, and one run of CI has four. With two runs at once some jobs start later; the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 

@@ -94,10 +94,10 @@ class Groups(unittest.TestCase):
         """A copy whose name was not changed takes the place of the first one, and a directory with the name of a file takes the place of the file. A class that inherits a test runs it again. unittest says nothing about either."""
         case, it = "import unittest\nclass T(unittest.TestCase):\n", "    def test_it(self): ...\n"
         found = self.files({"core/test_a_.py": case + it, "core/test_borrowed_.py": "from test_a_ import T\n", "core/test_copy_.py": case + it + it, "core/test_directory_.py": case + it, "core/test_directory_/__init__.py": "",
-                            "core/test_deep_.py": case + "    def test_that(self):\n        class Own:\n            def test_own(self): ...\n        if True:\n            def test_it(): ...\n", "core/test_empty_.py": "", "core/test_function_.py": "def test_it(): ...\n", "core/test_good_.py": case + it + "    async def helper(self): ...\n", "core/test_helper_.py": case + it + "def helper():\n    class V(unittest.TestCase):\n        def test_it(self): ...\n", "core/test_hook_.py": case + it + "def load_tests(loader, tests, pattern): return tests\n", "core/test_heir_.py": case + it + "class U(T): ...\n", "core/test_no_case_.py": "class T:\n" + it,
+                            "core/test_deep_.py": case + "    def test_that(self):\n        class Lost(unittest.TestCase):\n            def test_it(self): ...\n        if True:\n            def test_it(): ...\n", "core/test_empty_.py": "", "core/test_function_.py": "def test_it(): ...\n", "core/test_good_.py": case + it + "    async def helper(self): ...\nclass tests: ...\n", "core/test_helper_.py": case + it + "def helper():\n    class V(unittest.TestCase):\n        def test_it(self): ...\n", "core/test_hook_.py": case + it + "def load_tests(loader, tests, pattern): return tests\n", "core/test_heir_.py": case + it + "class U(T): ...\n", "core/test_no_case_.py": "class T:\n" + it,
                             "core/test_system_.py": case + "    if False:\n        async def test_it(self): ...\n"})
         self.assertEqual([p for p in found if " runs " in p], [
-            "test_a_.T.test_it is there 1 times and runs 2 times", "test_copy_.T.test_it is there 2 times and runs 1 times", "test_deep_.T.test_that.test_it is there 1 times and runs 0 times", "test_directory_.T.test_it is there 1 times and runs 0 times",
+            "test_a_.T.test_it is there 1 times and runs 2 times", "test_copy_.T.test_it is there 2 times and runs 1 times", "test_deep_.T.test_that.Lost.test_it is there 1 times and runs 0 times", "test_deep_.T.test_that.test_it is there 1 times and runs 0 times", "test_directory_.T.test_it is there 1 times and runs 0 times",
             "test_function_.test_it is there 1 times and runs 0 times", "test_heir_.U.test_it is there 0 times and runs 1 times", "test_helper_.helper.V.test_it is there 1 times and runs 0 times", "test_hook_.load_tests is there 1 times and runs 0 times", "test_no_case_.T.test_it is there 1 times and runs 0 times", "test_system_.T.test_it is there 1 times and runs 0 times"])
 
     def test_the_step_that_runs_a_group(self):
@@ -238,17 +238,14 @@ class Harmless(unittest.TestCase):
         self.assertEqual((every[1], signal.getitimer(signal.ITIMER_REAL)), (1, (0, 0)))  # and once
 
     def test_no_other_test_begins_after_that(self):
-        class Case(unittest.TestCase):
-            ran = []
+        ran = []
 
-            def test_1(self):
-                raise support.DiskLost("the disk lost everything")
-
-            def test_2(self):
-                self.ran.append(2)
+        def lost(_):
+            raise support.DiskLost("the disk lost everything")
+        case = type("Case", (unittest.TestCase,), {"test_1": lost, "test_2": lambda _: ran.append(2)})  # not written as tests: the guard would look for them
         with self.assertRaises(KeyboardInterrupt):
-            unittest.TestLoader().loadTestsFromTestCase(Case).run(unittest.TestResult())
-        self.assertEqual(Case.ran, [])
+            unittest.TestLoader().loadTestsFromTestCase(case).run(unittest.TestResult())
+        self.assertEqual(ran, [])
 
     def test_every_module_that_writes_is_contained(self):
         for name, text in self.code("tests/core").items():

@@ -23,17 +23,13 @@ def ids(suite):
     return [i for t in suite for i in (ids(t) if isinstance(t, unittest.TestSuite) else [t.id()])]
 
 
-def written(node, at, inside=False):
-    """The name of each `def test…` in a program, as unittest would call it. A class that a test makes for itself is not looked at, and a hook that chooses tests is not wanted."""
+def written(node, at):
+    """The name of each `def test…` in a program, as unittest would call it, wherever it is. A `load_tests` chooses tests, and is not wanted."""
     for child in ast.iter_child_nodes(node):
-        if isinstance(child, ast.ClassDef) and not inside:
-            yield from written(child, f"{at}.{child.name}")
-        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if child.name.startswith(("test", "load_tests")):
-                yield f"{at}.{child.name}"
-            yield from written(child, f"{at}.{child.name}", inside or child.name.startswith("test"))
-        elif not isinstance(child, ast.ClassDef):
-            yield from written(child, at, inside)
+        name = f"{at}.{child.name}" if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) else at
+        if name != at and not isinstance(child, ast.ClassDef) and child.name.startswith(("test", "load_tests")):
+            yield name
+        yield from written(child, name)
 
 
 @functools.cache
