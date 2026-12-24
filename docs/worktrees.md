@@ -33,10 +33,10 @@ shares the branches, the hooks and the configuration of that repository with the
 
 - a file that is changed, missing, new or ignored, or that can be run now, also when the index or a setting was told to hide it;
 - anything in its repository that is not in the history of that commit: a commit on any branch, a stash, what is staged, and what nothing names any more;
-- something in the directory of a submodule, a branch of the run that is elsewhere, or another git setting;
+- something staged, also a file that is only staged to go; something in the directory of a submodule; a branch of the run that is elsewhere, or another git setting;
 - anything that could not be examined.
 
-First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. An interruption leaves it in one of these places, and `remove` goes on from there, if it is still the same directory.
+First it is moved to `.<ticket>-<run_id>.removing`, then looked at there, and then deleted or moved back. So what is deleted is what was looked at, also if somebody had its path. An interruption leaves it in one of these places, and `remove` goes on from there, if it is still the same directory and nothing was added since: the files go first and the repository last, so that can still be told.
 
 In B3 nobody pushes the work, so a worktree with work in it always stays. Deleting one whose work was merged is for the phase that can prove it.
 

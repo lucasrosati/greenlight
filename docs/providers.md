@@ -47,7 +47,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 - **What is not known is never 0.** An attempt whose usage is not known counts for all that it was allowed. If it had no limit, nothing says what is left, and there is no other attempt.
 - **A budget of something that the provider does not report is refused** before anything starts: cents with Codex.
 - A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then its outcome is `over-budget`, and it is not `done`. Nor is one that had a budget and does not say what it used.
-- Money is counted to the next whole cent.
+- Money is counted to the next whole cent of what the provider says, which is itself an estimate.
 - `HEAVY_WRAPPER` is for the phase that validates.
 
 ## What is recorded
@@ -70,7 +70,7 @@ What it printed stays in `artifacts/<project_id>/<run_id>/<number>.out` and `.er
 A run keeps its lease, and the place on the host, for as long as anything that it started is alive. Three things prove it:
 
 1. **The lock.** Between Greenlight and the provider there is a supervisor, a process of its own. It and the provider inherit the lock of the lease, so the kernel keeps everybody out while one of them is alive, also when Greenlight is not.
-2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by its session, by the mark in its environment, and on Linux also by adopting who lost their parent. It
+2. **The process table.** Some programs do not hand on what they inherited (Node, for example). Twice a second the supervisor looks for everything that comes from the provider: by its parent, by its session, by the mark in its environment, and on Linux also by adopting who lost their parent: there, that it has no child left is the proof. It
    writes that down, and the provider does not begin before its own number is written.
 3. **The end.** The supervisor ends every process that is left, first asking and ten seconds later by force, and only then says how the session ended. `reconcile` and `release` are refused while a process that was written down is alive.
 

@@ -57,7 +57,7 @@ def _name(x) -> str | None:
 def _claude_argv(allowed) -> list:
     """It edits the files of the worktree, and runs no commands: what a worker may run is for the owner to decide, with who it is."""
     return ["-p", "--output-format", "json", "--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--no-session-persistence",
-            *(["--max-budget-usd", f"{allowed['cents'] / 100:.2f}"] if allowed["cents"] is not None else [])]
+            *(["--max-budget-usd", f"{allowed['cents'] // 100}.{allowed['cents'] % 100:02d}"] if allowed["cents"] is not None else [])]
 
 
 def _claude(text) -> Said:

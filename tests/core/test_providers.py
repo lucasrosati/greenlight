@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import unittest
@@ -108,7 +109,8 @@ class Answers(unittest.TestCase):
         argv = {p: a.argv(nothing) for p, a in providers.ADAPTERS.items()}
         self.assertEqual(argv, {"claude": ["-p", "--output-format", "json", "--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--no-session-persistence"],
                                 "codex": ["exec", "--json", "--sandbox", "workspace-write", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-"]})
-        self.assertEqual(providers.ADAPTERS["claude"].argv({**nothing, "cents": 1234}), [*argv["claude"], "--max-budget-usd", "12.34"])
+        for cents, told in ((1234, "12.34"), (5, "0.05"), (100, "1.00"), (10 ** 17 + 1, "1000000000000000.01")):
+            self.assertEqual(providers.ADAPTERS["claude"].argv({**nothing, "cents": cents}), [*argv["claude"], "--max-budget-usd", told])
         self.assertEqual(sorted(VALIDATOR.schemas["project"]["properties"]["agents"]["properties"]["implementer"]["enum"]), sorted(providers.ADAPTERS))
 
     def test_no_host_has_a_worker(self):
@@ -439,6 +441,11 @@ class Limits(Sessions):
             self.assertTrue(1000 <= a["end"]["duration_ms"] < 5000)
             self.gone(self.pid())
 
+    def test_whoever_is_done_too_late(self):
+        """Its time was over when it ended by itself, although nobody had looked yet."""
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 0.2, "tokens": None, "cents": None}):
+            self.assertEqual(self.do(h, run_id, 1, self.says(claude(), "trap '' TERM; sleep 0.4"))[1]["end"]["outcome"], "timed-out")
+
     def test_what_does_not_want_to_end(self):
         """It is asked first, and then killed, with all that it started."""
         with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "_allowed", lambda *a: {"timeout_s": 1, "tokens": None, "cents": None}):
@@ -518,6 +525,16 @@ class Children(Sessions):
             for n in (1, 2, 3):
                 self.assertFalse(self.alive(self.pid(f"pid{n}")))
             self.assertEqual(json.loads((self.artifacts(run_id) / "1.processes").read_text()), {"boot": supervisor.boot(), "pids": {}, "sessions": {}, "mark": f"{run_id}.1"})
+
+    def test_what_could_not_be_written_down_is_written_later(self):
+        with self.working() as (h, run_id, _):
+            files = self.artifacts(run_id) / "1.processes"
+            prompt = f"""mkdir {files}.new; sleep 60 & echo $! > $HOME/pid; sleep 1.2
+                grep -q "\"$!\"" {files} && echo early > $HOME/seen
+                rmdir {files}.new; sleep 1.2
+                grep -q "\"$!\"" {files} && echo later >> $HOME/seen"""
+            self.do(h, run_id, 1, prompt)
+            self.assertEqual((self.worker_home / "seen").read_text(), "later\n")
 
     def run_until_killed(self, prompt, *kill):
         """A run in a process that is killed while its provider works. Returns its run_id; `kill`: "core", "supervisor", in this order."""
@@ -741,9 +758,24 @@ class Supervisor(unittest.TestCase):
         with unittest.mock.patch.object(supervisor, "_sysctl", lambda name: b"\0"), unittest.mock.patch.object(pathlib.Path, "read_bytes", lambda p: b"\n"), self.assertRaises(OSError):
             supervisor.boot()
 
+    @unittest.skipUnless(supervisor.LINUX, "only there it adopts them")
+    def test_whoever_no_look_at_the_table_shows(self):
+        """There is a child to wait for, so somebody is left."""
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        where = os.open(tmp, os.O_RDONLY)
+        self.addCleanup(os.close, where)
+        blind = supervisor.command()
+        blind[5] = blind[5].replace("supervisor.main()", "supervisor.follow = lambda known, *_: {**known, 'pids': {}, 'sessions': {}}; supervisor.main()")
+        s = subprocess.Popen(blind, stdin=subprocess.PIPE, env={}, pass_fds=(where,), start_new_session=True)
+        self.addCleanup(s.stdin.close)
+        s.stdin.write(json.dumps({"files": str(tmp / "a"), "mark": "x", "argv": ["/bin/sh", "-c", f"(sleep 1.5; touch {tmp}/ran) & exit 0"], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 9, "bytes": 1000}).encode() + b"\n")
+        s.stdin.flush()
+        self.assertEqual(s.wait(20), 0)
+        self.assertTrue((tmp / "ran").exists())
+
     def test_nothing_starts_unless_it_is_known(self):
         """The provider waits until its number is written down. Without that, it never begins."""
-        tmp = pathlib.Path(shutil.os.path.realpath(self.enterContext(__import__("tempfile").TemporaryDirectory())))
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         where = os.open(tmp, os.O_RDONLY)
         self.addCleanup(os.close, where)
         job = {"mark": "a test", "argv": ["/usr/bin/touch", str(tmp / "ran")], "env": {}, "where": where, "prompt": "", "timeout_s": 60, "grace": 1, "bytes": 1000}
@@ -756,6 +788,13 @@ class Supervisor(unittest.TestCase):
             return s.wait(20)
         (tmp / "a.processes.new").mkdir()
         self.assertNotEqual(start(files=str(tmp / "a")), 0)
+        (tmp / "other").write_text("of somebody else")
+        os.link(tmp / "other", tmp / "e.processes.new")
+        self.assertEqual(start(files=str(tmp / "e")), 0)
+        self.assertEqual((tmp / "other").read_text(), "of somebody else")
+        os.mkfifo(tmp / "f.processes.new")  # nobody waits for whoever reads it
+        self.assertEqual(start(files=str(tmp / "f")), 0)
+        (tmp / "ran").unlink()
         (tmp / "b.out").write_text("of another session")
         self.assertNotEqual(start(files=str(tmp / "b")), 0)
         time.sleep(0.3)

@@ -191,12 +191,12 @@ def _end(h, run, a, env) -> tuple[str, dict]:
         end = end if approvals.fits(end, {"why": str, "exit": int, "duration_ms": int, "stopped": int}) else None
     printed = {}
     for x in ("out", "err"):
-        with contextlib.suppress(FileNotFoundError, statefiles.StateError):  # it never started, or somebody put something else there
-            data = statefiles.read(files.with_name(f"{files.name}.{x}"))
-            printed[x] = "sha256:" + hashlib.sha256(data).hexdigest()
-            if x == "out" and len(data) <= BYTES:
+        with contextlib.suppress(FileNotFoundError, statefiles.StateError), os.fdopen(statefiles.open_checked(files.with_name(f"{files.name}.{x}"), os.O_RDONLY), "rb") as f:  # it never started, or something else is there
+            printed[x] = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+            if x == "out" and f.tell() <= BYTES:
+                f.seek(0)
                 with contextlib.suppress(*unreadable):
-                    said = providers.ADAPTERS[provider].read(data.decode())
+                    said = providers.ADAPTERS[provider].read(f.read().decode())
     why = end and end["why"]
     if why == "exited":
         outcome, reason = (said.outcome, said.reason) if said else ("failed", "what it printed is not an answer")

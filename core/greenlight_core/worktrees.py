@@ -10,12 +10,13 @@ What is in a worktree was written by a worker. No program that its git configura
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import pathlib
 import shutil
 import tempfile
 
-from . import approvals, executables, gitio, paths, policy, registry, statefiles
+from . import approvals, executables, gitio, paths, registry, statefiles
 
 PATIENCE = 600  # seconds for a git command: a repository can be large
 _ALONE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -72,7 +73,8 @@ def _identity(where, env) -> str:
         if os.path.lexists(git / "objects" / "info" / "alternates"):
             raise WorktreeError("its .git takes objects from another repository")
         settings = (gitio.config(gitio.read_config(git / "config"), ["--null", "--list"], env) or "").split("\0")
-        return f"{os.lstat(where).st_ino} {policy.digest(sorted(s for s in settings if not s.startswith(('user.name' + chr(10), 'user.email' + chr(10)))))}"
+        others = "\0".join(sorted(s for s in settings if not s.startswith(("user.name\n", "user.email\n"))))
+        return f"{os.lstat(where).st_ino} {hashlib.sha256(others.encode('utf-8', 'surrogateescape')).hexdigest()}"
     except (paths.PathError, *_FAILURES) as e:
         raise WorktreeError(f"the worktree cannot be examined ({e})") from None
 
@@ -85,17 +87,22 @@ def _check(where, identity, env):
         raise WorktreeError("its git configuration is not the one it was made with")
 
 
-def _files(where, commit, env, *options) -> tuple[int, int]:
-    """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change."""
+def _status(where, commit, env, *options) -> list[bytes]:
+    """What git says of each file that is not as in the commit. With an index of its own: the one that is there can hide a change."""
     with tempfile.TemporaryDirectory(prefix="greenlight-index-", dir=registry.private_tmp(where.parents[2])) as tmp:
         index = {"GIT_INDEX_FILE": f"{tmp}/index"}
         _git(where, ["read-tree", commit], env, **index)
         # a submodule is a repository with a configuration of its own: git does not look into it, and its directory has to be empty
         inside = [e.partition(b"\t")[2] for e in _git(where, ["ls-files", "--stage", "-z"], env, **index).split(b"\0") if e.startswith(b"160000 ")]
         entries = _git(where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", *options], env, **index).split(b"\0")[:-1]
-    used = sum(os.path.lexists(p) and (os.path.islink(p) or not os.path.isdir(p) or bool(os.listdir(p))) for p in (os.path.join(os.fsencode(where), i) for i in inside))
-    other = sum(e.startswith((b"??", b"!!")) for e in entries)
-    return len(entries) - other + used, other
+    return entries + [b" M " + i for i, p in ((i, os.path.join(os.fsencode(where), i)) for i in inside) if os.path.lexists(p) and (os.path.islink(p) or not os.path.isdir(p) or os.listdir(p))]
+
+
+def _files(where, commit, env, *options) -> tuple[int, int]:
+    """(files that are not as in the commit, files that are not in it)."""
+    found = _status(where, commit, env, *options)
+    other = sum(e.startswith((b"??", b"!!")) for e in found)
+    return len(found) - other, other
 
 
 def _more(where, run, identity, env) -> str | None:
@@ -109,6 +116,8 @@ def _more(where, run, identity, env) -> str | None:
     its = set(_git(where, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], env).split())
     if its - set(_git(where, ["rev-list", "--objects", "--no-object-names", base], env).split()):
         return "its repository has something that is not in the history of the commit of the claim"
+    if _git(where, ["diff-index", "--cached", "--name-only", base], env):  # a file that is staged to go is no object
+        return "something is staged in it"
     if _git(where, ["rev-parse", "--verify", f"refs/heads/{branch(run)}"], env).decode().strip() != base:
         return "its branch is not at the commit of the claim"
     return None
@@ -185,6 +194,18 @@ def use(h, run_id, env) -> tuple[pathlib.Path, dict]:
     return path(h.store, run), look(h, run, env)
 
 
+def _delete(where, run, env):
+    """The files first and the repository last, so that whoever goes on after an interruption can still tell that nothing was added."""
+    files = [e for e in os.scandir(where) if e.name != ".git"]
+    if files and any(not e.startswith(b" D ") for e in _status(where, run["base_commit"], env, "--ignored")):
+        raise WorktreeError(f"something was added in {where}, where a deletion had stopped: a person has to look")
+    for e in files:
+        shutil.rmtree(e.path) if e.is_dir(follow_symlinks=False) else os.unlink(e.path)
+    if os.path.lexists(where / ".git"):
+        shutil.rmtree(where / ".git")
+    os.rmdir(where)  # not if anything is there now
+
+
 @contextlib.contextmanager
 def opened(h, run_id, env):
     """The descriptor of its directory, looked at while it is open: whatever gets its name later is not it."""
@@ -220,6 +241,8 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
         if os.path.lexists(where) == os.path.lexists(away):
             raise WorktreeError(f"{where} is {'there twice' if os.path.lexists(away) else 'gone, and Greenlight did not remove it'}")
         if os.path.lexists(where):
+            if str(os.lstat(where).st_ino) != identity.split()[0]:
+                return "kept", f"{where} is not the directory that Greenlight made"
             os.rename(where, away)
         try:
             why = _more(away, run, identity, env)
@@ -233,7 +256,7 @@ def remove(h, run_id, env) -> tuple[str, str | None]:
     if os.path.lexists(away):
         if str(os.lstat(away).st_ino) != identity.split()[0]:
             raise WorktreeError(f"{away} is not the directory that Greenlight made")
-        shutil.rmtree(away)
+        _delete(away, run, env)
     with h._tx():
         _say(h, run, "removed", identity)
     return "removed", None

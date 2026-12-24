@@ -368,6 +368,9 @@ class Hostile(Repositories):
                     self.git("config", name, self.evil, cwd=where)
                     self.refuse(h, run_id, where)
                     (where / ".git/config").write_text(config)
+            (where / ".git/config").write_bytes(config.encode() + b"[x]\n\ty = \xff\n")  # no text at all
+            self.refuse(h, run_id, where)
+            (where / ".git/config").write_text(config)
             self.git("config", "user.name", "a worker", cwd=where)
             self.git("config", "user.email", "worker@example.invalid", cwd=where)
             worktrees.use(h, run_id, self.env)
@@ -494,6 +497,7 @@ class Remove(Repositories):
             "another commit on its branch": lambda w: self.git("reset", "-q", "--soft", "HEAD~1", cwd=w),
             "a stash": lambda w: ((w / "code/a.txt").write_text("mine\n"), self.git("stash", "-q", cwd=w)),
             "something only staged": lambda w: ((w / "code/a.txt").write_text("mine\n"), self.git("add", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("web 2\n")),
+            "something only staged to go": lambda w: self.git("rm", "-q", "--cached", "code/a.txt", cwd=w),
             "a change that the index hides": lambda w: (self.git("update-index", "--assume-unchanged", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("mine\n")),
             "a change that is skipped": lambda w: (self.git("update-index", "--skip-worktree", "code/a.txt", cwd=w), (w / "code/a.txt").write_text("mine\n")),
             "a setting": lambda w: self.git("config", "alias.mine", "status", cwd=w),
@@ -540,7 +544,7 @@ class Remove(Repositories):
         """It was proved that nothing would be lost, and then somebody put another directory there."""
         with self.working() as (h, run_id, where):
             h.release(run_id, "abandoned")
-            with unittest.mock.patch.object(worktrees.shutil, "rmtree", lambda d, *a, real=shutil.rmtree, **kw: self.stop(d) if str(d).endswith(".removing") else real(d, *a, **kw)), self.assertRaises(OSError):
+            with unittest.mock.patch.object(worktrees, "_delete", side_effect=OSError("the disk went away")), self.assertRaises(OSError):
                 worktrees.remove(h, run_id, self.env)
             self.assertEqual(self.events(run_id)[-1], "removing")
             away = where.with_name(f".{where.name}.removing")
@@ -551,11 +555,25 @@ class Remove(Repositories):
                 worktrees.remove(h, run_id, self.env)
             shutil.rmtree(away)
             (self.tmp / "aside").rename(away)
+            (away / "code/a.txt").unlink()  # as far as it came
+            for name in ("mine.txt", "code/mine.txt", "mine.log"):
+                (away / name).write_text("mine\n")
+                with self.nothing_moves(where.parent), self.refused("something was added", worktrees.WorktreeError):
+                    worktrees.remove(h, run_id, self.env)
+                (away / name).unlink()
+            for p in away.iterdir():
+                if p.name != ".git":
+                    shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+            shutil.rmtree(away / ".git/refs")
             self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "removed")
 
-    @staticmethod
-    def stop(_):
-        raise OSError("the disk went away")
+    def test_somebody_elses_directory_is_not_moved(self):
+        with self.working() as (h, run_id, where):
+            h.release(run_id, "abandoned")
+            where.rename(self.tmp / "aside")
+            shutil.copytree(self.tmp / "aside", where, symlinks=True)
+            with self.nothing(), self.nothing_moves(where.parent), unittest.mock.patch.object(worktrees.os, "rename", side_effect=AssertionError("moved")):
+                self.assertEqual(worktrees.remove(h, run_id, self.env)[0], "kept")
 
     def test_one_that_is_gone_or_there_twice(self):
         with self.working() as (h, run_id, where):
@@ -572,10 +590,8 @@ class Remove(Repositories):
         """AC6, AC8: killed before and after each step. Then it is removed, and one that has something in it is found again with all of it."""
         real_rmtree = shutil.rmtree
 
-        def half(where, **kw):
-            if not str(where).endswith(".removing"):  # Python uses it too, for a temporary directory
-                return real_rmtree(where, **kw)
-            (pathlib.Path(where) / "code/a.txt").unlink()  # and then the process dies
+        def half(where, *_):
+            (where / "code/a.txt").unlink()  # and then the process dies
             os.kill(os.getpid(), signal.SIGKILL)
 
         def steps(n, mine):
@@ -595,7 +611,7 @@ class Remove(Repositories):
 
             def work():
                 with unittest.mock.patch.object(worktrees.os, "rename", step(os.rename)), unittest.mock.patch.object(worktrees, "_say", step(worktrees._say)), \
-                        unittest.mock.patch.object(worktrees.shutil, "rmtree", half if n == "half" else step(real_rmtree)), self.at("web") as h:
+                        unittest.mock.patch.object(worktrees, "_delete", half if n == "half" else step(worktrees._delete)), self.at("web") as h:
                     worktrees.remove(h, self.run_id, self.env)
                 return count[0]
             pid, said = self.process(work)

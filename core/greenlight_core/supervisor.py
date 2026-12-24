@@ -113,7 +113,9 @@ def left(known) -> set:
 # ------------------------------------------------------------------------------------------ the program
 def _write(path, value):
     """All of it or nothing, also when this process is killed meanwhile."""
-    with open(f"{path}.new", "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as f:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(f"{path}.new")
+    with open(f"{path}.new", "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
         f.write(strictjson.dumps(value))
     os.replace(f"{path}.new", path)
 
@@ -146,8 +148,8 @@ def supervise(job):
     """
     files, own = job["files"], os.getpid() if LINUX else None
     os.set_inheritable(job["where"], False)
-    if own:
-        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
+    if own and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER: a process that lost its parent becomes a child of this one
+        raise OSError("the system does not let this process adopt what the provider starts")
     woken, wakes = os.pipe()
     os.set_blocking(wakes, False)
     signal.set_wakeup_fd(wakes)  # it gets the number of each signal
@@ -164,33 +166,36 @@ def supervise(job):
 
     def write_down():
         _write(f"{files}.processes", {**known, **{what: {str(p): s for p, s in known[what].items()} for what in ("pids", "sessions")}})
-    write_down()  # before it does anything: if this fails, or this process is killed here, it never does
-    began, why, since, status, told, stopped, sources = time.monotonic(), None, None, None, set(), 0, [0, woken]
+        return known
+    written = write_down()  # before it does anything: if this fails, or this process is killed here, it never does
+    began, why, since, status, told, stopped, sources, childless = time.monotonic(), None, None, None, set(), 0, [0, woken], False
     os.write(opens, b"x")
     while True:
         asked = False
-        for source in select.select(sources, [], [], 0.05 if why else LOOK)[0]:
+        for source in select.select(sources, [], [], 0.05 if why else max(0, min(LOOK, began + job["timeout_s"] - time.monotonic())))[0]:
             said = os.read(source, 4096)
             asked |= source == 0 and not said or source == woken and bool(set(said) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
             if not said:
                 sources.remove(source)
-        with contextlib.suppress(ChildProcessError):
+        try:
             while (ended := os.waitpid(-1, os.WNOHANG))[0]:
                 status = ended[1] if ended[0] == provider else status
+        except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
+            childless = True
         try:
             now = table()
         except (OSError, ValueError, executables.ProgramError, subprocess.SubprocessError):
             continue  # not to know is not that nobody is left
-        before, known = known, follow(known, now, own)
-        if known != before:
-            with contextlib.suppress(OSError):
-                write_down()
+        known = follow(known, now, own)
+        if known != written:
+            with contextlib.suppress(OSError):  # and again at the next look
+                written = write_down()
         if why is None:
             printed = sum(os.stat(f"{files}.{x}").st_size for x in ("out", "err"))
-            why = "printed-too-much" if printed > job["bytes"] else "exited" if status is not None else "stopped" if asked else "timed-out" if time.monotonic() - began >= job["timeout_s"] else None
+            why = "printed-too-much" if printed > job["bytes"] else "timed-out" if time.monotonic() - began >= job["timeout_s"] else "exited" if status is not None else "stopped" if asked else None
             if why:
                 since, stopped = time.monotonic(), len(known["pids"]) if status is not None else 0
-        if status is not None and not known["pids"]:
+        if childless and not known["pids"]:
             break
         if why:
             last = time.monotonic() - since >= job["grace"]
