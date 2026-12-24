@@ -493,7 +493,7 @@ class Remove(Repositories):
             "a commit on another branch": lambda w: (self.git("checkout", "-q", "-b", "mine", cwd=w), self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("checkout", "-q", "-", cwd=w)),
             "a commit that no branch has": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w)),
             "a commit that nothing names": lambda w: (self.git("commit", "-q", "--allow-empty", "-m", "mine", cwd=w), self.git("reset", "-q", "--hard", "HEAD~1", cwd=w), self.git("reflog", "expire", "--expire=now", "--all", cwd=w)),
-            "line ends that git takes for the same": lambda w: ((w / "code/a.txt").write_bytes(b"web 2\r\n"), self.assertEqual(self.git("status", "--porcelain", "--ignored", cwd=w), "")),
+            "line ends that git takes for the same": lambda w: ((w / "code/a.txt").write_bytes(b"web 2\r\n"), self.assertEqual(self.git("hash-object", "code/a.txt", cwd=w), self.git("rev-parse", "HEAD:code/a.txt", cwd=w))),
             "an empty directory": lambda w: (w / "code/mine").mkdir(),
             "a hook": lambda w: ((w / ".git/hooks").mkdir(exist_ok=True), (w / ".git/hooks/pre-commit").write_text("mine\n")),
             "a branch": lambda w: self.git("branch", "mine", "HEAD~1", cwd=w),
