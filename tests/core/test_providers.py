@@ -476,12 +476,13 @@ class Limits(Sessions):
             self.assertEqual((a["end"]["outcome"], a["end"]["exit"], a["end"]["work"]["changed"]), ("timed-out", 0, 1))
 
     def test_what_it_prints(self):
-        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000):
+        with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "BYTES", 100_000), unittest.mock.patch.object(supervisor, "GRACE", 60):
+            began = time.monotonic()
             for n, prompt in ((1, "trap '' TERM; yes | head -c 3000000; exec sleep 30"), (2, self.says(claude(result="x" * 100_000)))):
                 a = self.do(h, run_id, n, prompt)[1]
                 self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["usage"]["quality"]), ("failed", "it printed too much", "unknown"))  # it is not even read
                 self.assertEqual(a["end"]["exit"], -9 if n == 1 else 0)  # and it is not asked first
-                self.assertLess(a["end"]["duration_ms"], 20_000)
+            self.assertLess(time.monotonic() - began, 20)
             a = self.do(h, run_id, 3, self.says(claude(), "head -c 100000 /dev/zero >&2"))[1]  # and whoever ends before anybody looks
             self.assertEqual((a["end"]["outcome"], a["end"]["reason"], a["end"]["exit"]), ("failed", "it printed too much", 0))
             self.new_approval()
