@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **CI (#48):** lint, the harness and the core suite are jobs of their own on Ubuntu too, and the core suite runs there in the same three groups as on macOS. The groups are balanced by the times that were measured: none took more than 60% of its limit. There are ten checks
+  instead of six: `harness-ubuntu` and `core-ubuntu (1)` to `(3)` are new, and `lint` no longer runs the core suite and the legacy harness. `contracts` checks the structure only; the validator and its 57 cases ran twice on Ubuntu, and now run once, with the core suite. A group fails if a test that is written in its files does not run exactly once, also if it is skipped and not known to run on the other system. A guard in `lint` fails
+  for a file in no group or in two, and for any other change of the workflow that nobody looked at. The permissions and the limits of the macOS jobs are the same, and every test that ran before still does. See [docs/testing.md](docs/testing.md#what-ci-runs).
 - **Added (#45, B3):** the worktree manager and the provider adapters, as a part of the core that **no command uses yet**, and no host has a worker, so no provider can be started. A run works in a repository of its own that starts at the commit of its claim; nothing is
   written in the operator's checkout, and Greenlight deletes only a worktree that is exactly as it made it, metadata included. Claude Code and Codex have one interface, and the one of the approved configuration is the only one that is tried. A session has the limits of the spec: `LOAD_CHECK`, time,
   attempts, and a budget for each attempt, run and ticket (`limits.budget`, which profiles and overrides may set now). It also has limits for what it prints (8 MiB, exact), for each file (2 GiB, kept by the kernel) and for the room on the disk. **Nothing of what was said is kept**: not the prompt, not the output,
