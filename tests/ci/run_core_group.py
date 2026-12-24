@@ -1,15 +1,18 @@
-"""Run files of the core suite, as `python -m unittest -v` does, and fail for a skipped test that is not known, for one that is expected to fail, and for one that never began.
+"""Run files of the core suite, as `python -m unittest -v` does, and fail if any `def test…` in them did not run exactly once.
 
 `run_core_group.py test_canon test_schema`
 
-unittest says OK for a skipped test. Some tests have nothing to test on one of the two systems, and run on the other: those are named here. Any other one that is skipped in CI may run nowhere,
+unittest says nothing about a test that it does not find or that does not begin, and OK for a skipped one. Some tests have nothing to test on one of the two systems, and run on the other: those are named here. Any other one that is skipped in CI may run nowhere,
 for example because both machines lack the same program. So a person looks at it. The cases are in tests/core/test_groups.py.
 """
+import collections
 import os
 import pathlib
 import sys
 import unittest
 import warnings
+
+from check_core_groups import found_in
 
 SKIPPED = {
     "darwin": {
@@ -36,17 +39,30 @@ SKIPPED = {
     },
 }
 
+
+class Result(unittest.TextTestResult):
+    """It also knows which tests began."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ran = collections.Counter()
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.ran[test.id()] += 1
+
+
 if __name__ == "__main__":
-    temp = os.environ.get("RUNNER_TEMP")
+    names, temp = sys.argv[1:], os.environ.get("RUNNER_TEMP")
+    files = {name: [f for d in sys.path if (f := pathlib.Path(d, f"{name}.py")).is_file()] for name in names}
+    if gone := [name for name, found in files.items() if not found]:
+        sys.exit(f"no such file of tests: {' '.join(gone)}")
+    there = collections.Counter(i for found in files.values() for i in found_in(found[0]))
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
-    program = unittest.main(module=None, argv=["unittest", "-v", "--", *sys.argv[1:]], exit=False)  # after `--` nothing is an option
-    result, tests = program.result, program.test.countTestCases()
-    unknown = sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])
-    for i in unknown:
-        print(f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED")
-    if result.testsRun != tests:  # a method called `run` takes the place of the one of TestCase
-        print(f"{result.testsRun} of {tests} tests ran")
-    failed = not tests or result.testsRun != tests or not result.wasSuccessful() or bool(result.expectedFailures or unknown)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.TestLoader().loadTestsFromNames(names))
+    wrong = [f"{i} is there {there[i]} times and ran {result.ran[i]} times" for i in sorted({*there, *result.ran}) if (there[i], result.ran[i]) != (1, 1)]
+    wrong += [f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED" for i in sorted({t.id() for t, _ in result.skipped} - SKIPPED[sys.platform])]
+    print(*wrong, sep="\n")
     if temp:
         pathlib.Path(temp, "finished").touch()  # the step in ci.yml wants it: whoever ends the program with 0 does not come here
-    sys.exit(failed)
+    sys.exit(not there or not result.wasSuccessful() or bool(result.expectedFailures or wrong))

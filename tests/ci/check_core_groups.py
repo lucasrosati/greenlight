@@ -7,32 +7,25 @@ and writes its new digest here. The cases are in tests/core/test_groups.py.
 """
 import ast
 import collections
-import functools
 import hashlib
 import pathlib
 import re
 import sys
-import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-REVIEWED = "f9af917474a0e8da453d641827f2b195057f5932929b7d4e5dd9b1f140ef9a6c"  # of the workflow without its lists
+REVIEWED = "913a6bfb4187b88858835a1b9b733325d09d035f15731b5cd863fc444342eec5"  # of the workflow without its lists
 LISTS = re.compile(r"^( +- group: (\d+)\n +modules:)(.*)$", re.M)
 
 
-def ids(suite):
-    return [i for t in suite for i in (ids(t) if isinstance(t, unittest.TestSuite) else [t.id()])]
-
-
 def written(node, at):
-    """The name of each `def test…` in a program, as unittest would call it, wherever it is. A `load_tests` chooses tests, and is not wanted."""
+    """The name of each `def test…` in a program, as unittest would call it, wherever it is."""
     for child in ast.iter_child_nodes(node):
         name = f"{at}.{child.name}" if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) else at
-        if name != at and not isinstance(child, ast.ClassDef) and child.name.startswith(("test", "load_tests")):
+        if name != at and not isinstance(child, ast.ClassDef) and child.name.startswith("test"):
             yield name
         yield from written(child, name)
 
 
-@functools.cache
 def found_in(path):
     return list(written(ast.parse(path.read_bytes()), path.stem))
 
@@ -48,18 +41,10 @@ def problems(workflow, tests=ROOT / "tests") -> list[str]:
     out += [f"{n} is in no group" for n in sorted(suite - set(named))]
     out += [f"{n} is in the groups {times} times" for n, times in named.items() if times > 1]
     out += [f"{n} is in a group, and is no file of tests in tests/core" for n in named if n not in suite]
-    code = {p: found_in(p) for p in sorted(tests.rglob("*.py"))}
-    found = {p for p in code if p.parent == tests / "core" and p.stem in suite}
-    out += [f"{p.stem} has no test" for p in code if p in found and not code[p]]
-    there = collections.Counter(i for p in found for i in code[p])
-    runs = collections.Counter()
-    for name in sorted(suite):
-        try:
-            runs.update(ids(unittest.TestLoader().loadTestsFromNames([name])))
-        except SystemExit:
-            out.append(f"{name} ends the program: no test runs")
-    out += [f"{i} is there {there[i]} times and runs {runs[i]} times" for i in sorted({*there, *runs}) if (there[i], runs[i]) != (1, 1)]  # an inherited one is not there
-    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in found and (code[p] or p.name.lower().startswith("test"))]
+    code = {p: found_in(p) for p in sorted(tests.rglob("*")) if p.suffix.lower() == ".py"}
+    known = {tests / f"core/{n}.py" for n in suite}
+    out += [f"{p.stem} has no test" for p in code if p in known and not code[p]]
+    return out + [f"{p.relative_to(tests)} is where nobody looks for tests: they are in tests/core/test_<name>.py" for p in code if p not in known and (code[p] or p.name.lower().startswith("test"))]
 
 
 if __name__ == "__main__":

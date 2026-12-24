@@ -49,7 +49,7 @@ jobs:
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
       # Here, and not in a group: whoever changes the groups cannot leave it out
       - name: every core test is in exactly one group, and each group has its jobs
-        run: PYTHONPATH=core:tests/core "$PY" tests/ci/check_core_groups.py
+        run: '"$PY" tests/ci/check_core_groups.py'
       - name: release notes extractable for the current version
         run: scripts/release-notes.sh "v$(sed -n 's/^GREENLIGHT_VERSION="\(.*\)"$/\1/p' greenlight.sh)" >/dev/null
   # The unchanged legacy runner against simulated GitHub, under bash 5.
