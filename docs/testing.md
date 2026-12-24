@@ -136,7 +136,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives ten checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub starts none for a pull request with conflicts, or if the message of the last commit has `[skip ci]`; a required check is missing then, and that is no success.
+`.github/workflows/ci.yml` gives ten checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub can start none, for example for a pull request with conflicts or because of `[skip ci]` in a commit message; a required check is missing then, and that is no success.
 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|
