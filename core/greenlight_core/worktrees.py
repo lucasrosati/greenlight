@@ -153,9 +153,9 @@ def _check(where, made, env):
         raise WorktreeError("its git configuration is not the one it was made with")
 
 
-def _files(h, where, commit, env) -> tuple[int, int]:
-    """(files that are not as in the commit, files that are not in it). With an index of its own: the one that is there can hide a change. It has names in it that a worker gave,
-    so it is next to the worktree, and stays there if this process is killed."""
+def _entries(h, where, commit, env) -> tuple[list, list]:
+    """What is not as in the commit, as `git status` says it, and what is staged, as `git diff-index --raw` says it. The first with an index of its own: the one that is there can hide a change.
+    It has names in it that a worker gave, so it is next to the worktree, and stays there if this process is killed."""
     with tempfile.TemporaryDirectory(prefix=f".{where.name}.looking-", dir=where.parent) as tmp:
         if (free := statefiles.free(tmp)) < 4 * LISTING:
             raise WorktreeError(f"there is no room on the disk to look at a worktree: {free} bytes are free")
@@ -164,6 +164,12 @@ def _files(h, where, commit, env) -> tuple[int, int]:
         _git(h, where, ["read-tree", commit], env, **limits)
         # a submodule is a repository with a configuration of its own: git does not look into it
         entries = _git(h, where, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], env, **limits).split(b"\0")[:-1]
+        del limits["GIT_INDEX_FILE"]
+        return entries, _git(h, where, ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", commit], env, **limits).split(b"\0")[:-1]
+
+
+def _files(entries) -> tuple[int, int]:
+    """(files that are not as in the commit, files that are not in it)."""
     added = sum(e.startswith(b"??") for e in entries)
     return len(entries) - added, added
 
@@ -231,6 +237,11 @@ def look(h, run, env) -> dict:
 
     Refused when it is not provably the one of this run: its branch has to be there, and to come from the commit of the claim.
     """
+    return _look(h, run, env)[0]
+
+
+def _look(h, run, env) -> tuple[dict, list, list]:
+    """look(), and the two lists of _entries() that it is made of."""
     where, base, (status, made) = path(h.store, run), run["base_commit"], _last(h, run)
     if status != "ready":
         raise WorktreeError(f"{run['run_id']} has no worktree")
@@ -239,12 +250,50 @@ def look(h, run, env) -> dict:
         head, its = (_git(h, where, ["rev-parse", "--verify", f"{ref}^{{commit}}"], env).decode().strip() for ref in ("HEAD", f"refs/heads/{branch(run)}"))
         if any(_git(h, where, ["rev-list", "--max-count=1", base, "--not", c], env) for c in (head, its)):
             raise WorktreeError("the work in it does not come from the commit of the claim")
-        changed, added = _files(h, where, head, env)
-        return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}
+        entries, staged = _entries(h, where, head, env)
+        changed, added = _files(entries)
+        return {"head": head, "branch": its, "commits": int(_git(h, where, ["rev-list", "--count", its, "--not", base], env)), "changed": changed, "added": added}, entries, staged
     except WorktreeError:
         raise
     except _FAILURES as e:
         raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
+
+
+def _inside(where, name) -> bytes:
+    """The mode of a file as git would have it, and the digest of what is in it. Of a file that is gone, or that a directory took the place of, there is neither."""
+    at = os.path.join(os.fsencode(where), name)
+    if not os.path.lexists(at) or stat.S_ISDIR((st := os.lstat(at)).st_mode):
+        return b"- -"
+    if stat.S_ISLNK(st.st_mode):
+        return b"120000 " + hashlib.sha256(os.readlink(at)).hexdigest().encode()
+    with open(at, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        return (b"100755 " if st.st_mode & 0o100 else b"100644 ") + hashlib.file_digest(f, "sha256").hexdigest().encode()
+
+
+def evidence(h, run, env) -> dict:
+    """The `git` of a checkpoint (spec §9.3): its commits, and digests and counts of what is not committed. No name and no content is in it, and nothing in the worktree changes.
+
+    Any other work has another digest, also when the head, the counts, the sizes and the dates are the same.
+    """
+    where, (seen, entries, staged), said = path(h.store, run), _look(h, run, env), dict.fromkeys(("diff_sha256", "untracked_sha256"))
+    try:
+        names = set(staged[1::2])  # after each a line about it
+        added = sorted({e[3:] for e in entries if e.startswith(b"??")} - names)
+        changed = sorted(names | {e[3:] for e in entries if not e.startswith(b"??")})
+        if any(n.endswith(b"/") for n in added):
+            raise WorktreeError("there is another repository in it")
+        if changed:
+            said["diff_sha256"] = b"".join(b"%s %s\n" % (n, _inside(where, n)) for n in changed) + b"\0" + b"\0".join(staged)
+        if added:
+            said["untracked_sha256"] = b"".join(b"%s %s\n" % (n, _inside(where, n).split()[1]) for n in added)
+    except _FAILURES as e:
+        raise WorktreeError(f"the worktree cannot be examined ({_why(e)})") from None
+    return {"branch": branch(run), "worktree_id": where.name, "base_sha": run["base_commit"], "head_sha": None if seen["head"] == run["base_commit"] else seen["head"],
+            "uncommitted": {**{k: v and f"sha256:{hashlib.sha256(v).hexdigest()}" for k, v in said.items()}, "changed_files": len(changed), "untracked_files": len(added)}}
+
+
+def ready(h, run) -> bool:
+    return _last(h, run)[0] == "ready"
 
 
 # ------------------------------------------------------------------------------------------ its life
@@ -271,7 +320,7 @@ def _build(h, run, where, env) -> tuple[pathlib.Path, str]:
     _git(h, new, ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-head-ok", "--no-recurse-submodules", "--no-auto-maintenance", checkout, f"{base}:{own}"],
          env, most, GIT_ALLOW_PROTOCOL="file")
     _git(h, new, ["read-tree", "-m", "-u", "HEAD"], env, most)
-    if _files(h, new, base, env) != (0, 0):
+    if _files(_entries(h, new, base, env)[0]) != (0, 0):
         raise WorktreeError("it did not become the commit of the claim")
     return new, f"{_identity(new, env)} {_content(new)}"
 

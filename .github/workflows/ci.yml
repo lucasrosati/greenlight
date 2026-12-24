@@ -97,7 +97,7 @@ jobs:
         group: [1, 2, 3]
         include:
           - group: 1
-            modules: test_bootstrap_cli test_canon test_discover test_groups test_leases test_paths test_policy test_providers test_registry_cli test_schema
+            modules: test_bootstrap_cli test_canon test_checkpoints test_discover test_groups test_leases test_paths test_policy test_providers test_registry_cli test_schema
           - group: 2
             modules: test_config_cli test_doctor test_onboarding test_tickets
           - group: 3

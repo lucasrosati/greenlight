@@ -1,0 +1,86 @@
+# Checkpoints and how a run goes on (B4)
+
+What a run had done at some moment, written down by the core, and what comes next after an interruption. The rules are in the spec: [Checkpoint Engine](spec/v1.md#9-checkpoint-engine). The contract is
+[`checkpoint.schema.json`](../schemas/v1/checkpoint.schema.json), which did not change.
+
+**Nothing uses it yet.** It is a part of the core (`checkpoints.py`, `resume.py`) that no command calls. It was built and tested with synthetic projects, repositories and providers.
+
+## What a checkpoint is, and what it is not
+
+| | A checkpoint of Greenlight | A session note (`/salvar`) |
+|---|---|---|
+| Who writes it | the core, by itself | an assistant, for a person |
+| About | one run of one ticket | what somebody worked on |
+| Where | the database in `$GREENLIGHT_HOME` | wherever that person keeps notes |
+| Form | the v1 contract: identifiers, digests, counts, words that the core knows | prose |
+| What decides on it | what a run does next, after it was compared with what is there | nothing in Greenlight, which neither reads nor writes one |
+
+**A checkpoint proves no approval, no verification and no merge.** `authorizes_transition` is always `false`. Nothing that decides on an approval, a claim, a lease or a release knows checkpoints. A run that goes on asks for the approvals of its claim again, and what an old checkpoint says about that time does not count.
+
+It is not a git commit either. Nothing is committed, staged, stashed or reset for it, and looking at a worktree changes nothing in it.
+
+## When one is written
+
+| Classification | When | In the same transaction |
+|---|---|---|
+| `IMPLEMENTED` | an attempt ended well **and** its work is on the branch of the run, committed or not | the end of the attempt, and the event |
+| `INTERRUPTED` | the process at work was gone, or late | the event |
+| `BLOCKED` | an approval of the claim could not be used | the event |
+
+- **The end of an implementation and its checkpoint are written together, or not at all.** So there is no moment in which work is known to be implemented and has no checkpoint, and no verification can come first. If the disk fails, the attempt has no end: the run is not closed and nothing goes on until it is written.
+- **That a provider says that it is done is not enough.** Without a change, or with the work on another branch, there is no checkpoint, and what comes next is another attempt.
+- An interruption is written down before anything else begins, also when somebody starts an attempt without asking what comes next.
+- The other classifications of the contract belong to steps that do not exist yet. One that says `VERIFIED` or `MERGED` is refused, whoever wrote it.
+- The same fact has one checkpoint: its `idempotency_key` names the attempt or the event of the claim. To write it again changes nothing.
+
+Each has its `checkpoint.written` event, as §9.2 wants. That is the only kind in the table `events` until the [Event Journal](spec/v1.md#8-event-journal) (B5).
+
+## What is in it
+
+The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them: nothing is verified yet), how each attempt ended, what the last one used, and who had the lease.
+
+**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were last found in force are columns of the same row. They have to be the ones of the claim.
+
+What is not committed is there as counts and two digests:
+
+- `untracked_sha256`: of the lines `<path> <sha256 of the content>`, sorted, of the files that are not in git and not ignored.
+- `diff_sha256`: of the lines `<path> <mode> <sha256 of the content>`, sorted, of the files that differ from the head or are staged (`- -` if one is gone), a zero byte, and what is staged as `git diff-index --cached --raw -z` says it. It is not the text of a patch, which two versions of git can write differently.
+
+So any other work has another digest, also if the head, the counts, the sizes and the dates are the same. A file that git ignores is in neither. A repository inside of the worktree has no digest: an attempt that leaves one did not end well.
+
+No name and no content of a file, no prompt, nothing that a provider printed and no value of the environment is in a checkpoint. The reason for a block can name anything, so it stays in the ledger, and the checkpoint has words of its own.
+
+## Reading them
+
+All checkpoints of a run are read together, and used only if everything adds up: the contract, the chain (each names the one before it), the event of each, the claim with its approvals, and the fact that it is about. An attempt that implemented the ticket has to have one. If anything does not add up, **none is used, also no older one**, and a person has to look.
+
+## How a run goes on
+
+`resume(run_id)` is for the process that has the lock of the project. In this order ([§9.4](spec/v1.md#94-resume-and-cognitive-checkpoints)):
+
+1. It reads the checkpoints. What does not add up stops here, before anything is written.
+2. It reconciles the lease, and proves that nothing is left of what the run started. What cannot be proved is for a person ([leases.md](leases.md)).
+3. It writes down how the last attempt ended, if nobody did, and the interruption.
+4. It asks for the approvals of the claim. If they cannot be used, the run is blocked for good.
+5. It compares the worktree with the checkpoint, and says what comes next:
+
+| Phase | `next` | When |
+|---|---|---|
+| `CLAIMED` | `prepare` | there is no worktree |
+| `IMPLEMENTING` | `implement`, and the number of the attempt | no attempt implemented the ticket, or somebody changed the work since then |
+| `IMPLEMENTED` | `verify` | the last attempt implemented it, and the work is exactly as its checkpoint says |
+| `FAILED` | `person` | another attempt would be needed, and the attempts or the budget are used up |
+| `BLOCKED` | `person` | an approval cannot be used |
+| none | none | the run is closed |
+
+**The same facts give the same step**, whoever asks, how often and when. No clock, no text and no name of a process is a fact here. `resume` starts nothing: it says what comes next.
+
+- **Nothing is done twice.** While the work is as its checkpoint says, another attempt is refused, also if it is asked for directly.
+- **A stale checkpoint proves nothing.** If anybody changed the work after it was written down, the implementation is that step again, as §9.4 says. What they changed stays, and the next attempt finds it there.
+- There are no effects outside of the host yet (branches, pull requests, comments). Their intent and confirmation come with the Journal, and `effects` is empty until then.
+
+## Limits
+
+- Whoever can write in the database can write a chain that adds up. A worker must not be able to: that is what [ADR-0009](adr/0009-controller-and-workers-are-separate-identities.md) and #47 are for. Even then such a chain gives no approval; it could make a run skip an implementation, and what would be verified is what is in the worktree.
+- An interruption is written down when the run goes on, and not when it happens: nobody is there then. Of two that followed each other with nothing in between, the last one has a checkpoint.
+- A run that was claimed by a version before B4 has no criteria on record, and cannot have a checkpoint. There is none outside of tests.

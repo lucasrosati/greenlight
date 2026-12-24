@@ -71,6 +71,7 @@ belongs to the test; every order of up to five events; and the whole way from th
 `test_worktrees.py` covers [worktrees.md](worktrees.md) with real repositories, whose operator has hooks and settings that leave a mark if they are used: what is made, who may, everything that makes a worktree stay, and a kill at the steps of making and of removing one.
 `test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
 parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
+`test_checkpoints.py` covers [checkpoints.md](checkpoints.md) with the same repositories and provider: every field of a checkpoint, every kind of change in a worktree, some thirty ways in which what is recorded can contradict itself, each step that can come next, and the core killed or without a disk before and after each write while a run is resumed.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
@@ -177,7 +178,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
 |---|---|---|---|---|
-| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 418 | 366 s, 409 s | 132 s, 138 s |
+| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), `test_checkpoints` (new), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 451 | 366 s, 409 s | 132 s, 138 s |
 | 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 411 s, 488 s | 151 s, 183 s |
 | 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 448 s, 495 s | 151 s, 175 s |
 

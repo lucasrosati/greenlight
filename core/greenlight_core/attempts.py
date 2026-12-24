@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import time
 
-from . import executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
+from . import checkpoints, executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
@@ -86,6 +86,12 @@ def _allowed(limits, provider, run_id, made) -> dict:
     return out
 
 
+def allowed(h, run) -> dict:
+    """What the next attempt of a run may use, by the configuration of its project. Exhausted if there is none left."""
+    rec = h.store.get(h.project_id)
+    return _allowed(rec["limits"], rec["agents"]["implementer"], run["run_id"], _made(h.store.db, "a.project_id = ? AND c.ticket_approval = ?", h.project_id, run["ticket_approval"]))
+
+
 def _space(h, worker):
     """Refuse when a disk that a session is expected to write on has no room for it."""
     for place in (h.store.path.parent, *statefiles.places(worker.env)):
@@ -151,7 +157,10 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
     if number != len(made) + 1:
         raise ValueError(f"the next attempt of {run_id} is number {len(made) + 1}")
     h.quiet(run_id)
-    return "ended", _session(h, h.at_work(run_id), number, prompt, prompt_hash, env)
+    run = h.at_work(run_id)
+    if made and checkpoints.implements(made[-1]) and checkpoints.holds(h, run, made, checkpoints.observed(h, run, env)):
+        raise registry.Conflict(f"attempt {len(made)} implemented it, and the work is as it was left: what comes next is to verify it")
+    return "ended", _session(h, run, number, prompt, prompt_hash, env)
 
 
 def _session(h, run, number, prompt, prompt_hash, env) -> dict:
@@ -163,7 +172,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     if worker is None:
         raise registry.RegistryError(f"this host has no worker for {provider}, the provider of this project; the owner has to set it up (spec §17). No other one is used")
     program = executables.given(provider, worker.program)
-    allowed = _allowed(rec["limits"], provider, run_id, _made(h.store.db, "a.project_id = ? AND c.ticket_approval = ?", h.project_id, run["ticket_approval"]))
+    limits = allowed(h, run)
     files = _place(h, run_id)
     for d in (files.parent.parent, files.parent, files):
         statefiles.directory(d)
@@ -171,15 +180,16 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     _room(h, run_id, env)
     files, mark = files / str(number), _mark(run_id, number)
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
-        commit = h.go_on(run_id)  # right before it: a session is an effect
+        checkpoints.noted(h, run_id, of(h.store.db, run_id), env)
+        commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
         _space(h, worker)  # all of that took its time
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before the attempt is recorded: when that is there and this is not, somebody took it away
         with h._tx():
             h.at_work(run_id)
-            h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *allowed.values(), ids.now()))
+            h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
         try:
-            _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(allowed)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
-                                   "timeout_s": allowed["timeout_s"], **_limits()})
+            _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
+                                   "timeout_s": limits["timeout_s"], **_limits()})
         finally:
             done = settle(h, run_id, env)
     return done
@@ -208,14 +218,18 @@ def _supervise(h, run_id, job):
 
 
 def settle(h, run_id, env) -> dict | None:
-    """Write down how the last attempt of a run ended, if that is not known yet. Refused until it is proved, or confirmed, that nothing is left of what it started. Returns the last attempt."""
+    """Write down how the last attempt of a run ended, if that is not known yet, and its checkpoint if it implemented the ticket: both, or neither. Refused until it is proved, or confirmed, that nothing is left of what it started. Returns the last attempt."""
     run, made = h.run(run_id), of(h.store.db, run_id)
     if not made or made[-1]["end"]:
         return made[-1] if made else None
     h.quiet(run_id)
-    outcome, result = _end(h, run, made[-1], env)
+    outcome, result, git = _end(h, run, made[-1], env)
+    checkpoints.of(h.store, run, made)  # what is there has to add up
     with h._tx():
         h.store.db.execute("INSERT INTO attempt_ends VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, made[-1]["number"], outcome, strictjson.dumps(result), ids.now()))
+        now = of(h.store.db, run_id)
+        if checkpoints.implements(now[-1]):
+            checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", git)
     return of(h.store.db, run_id)[-1]
 
 
@@ -234,9 +248,9 @@ def _told(files) -> dict | None:
     return None
 
 
-def _end(h, run, a, env) -> tuple[str, dict]:
-    """(its outcome, everything else there is to know). It is only "done" if everybody who can tell says so. Every text in it is one that is known here."""
-    provider, said, work = a["provider"], None, None
+def _end(h, run, a, env) -> tuple[str, dict, dict | None]:
+    """(its outcome, everything else there is to know, the `git` of a checkpoint if it is done). It is only "done" if everybody who can tell says so. Every text in it is one that is known here."""
+    provider, said, work, git = a["provider"], None, None, None
     end = _told(_place(h, run["run_id"]) / str(a["number"]))
     with contextlib.suppress(LookupError, TypeError, ValueError):
         said = providers.told(provider, end["said"])
@@ -257,7 +271,8 @@ def _end(h, run, a, env) -> tuple[str, dict]:
         outcome, reason = "failed", "it had a budget, and does not say what it used"
     try:
         work = worktrees.look(h, run, env)
+        git = worktrees.evidence(h, run, env) if outcome == "done" else None
     except worktrees.WorktreeError:  # why is for whoever looks there: it can name what the worker made
         outcome, reason = ("failed", "its worktree cannot be used") if outcome == "done" else (outcome, f"{reason}, and its worktree cannot be used")
     return outcome, {"reason": reason, "exit": end and end["exit"], "duration_ms": end and end["duration_ms"], "stopped": end and end["stopped"], "turns": said and said.turns,
-                     "usage": used, "over": over, "work": work, "printed": end and end["printed"]}
+                     "usage": used, "over": over, "work": work, "printed": end and end["printed"]}, git

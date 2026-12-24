@@ -392,12 +392,12 @@ class Attempt(Sessions):
             self.assertEqual(attempts._end(h, run, a, self.env)[1]["exit"], -15)
             for bad in ({**its, "why": self.SECRET}, {**its, "more": 1}, {**its, "exit": "0"}, {**its, "printed": {"out": 0, "err": self.SECRET}}, {**its, "duration_ms": -1}, [], None):
                 end.write_text(json.dumps(bad))
-                outcome, said = attempts._end(h, run, a, self.env)
+                outcome, said, _ = attempts._end(h, run, a, self.env)
                 self.assertEqual((outcome, said["reason"], said["exit"], said["printed"]), ("interrupted", "nobody saw it end", None, None))
             for bad in ({**good, "reason": self.SECRET}, {**good, "session": "0b7c9d2e-0000-4000-8000-000000000001"}, {**good, "outcome": self.SECRET}, {**good, "turns": self.SECRET}, {**good, "turns": -1}, {**good, "usage": {**good["usage"], "model": self.SECRET}}, {**good, "more": 1}, [], self.SECRET,
                         {**good, "usage": {**good["usage"], "source": self.SECRET}}, {**good, "usage": {**good["usage"], "input_tokens": None}}, {**good, "usage": {**good["usage"], "provider": "codex"}}, {**good, "usage": {**good["usage"], "cost_usd": -1}}, {**good, "usage": {}}):
                 end.write_text(json.dumps({**its, "why": "exited", "exit": 0, "said": bad}))
-                outcome, said = attempts._end(h, run, a, self.env)
+                outcome, said, _ = attempts._end(h, run, a, self.env)
                 self.assertEqual((outcome, said["reason"], said["usage"]), ("failed", "what it printed is not an answer", providers.usage("claude")))
             end.write_text(json.dumps({**its, "why": "exited", "exit": 0, "said": good}))
             self.assertEqual((attempts._end(h, run, a, self.env)[0], attempts._end(h, run, a, self.env)[1]["usage"]), ("done", good["usage"]))
@@ -528,10 +528,10 @@ class Codex(Sessions):
 
     def test_the_same_with_the_other_provider(self):
         with self.working() as (h, run_id, _):
-            a = self.do(h, run_id, 1, self.says(codex(), "echo x > code/a.txt"))[1]
+            self.assertEqual(self.do(h, run_id, 1, self.says(claude()))[1]["end"]["outcome"], "failed")  # an answer of another provider is none
+            a = self.do(h, run_id, 2, self.says(codex(), "echo x > code/a.txt"))[1]
             self.assertEqual((a["provider"], a["end"]["outcome"], a["end"]["usage"]["input_tokens"], a["end"]["usage"]["cost_usd"], a["end"]["work"]["changed"]), ("codex", "done", 500, None, 1))
             self.assertEqual((self.worker_home / "argv").read_text().split("\n")[:-1], providers.ADAPTERS["codex"].argv({}))
-            self.assertEqual(self.do(h, run_id, 2, self.says(claude()))[1]["end"]["outcome"], "failed")  # an answer of another provider is none
 
     def test_a_budget_that_could_not_be_kept(self):
         """AC4: Codex does not say what it costs."""
@@ -1660,7 +1660,7 @@ class Record(Sessions):
                     h.release(self.run_id, "abandoned")
                 self.wrong = {"web": {"ticket": policy.digest(["another", n])}}
             if said >= 0:
-                self.assertEqual(said, 8)
+                self.assertEqual(said, 10)  # with the interruption that came before, written down first
                 self.assertGreater(n, said)
                 break
             n += 1

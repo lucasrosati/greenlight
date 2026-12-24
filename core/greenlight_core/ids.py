@@ -26,6 +26,10 @@ def new_run_id() -> str:
     return "run_" + _ulid_like()
 
 
+def new_checkpoint_id() -> str:
+    return "ckp_" + _ulid_like()
+
+
 def now() -> str:
     return lasting(0)[0]
 

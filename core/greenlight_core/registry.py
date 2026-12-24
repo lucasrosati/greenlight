@@ -212,8 +212,49 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   UNIQUE (run_id, session),
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
+# What the ticket of a claim has to fulfil (B4): every criterion is pending until a verification says otherwise
+"""CREATE TABLE IF NOT EXISTS claim_criteria (
+  seq        INTEGER PRIMARY KEY,
+  run_id     TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  criterion  TEXT NOT NULL,
+  UNIQUE (run_id, criterion),
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+# The events of schemas/v1/event.schema.json. Until the Event Journal (B5) there is one kind, checkpoint.written: a checkpoint and its event are one transaction (spec §9.2)
+"""CREATE TABLE IF NOT EXISTS events (
+  event_id        INTEGER PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  type            TEXT NOT NULL,
+  project_id      TEXT,
+  run_id          TEXT,
+  record_json     TEXT NOT NULL,
+  recorded_at     TEXT NOT NULL
+)""",
+# What a run had done at some moment (B4, checkpoints.py). The approvals are here because the contract of the record has no field for them
+"""CREATE TABLE IF NOT EXISTS checkpoints (
+  seq                    INTEGER PRIMARY KEY,
+  checkpoint_id          TEXT NOT NULL UNIQUE,
+  previous_checkpoint_id TEXT UNIQUE REFERENCES checkpoints(checkpoint_id),
+  event_id               INTEGER NOT NULL UNIQUE REFERENCES events(event_id),
+  run_id                 TEXT NOT NULL,
+  project_id             TEXT NOT NULL,
+  classification         TEXT NOT NULL,
+  project_approval       TEXT NOT NULL,
+  ticket_approval        TEXT NOT NULL,
+  ledger_commit          TEXT NOT NULL,  -- where both were last found in force
+  record_json            TEXT NOT NULL,
+  recorded_at            TEXT NOT NULL,
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+*(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
+  WHEN EXISTS (SELECT 1 FROM {t} WHERE {same})
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, same in (
+    ("claim_criteria", "run_id = NEW.run_id AND criterion = NEW.criterion OR seq = NEW.seq"), ("events", "idempotency_key = NEW.idempotency_key OR event_id = NEW.event_id"),
+    ("checkpoints", "checkpoint_id = NEW.checkpoint_id OR previous_checkpoint_id = NEW.previous_checkpoint_id OR event_id = NEW.event_id OR seq = NEW.seq"))),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations")
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations",
+                                                                     "claim_criteria", "events", "checkpoints")
   for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
