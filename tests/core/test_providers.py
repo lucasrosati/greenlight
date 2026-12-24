@@ -808,6 +808,13 @@ class Supervisor(unittest.TestCase):
         finally:
             child.communicate()
 
+    @unittest.skipIf(supervisor.LINUX, "there the session is in the same file as the rest")
+    def test_a_process_whose_session_is_not_said(self):
+        """macOS does not say it for a moment while a process changes its program. It is there all the same."""
+        with unittest.mock.patch.object(supervisor.os, "getsid", side_effect=ProcessLookupError):
+            now = supervisor.table()
+        self.assertEqual(now[os.getpid()][:2], (os.getppid(), 0))
+
     def test_a_mark(self):
         """It goes from a process to what it starts, whatever became of everybody between them."""
         def start(**env):
