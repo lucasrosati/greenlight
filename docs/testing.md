@@ -136,7 +136,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives ten checks, when a pull request is opened or reopened, and on every push to it or to `main` (none for a pull request with conflicts, until they are resolved):
+`.github/workflows/ci.yml` gives ten checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub starts none for a pull request with conflicts, or if the message of the last commit has `[skip ci]`; a required check is missing then, and that is no success.
 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|
@@ -186,7 +186,7 @@ Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 90
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),
   and says the new digest. Whoever changes the workflow looks at whether every job, step and test still runs, and then writes the digest into `tests/ci/check_core_groups.py`.
-- **The tests are in `tests/core/test_<name>.py`,** and the name is one that Python can import. `lint` fails for a test in any other file of `tests/` or `core/`, because unittest says nothing about a file that it does not find.
+- **The tests are in `tests/core/test_<name>.py`,** and the name is one that Python can import. `lint` fails for a test in any other file of `tests/`, of `core/`, or directly in the root, because unittest says nothing about a file that it does not find.
 - **Every `def test…` in the files of a group has to run, once.** `tests/ci/run_core_group.py` runs a group, and compares what is written with what began. unittest says nothing about a copy whose name was not changed, a class that is no test case, or a test that runs again in another class or file.
   A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it.
 - **A skipped test fails its group,** because unittest counts it as passed. A few have nothing to test on one of the systems. Those are named in `run_core_group.py`, and none is there for both systems. The same for a test that is expected to fail, or that ends the program, also with 0.

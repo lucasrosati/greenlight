@@ -78,7 +78,7 @@ class Groups(unittest.TestCase):
     def test_a_file_where_nobody_looks(self):
         """unittest does not go into a directory that is no package, nor into a file whose name is no name of a module, and says nothing about it."""
         test = "class T:\n    def test_it(self): ...\n"
-        lost = {"core/greenlight_core/leases.py": test, "core/test_here.py": test, "tests/ci/test_elsewhere.py": "", "tests/core/Test_upper.py": "", "tests/core/feature_test.py": test, "tests/core/new/test_here.py": "", "tests/core/new/test_there.py": "",
+        lost = {"core/greenlight_core/leases.py": test, "core/test_here.py": test, "test_root.py": "", "tests/ci/test_elsewhere.py": "", "tests/core/Test_upper.py": "", "tests/core/feature_test.py": test, "tests/core/new/test_here.py": "", "tests/core/new/test_there.py": "",
                 "tests/core/testNew.py": "", "tests/core/test_loud.PY": test, "tests/core/test_new-feature.py": "", "tests/core/test_short": test}
         fine = {"core/greenlight_core/intest.py": "", "tests/core/test_here.py": test, "tests/core/test_empty.py": "", "tests/core/new/helper.py": "", "tests/core/-k.py": "", "tests/core/notes.txt": "def test_it(): ...", "tests/core/__pycache__/test_here.cpython-314.pyc": ""}
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
