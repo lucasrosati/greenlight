@@ -169,7 +169,7 @@ core-macos (3)
 core-macos (4)
 ```
 
-- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: a fourth of the core suite runs only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 993 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -195,7 +195,7 @@ In those five runs there were three groups, and one took up to 618 s of 900 for 
   A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it.
 - **A skipped test fails its group,** because unittest counts it as passed. A few have nothing to test on one of the systems. Those are named in `run_core_group.py`, and none is there for both systems. The same for a test that is expected to fail, or that ends the program, also with 0.
 - When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes five sixths of its group. A new group is two new checks, and has to be required too.
-- GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has five. So a second run waits for the first one; the wait does not count in the limit of a job. A fifth group would wait inside its own run.
+- GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has five. What is more than five waits until one of them ends: the macOS jobs of a second run, and one job of the same run if there were a fifth group. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 
 ## Real-repo smoke
