@@ -206,9 +206,12 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             h.at_work(run_id)
             _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
-            if journal.phase_of(h.store.db, run_id) == "IMPLEMENTED":  # _not_again() saw that its work was changed, and nobody had asked what comes next
+            last = journal.phase_of(h.store.db, run_id)
+            if last == "IMPLEMENTED":  # _not_again() saw that its work was changed, and nobody had asked what comes next
                 worktrees.still(h, run, moment)
                 journal.moved(h.store, run, "IMPLEMENTING", journal.CHANGED)
+            elif last == "CLAIMED":  # its worktree is open here, and the event that said so is damaged
+                journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")
             journal.moved(h.store, run, "IMPLEMENTING", f"attempt {number} began", f"attempt-{number}")
         try:
             _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,

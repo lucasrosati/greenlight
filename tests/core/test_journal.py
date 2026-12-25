@@ -436,22 +436,26 @@ class Phases(Story):
 
     def test_every_other_transition_is_refused(self):
         """Whatever asks for it, and with whatever reason. Also when it is read: the core did not write that."""
-        reasons = {"it was claimed", "its worktree is ready", "attempt 1 began", "attempt 1 implemented it", self.CHANGED, self.RESTORED, self.LEFT, "an approval of the claim could not be used", "attempt 1 began again"}
-        run_id, allowed = ids.new_run_id(), 0
+        blocked, run_id = "an approval of the claim could not be used", ids.new_run_id()
+        allowed = {("READY", "CLAIMED", "it was claimed"), ("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "IMPLEMENTING", "attempt 1 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 1 implemented it"),
+                   ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED), ("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "FAILED", self.LEFT), ("FAILED", "IMPLEMENTED", self.RESTORED),
+                   ("CLAIMED", "BLOCKED", blocked), ("IMPLEMENTING", "BLOCKED", blocked), ("IMPLEMENTED", "BLOCKED", blocked), ("FAILED", "BLOCKED", blocked)}
+        self.assertEqual({(a, b) for a, b, _ in allowed}, set(journal.TRANSITIONS))
         with self.at("web") as h:
             run = h.claim(run_id, 12)[1]
             with self.nothing():
                 for a in journal.PHASES:
                     with unittest.mock.patch.object(journal, "phase_of", lambda *_: a):
                         for b in journal.PHASES:
-                            for reason in reasons:
-                                fine = (a, b) in journal.TRANSITIONS and journal.TRANSITIONS[a, b].fullmatch(reason) is not None
-                                allowed += fine
+                            for reason in {why for _, _, why in allowed} | {"attempt 1 began again"}:
+                                fine = (a, b, reason) in allowed
                                 self.assertEqual(journal._wrong("phase.transition", "phase.transition/1", {"from": a, "to": b, "reason": reason}) is None, fine, (a, b, reason))
                                 if not fine:
                                     with self.assertRaises(registry.LifecycleError, msg=(a, b, reason)), h.store.tx():
                                         journal.moved(h.store, run, b, reason)
-        self.assertEqual(allowed, len(journal.TRANSITIONS) + 1)  # each has one reason, and only IMPLEMENTING to IMPLEMENTED has two
+            self.sql("DROP TRIGGER events_no_update")
+            self.sql("UPDATE events SET record_json = replace(record_json, 'READY', 'MERGED') WHERE type = 'phase.transition'")
+            self.assertEqual([e["event"] for e in journal.read(h.store.db, VALIDATOR, run_id=run_id, kinds=["phase.transition"])], [None])
 
     def test_only_evidence_that_is_not_valid_any_more_takes_a_phase_back(self):
         """Not time, not a restart, not another process, and not that somebody asks again."""
@@ -479,6 +483,14 @@ class Phases(Story):
             (where / "code/a.txt").write_text("by hand\n")
             self.implement(h, run_id, "echo more > code/more.txt", number=2)
         self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "IMPLEMENTING", "attempt 2 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 2 implemented it")])
+
+    def test_an_attempt_although_the_event_of_its_worktree_is_damaged(self):
+        with self.working() as (h, run_id, _):
+            self.sql("DROP TRIGGER events_no_update")
+            self.sql("UPDATE events SET record_json = '{' WHERE type = 'phase.transition' AND record_json LIKE '%its worktree is ready%'")
+            first = self.last()
+            self.implement(h, run_id)
+        self.assertEqual(self.phases(after=first), [("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "IMPLEMENTING", "attempt 1 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 1 implemented it")])
 
     @contextlib.contextmanager
     def failed(self, attempts_=3):
@@ -619,7 +631,7 @@ class Phases(Story):
         """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
         said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
         self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
-                         {"attempts.py": {"CHANGED": 1, "moved": 3}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 1, "RESTORED": 2, "moved": 1}, "worktrees.py": {"moved": 1}})
+                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 1, "RESTORED": 2, "moved": 1}, "worktrees.py": {"moved": 1}})
 
     def test_nobody_comes_back_from_an_end(self):
         """Finished, abandoned or blocked for good: the work can be as it was, and the approvals good. Nothing is written of its phase any more."""

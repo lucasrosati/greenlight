@@ -141,6 +141,9 @@ test("when nothing is known, nothing is said to be observed", async ({ page, req
   await expect(figure("Tokens in").locator(".small")).toHaveText("no session in this period");
   await go(page, "usage?period=all");
   await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 2 sessions unknown");
+  await page.route("**/api/usage*", async (route) => { const r = await route.fetch(), d = await r.json(); Object.assign(d.total, { sessions: 1, open: 1, input_tokens: null, output_tokens: null, cost_usd: null, tokens_unknown: 0, cost_unknown: 0 }); await route.fulfill({ response: r, json: d }); });
+  await go(page, "usage?period=30d");
+  await expect(figure("Tokens in").locator(".small")).toHaveText("no session has ended yet");
 });
 
 test("the journal shows an event as it was written", async ({ page }) => {
