@@ -1,0 +1,167 @@
+"""What happened on this host, in the order in which the core wrote it down (B5; spec v1 §8; docs/journal.md).
+
+An event is added in the transaction of the operation that it tells of, so there is never one of them without the other. Events are only added, their ids only grow, and
+an id is the cursor of whoever reads on from there. Nothing in the core decides anything by them.
+
+What an event can say is closed. Each type that is written has a payload with exactly these keys, and each value is a number, an identifier or a word that is known here.
+So no reason of the ledger, no path, no name of a user and nothing that a person or a provider wrote can get in, whoever passes it on.
+"""
+from __future__ import annotations
+
+import re
+
+from . import ids, providers, registry, strictjson
+
+PHASES = ("DRAFT", "READY", "CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "REVIEWING", "PR_OPEN", "CI_PENDING", "GATE_PENDING", "HUMAN_REVIEW", "MERGE_ELIGIBLE", "MERGED", "RETRO", "DONE", "BLOCKED", "FAILED")
+LIFECYCLES = ("DISCOVERED", "ONBOARDING", "REGISTERED", "READY", "BLOCKED", "PAUSED", "ARCHIVED")
+ONBOARDING = ("none", "planned", "applied", "verified")
+QUALITIES = ("observed", "estimated", "unknown")
+PROVIDERS = ("claude", "codex")
+OUTCOMES = ("done", "failed", "timed-out", "over-budget", "interrupted")
+
+
+def _words(*known):
+    return re.compile("|".join(map(re.escape, known)))
+
+
+HASH, COMMIT, TIME = (re.compile(p) for p in (r"sha256:[0-9a-f]{64}", r"[0-9a-f]{40}(?:[0-9a-f]{24})?", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"))
+_COUNT, _MONEY, _TRUTH, _MODEL = object(), object(), object(), object()
+_REVISION = "registry.revision/1", {"revision": _COUNT, "lifecycle": _words(*LIFECYCLES), "onboarding": _words(*ONBOARDING), "configuration": (HASH, None)}
+# {type: (its payload contract, {key: what its value can be})}. A type that is not here has no contract yet, and is not written (spec §8)
+PAYLOADS = {
+    **dict.fromkeys(("registry.registered", "registry.updated", "registry.lifecycle", "onboarding.planned", "onboarding.applied", "onboarding.verified"), _REVISION),
+    "run.started": ("run.started/1", {"base_commit": COMMIT}),
+    "run.finished": ("run.finished/1", {"outcome": _words("finished", "abandoned")}),
+    "phase.transition": ("phase.transition/1", {"from": _words(*PHASES), "to": _words(*PHASES), "reason": re.compile(
+        r"it was claimed|its worktree is ready|there is no worktree|attempt \d+ (?:began|implemented it)|its work (?:was changed after|is as) it was written down|no attempt is left|an approval of the claim could not be used")}),
+    "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "INTERRUPTED", "BLOCKED")}),
+    "lease.acquired": ("lease.acquired/1", {"expires_at": TIME, "resumed": _TRUTH}),
+    "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
+    "lease.released": ("lease.released/1", {}),
+    "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "provider": _words(*PROVIDERS), "outcome": _words(*OUTCOMES), "duration_ms": (_COUNT, None), "model": (_MODEL, None), "quality": _words(*QUALITIES), "input_tokens": (_COUNT, None),
+                                            "output_tokens": (_COUNT, None), "source": (_words(*(s for s, _ in providers._SOURCES.values())), None), "cost_quality": _words(*QUALITIES), "cost_usd": (_MONEY, None), "cost_source": (_words(*(c for _, c in providers._SOURCES.values() if c)), None)}),
+    "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
+}
+_SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
+
+
+def _fits(value, rule) -> bool:
+    if isinstance(rule, tuple):
+        return any(value is None if r is None else _fits(value, r) for r in rule)
+    if rule is _TRUTH:
+        return isinstance(value, bool)
+    if rule is _COUNT:
+        return strictjson.fits(value, int) and 0 <= value < 2 ** 53
+    if rule is _MONEY:
+        return strictjson.fits(value, (int, float)) and value >= 0
+    return isinstance(value, str) and (providers._models(value) is not None if rule is _MODEL else rule.fullmatch(value) is not None)
+
+
+def _wrong(kind, schema, payload) -> str | None:
+    """Why this is not the payload of that type, without repeating anything of it."""
+    if kind not in PAYLOADS:
+        return "its type has no payload contract yet"
+    named, shape = PAYLOADS[kind]
+    if schema != named or not isinstance(payload, dict) or payload.keys() != shape.keys():
+        return f"its payload does not have the keys of {named}"
+    return next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
+
+
+# ------------------------------------------------------------------------------------------ what is written
+def key(project_id, run_id, kind, fact) -> str:
+    return f"{project_id}:{run_id or '-'}:{kind}:{fact}"
+
+
+def following(db) -> int:
+    """The id of the next event. Inside of a transaction, nobody else gets it."""
+    return db.execute("SELECT coalesce(max(event_id), 0) + 1 FROM events").fetchone()[0]
+
+
+def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=None) -> dict:
+    """The event itself, as schemas/v1/event.schema.json wants it."""
+    bad = kind == "registry.lifecycle" and payload.get("lifecycle") == "BLOCKED" or kind == "phase.transition" and payload.get("to") in ("BLOCKED", "FAILED")
+    run_id = run and run["run_id"]
+    return {"schema_version": 1, "event_id": event_id, "idempotency_key": key(project_id, run_id, kind, fact), "type": kind, "occurred_at": at, "recorded_at": at, "project_id": project_id, "repo": repo, "run_id": run_id,
+            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else _SEVERITY.get(kind, "info"),
+            "payload_schema": PAYLOADS[kind][0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
+
+
+def _repo(db, project_id) -> str:
+    """From the first record of the project. What it is called never changes, and nobody can change that record: an event can also be written of a project whose record is damaged now."""
+    row = db.execute("SELECT record_json FROM project_revisions WHERE project_id = ? ORDER BY revision LIMIT 1", (project_id,)).fetchone()
+    try:
+        return strictjson.loads(row[0])["repo"]["canonical_remote"]
+    except (LookupError, TypeError, ValueError):
+        raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of") from None
+
+
+def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None) -> dict:
+    """Add an event in the transaction of what it tells of, and return it; or the one that is there, if this fact has been told before.
+
+    `fact` says which one it is among those of its type and its run (or project), for example the number of a row of the ledger. `phase` is the one of the run, and the last one recorded if it is not said.
+    """
+    db = store.db
+    if not db.in_transaction:
+        raise RuntimeError("an event is written in the transaction of what it tells of")
+    if run and phase is None:
+        phase = phase_of(db, run["run_id"])
+    new = event(kind, payload, following(db), at or ids.now(), project_id, _repo(db, project_id), fact, run, phase)
+    wrong = _wrong(kind, new["payload_schema"], payload) or (None if re.fullmatch(r"[!-~]+", fact) else "it does not say which fact it is about")
+    if wrong:
+        raise ValueError(f"an event {kind if kind in PAYLOADS else 'of another type'} cannot be written: {wrong}")
+    there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (new["idempotency_key"],)).fetchone()
+    if there:
+        first, when = strictjson.loads(there[0]), ("event_id", "occurred_at", "recorded_at")
+        if {k: v for k, v in first.items() if k not in when} != {k: v for k, v in new.items() if k not in when}:
+            raise registry.Conflict(f"another event was written as {new['idempotency_key']}")
+        return first
+    errors = store.validator.errors("event", new)
+    if errors:
+        raise registry.InconsistentRecord(f"an event {kind} cannot be written as the contract says ({errors[0].partition(':')[0]})")
+    db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", (*(new[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id")), strictjson.dumps(new), new["recorded_at"]))
+    return new
+
+
+def phase_of(db, run_id) -> str | None:
+    """The last phase of a run that was recorded, or None: it was claimed before there was a Journal."""
+    last = db.execute("SELECT record_json FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone()
+    return last and strictjson.loads(last[0])["payload"]["to"]
+
+
+def moved(store, run, to, reason, fact=None):
+    """A run is in another phase now. Without a `fact` of its own this is what was found, and is only written if it is another one than the last."""
+    before = phase_of(store.db, run["run_id"])
+    if fact is None:
+        if before == to:
+            return
+        fact = f"found-{following(store.db)}"
+    append(store, "phase.transition", {"from": before or ("READY" if to == "CLAIMED" else "CLAIMED"), "to": to, "reason": reason}, run["project_id"], fact, run, to)
+
+
+# ------------------------------------------------------------------------------------------ what is read
+def name(db) -> str | None:
+    """Which journal this is: a cursor is of one of them, and says nothing in another."""
+    row = db.execute("SELECT value FROM meta WHERE key = 'journal_id'").fetchone()
+    return row and row[0]
+
+
+def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None) -> list[dict]:
+    """[{event_id, project_id, event}] in the order of their ids, or the newest first. `event` is None for one that is damaged: it hides none of the others, and nothing of it is told."""
+    where, args = ["event_id > ?"], [after]
+    for condition, value in (("event_id < ?", before), ("project_id = ?", project_id), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
+        if value is not None:
+            where.append(condition)
+            args.append(value)
+    if kinds is not None:
+        where.append(f"type IN ({', '.join('?' * len(kinds))})")
+        args += kinds
+    out = []
+    for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)):
+        try:
+            e = strictjson.loads(row[6])
+            whole = not validator.errors("event", e) and not _wrong(e["type"], e["payload_schema"], e["payload"]) and row[:6] == tuple(e[k] for k in ("event_id", "project_id", "idempotency_key", "type", "run_id", "recorded_at")) \
+                and e["idempotency_key"].startswith(key(e["project_id"] or "host", e["run_id"], e["type"], ""))
+        except (LookupError, TypeError, ValueError):
+            whole = False
+        out.append({"event_id": row[0], "project_id": row[1], "event": e if whole else None})
+    return out

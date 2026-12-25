@@ -10,8 +10,7 @@ This is the operational record of one run. The notes that a person's assistant k
 """
 from __future__ import annotations
 
-
-from . import ids, leases, registry, strictjson, worktrees
+from . import ids, journal, leases, registry, strictjson, worktrees
 
 NOT_RUN = dict.fromkeys(("verification", "review", "ci", "eval", "risk"), "not_run")  # there is no step yet that could say anything else
 WRITTEN = {"IMPLEMENTED": "verify the work of attempt {}", "INTERRUPTED": "resume the run", "BLOCKED": "a person has to abandon the run: it does not go on"}  # what comes next. The other classifications of the contract have no step yet
@@ -32,7 +31,7 @@ def _stopped(a) -> bool:
 
 # ------------------------------------------------------------------------------------------ what is there
 def _key(run, classification, fact) -> str:
-    return f"{run['project_id']}:{run['run_id']}:checkpoint.written:{classification}-{fact}"
+    return journal.key(run["project_id"], run["run_id"], "checkpoint.written", f"{classification}-{fact}")
 
 
 def _facts(run, made) -> dict:
@@ -47,11 +46,11 @@ def of(store, run, made) -> list[dict]:
     def wrong(what):
         return registry.InconsistentRecord(f"the checkpoints of {run['run_id']} do not add up: {what}")
     rows, events = ({}, {})
-    for table, into in (("checkpoints", rows), ("events", events)):
-        found = store.db.execute(f"SELECT * FROM {table} WHERE run_id = ? ORDER BY event_id", (run["run_id"],))
+    for table, its, into in (("checkpoints", "", rows), ("events", " AND type = 'checkpoint.written'", events)):  # a run has many other events
+        found = store.db.execute(f"SELECT * FROM {table} WHERE run_id = ?{its} ORDER BY event_id", (run["run_id"],))
         names = [c[0] for c in found.description]
         into.update((r["event_id"], r) for r in (dict(zip(names, row)) for row in found))
-    facts, out, repo = _facts(run, made), [], store.get(run["project_id"])["repo"]["canonical_remote"]
+    facts, out, repo, before = _facts(run, made), [], store.get(run["project_id"])["repo"]["canonical_remote"], []
     if rows.keys() != events.keys():
         raise wrong("one of them has no event, or an event has no checkpoint")
     for n, row in rows.items():
@@ -72,6 +71,9 @@ def of(store, run, made) -> list[dict]:
                 or (ck["git"]["branch"], ck["git"]["worktree_id"], ck["git"]["base_sha"]) != (worktrees.branch(run), worktrees.path(store, run).name, run["base_commit"]) \
                 or (row["project_id"], row["project_approval"], row["ticket_approval"]) != tuple(run[k] for k in ("project_id", "project_approval", "ticket_approval")):
             raise wrong("one of them is not of this claim, or does not follow the one before it")
+        least, before = len(before), made[:len(ck["work"]["done"])]  # the attempts that had ended then: all of them up to the one that it is about, and no fewer than the one before it says
+        if ck["work"]["done"] != _done(before) or len(before) < least or len(before) != (fact[1] or len(before)) or ck["attempt"] != (len(before) or 1) or row["ledger_commit"] != (before[-1] if before else run)["ledger_commit"]:
+            raise wrong("one of them says something else of the attempts before it, or of where the approvals were found")
         if event != _event(ck) or any(events[n][k] != event[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id", "recorded_at")):
             raise wrong("an event says something else than its checkpoint")
         out.append(ck)
@@ -81,10 +83,16 @@ def of(store, run, made) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------ what is written
+def _told(ck) -> dict:
+    return {k: ck[k] for k in ("checkpoint_id", "classification")}
+
+
 def _event(ck) -> dict:
-    return {"schema_version": 1, "event_id": ck["event_id"], "idempotency_key": ck["idempotency_key"], "type": "checkpoint.written", "occurred_at": ck["created_at"], "recorded_at": ck["created_at"],
-            **{k: ck[k] for k in ("project_id", "repo", "run_id", "ticket", "phase")}, "source": ck["provenance"], "severity": "info", "payload_schema": "checkpoint.written/1",
-            "payload": {k: ck[k] for k in ("checkpoint_id", "classification")}, "sanitized": True}
+    return journal.event("checkpoint.written", _told(ck), ck["event_id"], ck["created_at"], ck["project_id"], ck["repo"], ck["idempotency_key"].rpartition(":")[2], {"run_id": ck["run_id"], **ck["ticket"]}, ck["phase"])
+
+
+def _done(made) -> list[str]:
+    return [f"attempt {a['number']}: {a['end'] and a['end']['outcome']}" for a in made]
 
 
 def write(h, run, made, classification, fact, phase, proof):
@@ -94,17 +102,15 @@ def write(h, run, made, classification, fact, phase, proof):
     number, criteria = made[-1]["number"] if made else 1, [c for (c,) in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))]
     if not criteria:
         raise registry.InconsistentRecord(f"{run['run_id']} has no acceptance criteria on record, so no checkpoint can say which are pending")
-    ck = {"schema_version": 1, "checkpoint_id": ids.new_checkpoint_id(), "previous_checkpoint_id": last and last[0], "event_id": db.execute("SELECT coalesce(max(event_id), 0) + 1 FROM events").fetchone()[0],
+    ck = {"schema_version": 1, "checkpoint_id": ids.new_checkpoint_id(), "previous_checkpoint_id": last and last[0], "event_id": journal.following(db),
           "idempotency_key": _key(run, classification, fact), "project_id": run["project_id"], "repo": rec["repo"]["canonical_remote"], "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]},
           "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": proof.git,
-          "work": {"done": [f"attempt {a['number']}: {a['end']['outcome']}" for a in made], "pending_criteria": criteria,
+          "work": {"done": _done(made), "pending_criteria": criteria,
                    "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None]},
           "gates": NOT_RUN, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if classification == "BLOCKED" else [], "next_action": WRITTEN[classification].format(number),
           "lease": {k: run["lease"] and run["lease"][its] for k, its in (("holder_pid", "pid"), ("expires_at", "expires_at"))}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
-    event = _event(ck)
     h.store.validator.check("checkpoint", ck)
-    h.store.validator.check("event", event)
-    db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", (*(event[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id")), strictjson.dumps(event), now))
+    journal.append(h.store, "checkpoint.written", _told(ck), run["project_id"], f"{classification}-{fact}", run, phase, now)
     db.execute("INSERT INTO checkpoints VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                (*(ck[k] for k in ("checkpoint_id", "previous_checkpoint_id", "event_id", "run_id", "project_id", "classification")), run["project_approval"], run["ticket_approval"],
                 made[-1]["ledger_commit"] if made else run["ledger_commit"], proof.fingerprint, strictjson.dumps(ck), now))

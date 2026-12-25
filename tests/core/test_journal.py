@@ -1,0 +1,383 @@
+"""B5: what happened, in the order in which the core wrote it down (spec v1 §8; #54; docs/journal.md).
+
+The projects, the runs and the provider are the synthetic ones of the other modules, and the operations are the real ones.
+"""
+import contextlib
+import json
+import os
+import re
+import sqlite3
+import unittest
+import unittest.mock
+
+from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, worktrees
+from test_checkpoints import WORK, Runs
+from test_integrity import VALIDATOR
+from test_leases import ALIASES, START, Host, stamp
+
+HASH = "sha256:" + "a" * 64
+RUN = {"run_id": "run_" + "0" * 26, "issue": 12, "spec_hash": HASH}
+
+
+class Events(Host):
+    def told(self, alias="web", after=0, **which):
+        """[(type, phase, payload)] of a project."""
+        with self.store() as s:
+            found = journal.read(s.db, VALIDATOR, after=after, project_id=self.ids[alias], limit=1000, **which)
+        self.assertEqual([e for e in found if e["event"] is None], [])
+        return [(e["event"]["type"], e["event"]["phase"], e["event"]["payload"]) for e in found]
+
+    def last(self):
+        return self.sql("SELECT coalesce(max(event_id), 0) FROM events")[0][0]
+
+    def add(self, s, kind="registry.updated", payload=None, fact="revision-9", alias="web", **more):
+        with s.tx():
+            return journal.append(s, kind, {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None} if payload is None else payload, self.ids[alias], fact, **more)
+
+
+class Append(Events):
+    def test_ids_only_grow_and_the_same_event_twice_is_the_first(self):
+        """AC2."""
+        with self.store() as s:
+            last = self.last()
+            one, two = self.add(s), self.add(s, fact="revision-10")
+            self.assertEqual([one["event_id"], two["event_id"]], [last + 1, last + 2])
+            self.clock += 60
+            with self.nothing():
+                self.assertEqual(self.add(s), one)  # with the time of the first
+            self.assertEqual(self.add(s, fact="revision-11")["event_id"], last + 3)
+            self.assertEqual(one, {"schema_version": 1, "event_id": last + 1, "idempotency_key": f"{self.ids['web']}:-:registry.updated:revision-9", "type": "registry.updated", "occurred_at": stamp(START), "recorded_at": stamp(START),
+                                   "project_id": self.ids["web"], "repo": "github.com/synthetic/web", "run_id": None, "ticket": None, "phase": None, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "info",
+                                   "payload_schema": "registry.revision/1", "payload": {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, "sanitized": True})
+            self.assertEqual(VALIDATOR.errors("event", one), [])
+
+    def test_the_same_key_for_something_else(self):
+        """It would be lost without a word."""
+        with self.store() as s:
+            self.add(s)
+            with self.nothing(), self.assertRaisesRegex(registry.Conflict, "another event"):
+                self.add(s, payload={"revision": 9, "lifecycle": "BLOCKED", "onboarding": "none", "configuration": None})
+
+    def test_only_with_what_it_tells_of(self):
+        """AC1: not on its own, and gone if that did not happen."""
+        with self.store() as s, self.nothing():
+            with self.assertRaisesRegex(RuntimeError, "in the transaction"):
+                journal.append(s, "run.finished", {"outcome": "finished"}, self.ids["web"], "x")
+            with self.assertRaises(KeyboardInterrupt), s.tx():
+                journal.append(s, "registry.updated", {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, self.ids["web"], "x")
+                raise KeyboardInterrupt
+
+    def test_only_what_is_known(self):
+        """AC3: whatever somebody passes on by mistake, there is no place in an event where a text could go."""
+        good = {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}
+        usage = {"attempt": 1, "provider": "codex", "outcome": "done", "duration_ms": 5, "model": None, "quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_quality": "unknown", "cost_usd": None, "cost_source": None}
+        with self.store() as s:
+            self.add(s, "usage.observed", usage, fact="fine")
+            for what, kind, payload in (
+                    ("a type that nobody writes yet", "gate.decision", {}), ("a type that is none", "x", {}), ("a key more", "registry.updated", {**good, "reason": "x"}), ("a key less", "registry.updated", {"revision": 9}),
+                    ("a secret", "registry.updated", {**good, "token": "sk-ant-x"}), ("a key with a control character", "registry.updated", {**good, "to\nken": 1}), ("a path", "registry.updated", {**good, "lifecycle": "/home/somebody"}), ("a line more", "registry.updated", {**good, "lifecycle": "REGISTERED\n"}),
+                    ("a truth for a number", "registry.updated", {**good, "revision": True}), ("less than nothing", "registry.updated", {**good, "revision": -1}), ("a part of a number", "registry.updated", {**good, "revision": 1.5}), ("a list", "registry.updated", {**good, "onboarding": ["none"]}),
+                    ("another model", "usage.observed", {**usage, "model": "canary-1"}), ("another source", "usage.observed", {**usage, "source": "somebody"}), ("a cost that is no number", "usage.observed", {**usage, "cost_usd": "1"}), ("less than no cost", "usage.observed", {**usage, "cost_usd": -1}),
+                    ("a reason of somebody", "phase.transition", {"from": "READY", "to": "CLAIMED", "reason": "because of canary"}), ("a phase that is none", "phase.transition", {"from": "READY", "to": "X", "reason": "claimed"})):
+                with self.subTest(what), self.nothing(), self.assertRaises(ValueError) as e:
+                    self.add(s, kind, payload, fact="wrong")
+                for word in ("canary", "somebody", "sk-ant"):
+                    self.assertNotIn(word, str(e.exception))
+            for fact in ("with a space", "a\nb", ""):
+                with self.subTest(fact=fact), self.nothing(), self.assertRaises(ValueError):
+                    self.add(s, fact=fact)
+
+    def test_what_the_contracts_say(self):
+        """The words of the core are those of the contracts, and each type that is written has a payload of its own."""
+        types = VALIDATOR.schemas["event"]["properties"]["type"]["enum"]
+        self.assertEqual(set(types) - set(journal.PAYLOADS), {"lease.renewed", "effect.intent", "effect.confirmed", "effect.failed", "resource.observed", "gate.decision", "runner.heartbeat"})  # docs/journal.md says why
+        self.assertLessEqual(set(journal.PAYLOADS), set(types))
+        common = VALIDATOR.schemas["common"]["$defs"]
+        for words, theirs in ((journal.PHASES, common["ticket_state"]["enum"]), (journal.LIFECYCLES, common["project_lifecycle"]["enum"]), (journal.ONBOARDING, VALIDATOR.schemas["project"]["properties"]["onboarding"]["properties"]["state"]["enum"]),
+                              (journal.QUALITIES, common["usage_quality"]["enum"])):
+            self.assertEqual(sorted(words), sorted(theirs))
+        self.assertEqual({p for p in providers.ADAPTERS}, set(journal.PROVIDERS))
+        with self.store() as s:  # what an adapter can say of its usage, the Journal can too
+            for n, u in enumerate((providers.usage("claude", "claude-opus-5-6", (1, 2), 0.5), providers.usage("codex", None, (1, 2)), providers.usage("claude"), providers.usage("claude", None, None, 0))):
+                self.add(s, "usage.observed", {"attempt": 1, "outcome": "done", "duration_ms": None, **u}, fact=f"u{n}")
+
+    def test_of_its_own_project(self):
+        """AC4: by the core, and by the database if the core were wrong."""
+        run_id = self.claimed("api")
+        with self.store() as s:
+            for whose, run in (("web", {**RUN, "run_id": run_id}), ("web", RUN)):
+                with self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "of its own project"):
+                    self.add(s, "run.finished", {"outcome": "finished"}, alias=whose, run=run, fact="x")
+            self.ids["none"] = ids.new_project_id()
+            with self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "no project"):
+                self.add(s, alias="none")
+        row = self.sql("SELECT * FROM events WHERE run_id = ? LIMIT 1", run_id)[0]
+        for what, new in (("another project", (999, "k", row[2], self.ids["web"], *row[4:])), ("a project that is not there", (999, "k", row[2], ids.new_project_id(), None, *row[5:])), ("a run and no project", (999, "k", row[2], None, *row[4:]))):
+            with self.subTest(what), self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "of its own project"):
+                self.sql("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", *new)
+
+    def test_append_only(self):
+        """AC2: also an id between two others."""
+        with self.store() as s:
+            self.add(s)
+        for change in ("UPDATE events SET recorded_at = 'x'", "DELETE FROM events", "INSERT OR REPLACE INTO events SELECT * FROM events", "INSERT INTO events SELECT 0, 'k', type, project_id, run_id, record_json, recorded_at FROM events LIMIT 1",
+                       "INSERT INTO events SELECT max(event_id), 'k', type, project_id, run_id, record_json, recorded_at FROM events"):
+            with self.subTest(change), self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                self.sql(change)
+
+    def test_many_at_once(self):
+        """AC2: real processes that write in the Journal at the same time. No id is lost, given twice or out of order."""
+        first, pids = self.last(), []
+        gate, opens = os.pipe()
+        for n in range(6):
+            pid = os.fork()
+            if pid == 0:
+                code = 1
+                try:
+                    os.close(opens)
+                    os.read(gate, 1)
+                    with self.store() as s:
+                        for k in range(10):
+                            self.add(s, fact=f"p{n}-{k}", alias=ALIASES[n % 3])
+                            self.add(s, fact=f"all-{k}", alias="web")  # the same one, of everybody
+                    code = 0
+                finally:
+                    os._exit(code)
+            pids.append(pid)
+        os.close(gate)
+        os.close(opens)
+        self.assertEqual([os.waitpid(p, 0)[1] for p in pids], [0] * 6)
+        rows = self.sql("SELECT event_id, idempotency_key FROM events WHERE event_id > ? ORDER BY event_id", first)
+        self.assertEqual(([i for i, _ in rows], len({k for _, k in rows})), (list(range(first + 1, first + 71)), 70))
+
+
+class Told(Runs, Events):
+    """AC1: what each operation of the core writes, and that it is one with it."""
+
+    PLANNED = {"revision": 2, "lifecycle": "REGISTERED", "onboarding": "none"}
+
+    def phases(self, alias="web", after=0):
+        return [(p["from"], p["to"], p["reason"]) for k, _, p in self.told(alias, after) if k == "phase.transition"]
+
+    def kinds(self, after=0, alias="web"):
+        return [k for k, _, _ in self.told(alias, after)]
+
+    def test_a_project(self):
+        """One event for each revision of a record, and none without one."""
+        with self.store() as s:
+            rec = s.get("web")
+            before = {"revision": 1, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}
+            now = {**before, "revision": 2, "configuration": rec["config"]["effective_config_hash"]}
+            self.assertEqual(self.told(), [("registry.registered", None, before), ("registry.updated", None, now)])
+            with self.only("web"):
+                s.record_doctor(rec, [])
+                s.record_doctor(s.get("web"), ["the reason names /home/canary"])
+                with s.tx():
+                    s._onboarding(s.get("web"), "planned", HASH, "x")
+                    s._onboarding(s.get("web"), "applied", HASH, "x")
+                    s._onboarding(s.get("web"), "verified", HASH, "x")
+                    s._onboarding(s.get("web"), "applied", HASH, "x")  # what was verified is not any more
+                    s._onboarding(s.get("web"), "none", None, "x")
+            self.assertEqual([(k, p["revision"], p["lifecycle"], p["onboarding"]) for k, _, p in self.told()[2:]],
+                             [("registry.updated", 3, "REGISTERED", "none"), ("registry.lifecycle", 4, "BLOCKED", "none"), ("onboarding.planned", 5, "BLOCKED", "planned"), ("onboarding.applied", 6, "BLOCKED", "applied"),
+                              ("onboarding.verified", 7, "BLOCKED", "verified"), ("registry.updated", 8, "BLOCKED", "applied"), ("registry.updated", 9, "BLOCKED", "none")])
+            self.assertEqual(len(self.told()), s.get("web")["revision"])
+            self.assertNotIn("canary", repr(self.sql("SELECT * FROM events")))
+            with self.nothing():
+                s.apply_config("web", self.shipped(), None)
+
+    def test_a_run_that_ends_well(self):
+        first = self.last()
+        with self.only("web"), self.working() as (h, run_id, _):
+            end = self.implement(h, run_id)["end"]
+            h.beat(run_id)
+            h.release(run_id, "finished")
+            with self.nothing():
+                h.release(run_id, "finished")
+                h.claim(run_id, 12)
+        kept = self.sql("SELECT checkpoint_id FROM checkpoints")[0][0]
+        used = {k: end["usage"][k] for k in end["usage"]}
+        self.assertEqual(self.told(after=first), [
+            ("run.started", "CLAIMED", {"base_commit": self.bases["web"]}), ("lease.acquired", "CLAIMED", {"expires_at": stamp(START + leases.SECONDS), "resumed": False}),
+            ("phase.transition", "CLAIMED", {"from": "READY", "to": "CLAIMED", "reason": "it was claimed"}),
+            ("phase.transition", "IMPLEMENTING", {"from": "CLAIMED", "to": "IMPLEMENTING", "reason": "its worktree is ready"}),
+            ("phase.transition", "IMPLEMENTING", {"from": "IMPLEMENTING", "to": "IMPLEMENTING", "reason": "attempt 1 began"}),
+            ("usage.observed", "IMPLEMENTING", {"attempt": 1, "outcome": "done", "duration_ms": end["duration_ms"], **used}),
+            ("phase.transition", "IMPLEMENTED", {"from": "IMPLEMENTING", "to": "IMPLEMENTED", "reason": "attempt 1 implemented it"}),
+            ("checkpoint.written", "IMPLEMENTED", {"checkpoint_id": kept, "classification": "IMPLEMENTED"}),
+            ("lease.released", "IMPLEMENTED", {}), ("run.finished", "IMPLEMENTED", {"outcome": "finished"})])
+        for text, in self.sql("SELECT record_json FROM events WHERE run_id = ?", run_id):
+            event = json.loads(text)
+            self.assertEqual((VALIDATOR.errors("event", event), event["ticket"]["issue"], event["repo"]), ([], 12, "github.com/synthetic/web"))
+
+    def test_an_interruption(self):
+        run_id = self.crashed(None)
+        first = self.last()
+        self.assertEqual(self.told(after=first - 1), [("lease.expired", "IMPLEMENTING", {"why": "its holder is gone", "last_sign": stamp(START)})])
+        with self.at("web") as h:
+            self.next(h, run_id)
+            self.assertEqual(self.kinds(first), ["checkpoint.written", "lease.acquired"])
+            self.assertEqual(self.told(after=first)[1][2], {"expires_at": stamp(START + leases.SECONDS), "resumed": True})
+            with self.nothing():
+                self.next(h, run_id)
+            self.clock += leases.SECONDS
+            h.reconcile()
+            self.assertEqual(self.told(after=first)[-1][2], {"why": "it was late", "last_sign": stamp(START)})
+
+    def test_a_block(self):
+        """The reason can name anything, so the event has words of its own. That the approval has ended for good is one more."""
+        its = self.approval("ticket", "web", 12)
+        with self.working() as (h, run_id, _):
+            first = self.last()
+            self.wrong, self.over = {"web": {"ticket": ("failed", None)}}, {its: "revoked by canary"}
+            self.assertEqual(self.next(h, run_id)["next"], "person")
+            self.assertEqual([(k, w, p) for k, w, p in self.told(after=first) if k != "checkpoint.written"], [
+                ("github.observed", None, {"found": "an approval has ended", "approval": its}), ("phase.transition", "BLOCKED", {"from": "IMPLEMENTING", "to": "BLOCKED", "reason": "an approval of the claim could not be used"})])
+            with self.nothing():
+                self.next(h, run_id)
+            h.release(run_id, "abandoned")
+        self.assertEqual(self.told(after=first)[-1], ("run.finished", "BLOCKED", {"outcome": "abandoned"}))
+        self.assertNotRegex(repr(self.sql("SELECT * FROM events")), "canary|synthetic failed")
+
+    def test_an_attempt_that_fails(self):
+        with self.working() as (h, run_id, _):
+            first = self.last()
+            self.implement(h, run_id, "exit 3")
+            self.next(h, run_id)
+            self.implement(h, run_id, number=2)
+        self.assertEqual(self.phases(after=first), [("IMPLEMENTING", "IMPLEMENTING", "attempt 1 began"), ("IMPLEMENTING", "IMPLEMENTING", "attempt 2 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 2 implemented it")])
+        self.assertEqual([(p["attempt"], p["outcome"], p["quality"], p["input_tokens"]) for k, _, p in self.told(after=first) if k == "usage.observed"], [(1, "failed", "unknown", None), (2, "done", "observed", 2220)])  # and not 0
+
+    def test_the_phase_that_is_found_when_a_run_goes_on(self):
+        """As docs/checkpoints.md says it: work that somebody changed is implemented again, if there is an attempt left."""
+        with self.working() as (h, run_id, where):
+            for n in (1, 2):
+                self.implement(h, run_id, "exit 3", number=n)
+            self.implement(h, run_id, WORK, number=3)
+            first, work = self.last(), (where / "code/a.txt").read_text()
+            for text in ("by hand\n", work, "by hand\n"):
+                (where / "code/a.txt").write_text(text)
+                self.next(h, run_id)
+                with self.nothing():
+                    self.next(h, run_id)
+        self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "FAILED", "no attempt is left"), ("FAILED", "IMPLEMENTED", "its work is as it was written down"), ("IMPLEMENTED", "FAILED", "no attempt is left")])
+        self.reconcile()
+        run_id = self.crashed(alias="api")
+        first = self.last()
+        (self.place(run_id, "api") / "code/a.txt").write_text("by hand\n")
+        with self.at("api") as h:
+            self.next(h, run_id)
+        self.assertEqual(self.phases("api", first), [("IMPLEMENTED", "IMPLEMENTING", "its work was changed after it was written down")])
+
+    def test_both_or_neither(self):
+        """AC1: an operation whose event cannot be written did not happen."""
+        def operations():
+            with self.store() as s:
+                rec = s.get("web")
+                yield "a revision", lambda: s.record_doctor(rec, []), sqlite3.IntegrityError
+            with self.at("web") as h:
+                run_id = ids.new_run_id()
+                yield "a claim", lambda: h.claim(run_id, 12), sqlite3.IntegrityError
+                h.claim(run_id, 12)
+                yield "a worktree", lambda: worktrees.create(h, run_id, self.env), sqlite3.IntegrityError
+                worktrees.create(h, run_id, self.env)
+                yield "an attempt", lambda: self.implement(h, run_id), sqlite3.IntegrityError
+                self.implement(h, run_id)
+                yield "a release", lambda: h.release(run_id, "finished"), sqlite3.IntegrityError
+                self.clock += leases.SECONDS
+                yield "what is late", h.reconcile, sqlite3.IntegrityError
+                h.reconcile()
+                yield "going on", lambda: h.go_on(run_id), sqlite3.IntegrityError
+                self.wrong = {"web": {"ticket": ("failed", None)}}
+                yield "a block", lambda: h.go_on(run_id), sqlite3.IntegrityError
+        kept = ("events", "claims", "claim_events", "leases", "attempts", "attempt_ends", "checkpoints", "projects", "project_revisions")
+        for what, do, error in operations():
+            with self.subTest(what):
+                self.sql("CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no room'); END")
+                before = [self.sql(f"SELECT * FROM {t}") for t in kept]
+                with self.assertRaisesRegex(error, "no room"):
+                    do()
+                self.assertEqual([self.sql(f"SELECT * FROM {t}") for t in kept], before)
+                self.sql("DROP TRIGGER full")
+
+    def test_a_damaged_project_keeps_nobody_out(self):
+        """What it is called is read from its history, which nobody changes: its lease has to be let go of whatever became of its record."""
+        run_id = self.claimed("api")
+        self.sql("UPDATE projects SET record_json = '{', canonical_remote = '!' WHERE alias = 'api'")
+        self.assertEqual(self.reconcile()["api"], "interrupted")
+        self.assertEqual([(k, r) for k, r in self.sql("SELECT type, run_id FROM events ORDER BY event_id DESC LIMIT 1")], [("lease.expired", run_id)])
+
+
+class Read(Events):
+    def test_from_a_cursor(self):
+        with self.store() as s:
+            for n in range(5):
+                self.add(s, fact=f"n{n}", alias=ALIASES[n % 2])
+            every = journal.read(s.db, VALIDATOR, limit=1000)
+            self.assertEqual([e["event_id"] for e in every], list(range(1, self.last() + 1)))
+            cursor, seen = 0, []
+            while found := journal.read(s.db, VALIDATOR, after=cursor, limit=2):
+                self.assertLessEqual(len(found), 2)
+                seen, cursor = [*seen, *found], found[-1]["event_id"]
+            self.assertEqual(seen, every)
+            self.assertEqual(journal.read(s.db, VALIDATOR, limit=3, newest=True), every[:-4:-1])
+            self.assertEqual(journal.read(s.db, VALIDATOR, limit=2, newest=True, before=4), [every[2], every[1]])
+
+    def test_what_is_asked_for(self):
+        run_id = self.claimed("api")
+        self.clock += 100
+        other = self.claimed("tool") if self.reconcile() else None
+        with self.store() as s:
+            def found(**which):
+                return [e["event"] for e in journal.read(s.db, VALIDATOR, limit=1000, **which)]
+            self.assertEqual({e["project_id"] for e in found(project_id=self.ids["api"])}, {self.ids["api"]})
+            self.assertEqual({e["run_id"] for e in found(run_id=run_id)}, {run_id})
+            self.assertEqual({e["type"] for e in found(kinds=("run.started", "lease.expired"))}, {"run.started", "lease.expired"})
+            self.assertEqual({e["run_id"] for e in found(since=stamp(START + 100), kinds=("run.started",))}, {other})
+            self.assertEqual({e["run_id"] for e in found(until=stamp(START + 100), kinds=("run.started",))}, {run_id})
+            self.assertEqual(found(project_id="prj' OR 1=1 --"), [])
+
+    def test_what_is_damaged_hides_nobody_else(self):
+        """AC4: its number is told, and nothing of what it says."""
+        run_id = self.claimed("api")
+        n, text = self.sql("SELECT event_id, record_json FROM events WHERE run_id = ? AND type = 'run.started'", run_id)[0]
+        doc = json.loads(text)
+        for what, row in {"no JSON": {"record_json": "{canary"}, "a field more": {"record_json": json.dumps({**doc, "canary": 1})}, "another payload": {"record_json": json.dumps({**doc, "payload": {"base_commit": "canary"}})}, "another payload contract": {"record_json": json.dumps({**doc, "payload_schema": "canary/1"})},
+                          "another id": {"record_json": json.dumps({**doc, "event_id": n + 1})}, "another project": {"project_id": self.ids["web"]}, "another run": {"run_id": None}, "another type": {"type": "run.finished"}, "another time": {"recorded_at": stamp(START + 1)}, "another key": {"idempotency_key": "canary"},
+                          "a key of another project": {"idempotency_key": (key := f"{self.ids['web']}:{run_id}:run.started:1"), "record_json": json.dumps({**doc, "idempotency_key": key})}}.items():
+            with self.subTest(what), self.store() as s:  # to open it makes the triggers again
+                self.sql("DROP TRIGGER events_no_update")
+                whole = self.sql("SELECT * FROM events WHERE event_id = ?", n)[0]
+                self.sql(f"UPDATE events SET {', '.join(f'{c} = ?' for c in row)} WHERE event_id = {n}", *row.values())
+                found = journal.read(s.db, VALIDATOR, limit=1000)
+                self.assertEqual([e["event_id"] for e in found if e["event"] is None], [n])
+                self.assertEqual(len(found), self.last())
+                self.assertNotIn("canary", repr(found))
+                self.sql(f"UPDATE events SET idempotency_key = ?, type = ?, project_id = ?, run_id = ?, record_json = ?, recorded_at = ? WHERE event_id = {n}", *whole[1:])
+                self.assertEqual([e for e in journal.read(s.db, VALIDATOR, limit=1000) if e["event"] is None], [])
+
+    def test_each_journal_has_a_name(self):
+        """So that nobody goes on with the cursor of another one."""
+        with self.store() as s:
+            name = journal.name(s.db)
+        with self.store() as s:
+            self.assertEqual(journal.name(s.db), name)
+        self.assertRegex(name, "^[0-9a-f]{32}$")
+        with contextlib.closing(registry.Store(self.tmp / "other" / "greenlight.db", VALIDATOR)) as s:
+            self.assertNotEqual(journal.name(s.db), name)
+
+
+class Decides(unittest.TestCase):
+    def test_nothing_is_decided_by_it(self):
+        """Who writes in it only asks for the last phase of a run, to say where a transition began."""
+        import greenlight_core
+        import pathlib
+        code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(greenlight_core.__file__).parent.glob("*.py")}
+        used = {n: set(re.findall(r"\bjournal\.(\w+)\(", text)) for n, text in code.items() if n not in ("journal", "views", "dashboard")}
+        self.assertEqual({n: u for n, u in used.items() if u - {"append", "moved", "following", "event", "key", "name", "phase_of"}}, {})
+        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "worktrees"})
+
+
+del Runs, Host, attempts, checkpoints, policy  # what this is made of runs in its own module
+if __name__ == "__main__":
+    unittest.main()

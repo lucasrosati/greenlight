@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import time
 
-from . import checkpoints, executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
+from . import checkpoints, executables, ids, journal, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
@@ -202,6 +202,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             h.at_work(run_id)
             _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
+            journal.moved(h.store, run, "IMPLEMENTING", f"attempt {number} began", f"attempt-{number}")
         try:
             _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
                                    "timeout_s": limits["timeout_s"], **_limits()})
@@ -242,8 +243,10 @@ def settle(h, run_id, env) -> dict | None:
     checkpoints.of(h.store, run, made)  # what is there has to add up
     with h._tx():
         h.store.db.execute("INSERT INTO attempt_ends VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, made[-1]["number"], outcome, strictjson.dumps(result), ids.now()))
-        now = of(h.store.db, run_id)
+        now, number = of(h.store.db, run_id), made[-1]["number"]
+        journal.append(h.store, "usage.observed", {"attempt": number, "outcome": outcome, "duration_ms": result["duration_ms"], **result["usage"]}, h.project_id, f"attempt-{number}", run)
         if checkpoints.implements(now[-1]):
+            journal.moved(h.store, run, "IMPLEMENTED", f"attempt {number} implemented it", f"implemented-{number}")
             checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", proof)
     return of(h.store.db, run_id)[-1]
 

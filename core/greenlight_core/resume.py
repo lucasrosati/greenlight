@@ -6,7 +6,10 @@ No command uses this yet: nothing is eligible, and there is no step after the im
 """
 from __future__ import annotations
 
-from . import attempts, checkpoints, leases
+from . import attempts, checkpoints, journal, leases
+
+
+_FOUND = {"CLAIMED": "there is no worktree", "IMPLEMENTING": "its work was changed after it was written down", "IMPLEMENTED": "its work is as it was written down", "FAILED": "no attempt is left"}  # why it is another phase than the last one
 
 
 def resume(h, run_id, env) -> dict:
@@ -31,11 +34,15 @@ def resume(h, run_id, env) -> dict:
             checkpoints.going_on(h, run_id, env)  # the approvals of the claim, and no newer ones: a checkpoint is none
             run = h.run(run_id)
             phase, following, attempt, proof = checkpoints.stage(h, run, made, checkpoints.observed(h, run, env))
-            if following == "implement":
-                attempts.allowed(h, run)
+            try:
+                if following == "implement":
+                    attempts.allowed(h, run)
+            except attempts.Exhausted:
+                phase, following, attempt = "FAILED", "person", None
+            if journal.phase_of(h.store.db, run_id) != phase:
+                with h._tx():
+                    journal.moved(h.store, run, phase, _FOUND[phase])
             return said(phase, following, attempt, proof)
         except leases.Blocked:
             pass
-        except attempts.Exhausted:
-            return said("FAILED", "person")
     return said("BLOCKED", "person")

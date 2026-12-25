@@ -19,7 +19,7 @@ import unittest.mock
 import greenlight_core
 from greenlight_core import attempts, checkpoints, ids, leases, policy, registry, resume, statefiles, worktrees
 from test_integrity import VALIDATOR
-from test_leases import START, stamp
+from test_leases import LEDGER_COMMIT, START, stamp
 import test_providers
 from test_providers import Sessions, claude
 
@@ -39,6 +39,10 @@ class Runs(Sessions):
 
     def next(self, h, run_id):
         return resume.resume(h, run_id, self.env)
+
+    def written(self):
+        """What the end of an attempt adds to the Journal."""
+        return self.sql("SELECT * FROM events WHERE type IN ('usage.observed', 'checkpoint.written') OR record_json LIKE '%implemented it%'")
 
     def crashed(self, *work, alias="web"):
         """A run whose implementation ended, and whose process is gone."""
@@ -62,7 +66,7 @@ class Runs(Sessions):
     def tampered(self, *statements):
         """What only somebody can do who writes in the database without the core."""
         with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
-            for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (tbl_name IN ('checkpoints', 'events', 'attempt_ends', 'claim_events', 'claim_criteria'))").fetchall():
+            for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (tbl_name IN ('checkpoints', 'events', 'attempts', 'attempt_ends', 'claim_events', 'claim_criteria'))").fetchall():
                 c.execute(f"DROP TRIGGER {name}")
             for s in statements:
                 c.execute(*(s if isinstance(s, tuple) else (s,)))
@@ -78,15 +82,17 @@ class Written(Runs):
             self.assertRegex(one["checkpoint_id"], "^ckp_[0-9a-hjkmnp-tv-z]{26}$")
             key = f"{self.ids['web']}:{run_id}:checkpoint.written:IMPLEMENTED-1"
             self.assertEqual(one, {
-                "schema_version": 1, "checkpoint_id": one["checkpoint_id"], "previous_checkpoint_id": None, "event_id": 1, "idempotency_key": key, "project_id": self.ids["web"], "repo": "github.com/synthetic/web",
+                "schema_version": 1, "checkpoint_id": one["checkpoint_id"], "previous_checkpoint_id": None, "event_id": one["event_id"], "idempotency_key": key, "project_id": self.ids["web"], "repo": "github.com/synthetic/web",
                 "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"]}, "phase": "IMPLEMENTED", "classification": "IMPLEMENTED", "attempt": 1, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"],
                 "created_at": stamp(START), "git": {"branch": f"greenlight/12-{run_id}", "worktree_id": f"12-{run_id}", "base_sha": self.bases["web"], "head_sha": head, "uncommitted": CLEAN},
                 "work": {"done": ["attempt 1: done"], "pending_criteria": ["AC1", "AC2"], "commands": [{"command": "claude", "exit_code": 0, "started_at": stamp(START), "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None}]},
                 "gates": NOT_RUN, "usage": a["end"]["usage"], "decisions": [], "blockers": [], "next_action": "verify the work of attempt 1", "lease": {"holder_pid": os.getpid(), "expires_at": stamp(START + leases.SECONDS)},
                 "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False})
             self.assertEqual(VALIDATOR.errors("checkpoint", one), [])
-            event = json.loads(self.sql("SELECT record_json FROM events")[0][0])
-            self.assertEqual(event, {"schema_version": 1, "event_id": 1, "idempotency_key": key, "type": "checkpoint.written", "occurred_at": stamp(START), "recorded_at": stamp(START), "project_id": self.ids["web"], "repo": one["repo"],
+            (n, text), = self.sql("SELECT event_id, record_json FROM events WHERE type = 'checkpoint.written'")
+            event = json.loads(text)
+            self.assertEqual((one["event_id"], [n]), (n, [m for m, in self.sql("SELECT max(event_id) FROM events")]))  # the last of what this attempt wrote
+            self.assertEqual(event, {"schema_version": 1, "event_id": n, "idempotency_key": key, "type": "checkpoint.written", "occurred_at": stamp(START), "recorded_at": stamp(START), "project_id": self.ids["web"], "repo": one["repo"],
                                      "run_id": run_id, "ticket": one["ticket"], "phase": "IMPLEMENTED", "source": one["provenance"], "severity": "info", "payload_schema": "checkpoint.written/1",
                                      "payload": {"checkpoint_id": one["checkpoint_id"], "classification": "IMPLEMENTED"}, "sanitized": True})
             self.assertEqual(VALIDATOR.errors("event", event), [])
@@ -240,7 +246,7 @@ class Written(Runs):
     def test_a_record_that_the_contract_does_not_allow(self):
         with self.working() as (h, run_id, _), unittest.mock.patch.dict(checkpoints.WRITTEN, IMPLEMENTED=""), self.assertRaisesRegex(ValueError, "next_action"):
             self.implement(h, run_id)
-        self.assertEqual((self.sql("SELECT * FROM attempt_ends"), self.sql("SELECT * FROM events"), self.sql("SELECT * FROM checkpoints")), ([], [], []))
+        self.assertEqual((self.sql("SELECT * FROM attempt_ends"), self.written(), self.sql("SELECT * FROM checkpoints")), ([], [], []))
 
     def test_an_interruption_and_a_block(self):
         """AC3. The reason for a block can name anything, so the checkpoint has words of its own."""
@@ -269,7 +275,7 @@ class Written(Runs):
             self.tampered(f"DELETE FROM claim_criteria WHERE run_id = '{run_id}'")
             with self.assertRaisesRegex(registry.InconsistentRecord, "no acceptance criteria on record"):
                 self.implement(h, run_id)
-            self.assertEqual((self.sql("SELECT * FROM attempt_ends"), self.sql("SELECT * FROM events")), ([], []))
+            self.assertEqual((self.sql("SELECT * FROM attempt_ends"), self.written()), ([], []))
 
     def test_before_there_is_a_worktree(self):
         with self.working(made=False) as (h, run_id, _):
@@ -290,11 +296,11 @@ class Written(Runs):
         """AC1: the end of the attempt, the event and the checkpoint, or none of them. And then nothing goes on."""
         for table in ("attempt_ends", "events", "checkpoints"):
             with self.subTest(table), self.working() as (h, run_id, where):
-                self.sql(f"CREATE TRIGGER full BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'no room'); END")
-                before = len(self.sql("SELECT * FROM events"))
+                self.sql(f"CREATE TRIGGER full BEFORE INSERT ON {table}{' WHEN NEW.type = ' + repr('checkpoint.written') if table == 'events' else ''} BEGIN SELECT RAISE(ABORT, 'no room'); END")
+                before = len(self.written())
                 with self.assertRaisesRegex(sqlite3.IntegrityError, "no room"):
                     self.implement(h, run_id)
-                self.assertEqual((len(self.sql("SELECT * FROM events")), self.sql("SELECT * FROM checkpoints WHERE run_id = ?", run_id), self.sql("SELECT * FROM attempt_ends WHERE run_id = ?", run_id)), (before, [], []))
+                self.assertEqual((len(self.written()), self.sql("SELECT * FROM checkpoints WHERE run_id = ?", run_id), self.sql("SELECT * FROM attempt_ends WHERE run_id = ?", run_id)), (before, [], []))
                 for on in (lambda: self.next(h, run_id), lambda: self.implement(h, run_id, number=2)):
                     with self.assertRaisesRegex(sqlite3.IntegrityError, "no room"):
                         on()
@@ -490,9 +496,12 @@ class Chain(Runs):
                 "another repository": lambda: [self.rewritten(put("repo", "github.com/synthetic/api"))], "another attempt": lambda: [self.rewritten(put("attempt", 2))], "another key": lambda: [self.rewritten(put("idempotency_key", "x"))],
                 "another time": lambda: [self.rewritten(put("created_at", "2020-01-01T00:00:00Z"))], "a field more": lambda: [self.rewritten(put("approved", True))], "no JSON": lambda: ["UPDATE checkpoints SET record_json = '{'"],
                 "other approvals": lambda: ["UPDATE checkpoints SET ticket_approval = 'x'"], "another approval of the project": lambda: ["UPDATE checkpoints SET project_approval = 'x'"], "its event is gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM events"],
+                "only its event is gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM events WHERE type = 'checkpoint.written'"], "it points to an event of another kind": lambda: ["UPDATE checkpoints SET event_id = (SELECT event_id FROM events WHERE type = 'usage.observed') WHERE classification = 'IMPLEMENTED'"],
+                "another commit of the ledger": lambda: [f"UPDATE checkpoints SET ledger_commit = '{'9' * 40}'"], "the one of the claim, and not of its attempt": lambda: [f"UPDATE attempts SET ledger_commit = '{'2' * 40}'"],
+                "an attempt more before it": lambda: [self.rewritten(put("work.done", ["attempt 1: done", "attempt 2: done"]))], "none before it": lambda: [self.rewritten(put("work.done", []))], "fewer than there were": lambda: [self.rewritten(put("work.done", []), classification="INTERRUPTED")], "it ended otherwise": lambda: [self.rewritten(put("work.done", ["attempt 1: failed"]))],
                 "its event says something else": lambda: [self.rewritten(put("payload.classification", "MERGED"), "events")], "an event of another run": lambda: ["UPDATE events SET run_id = 'x'"], "an event of another kind": lambda: ["UPDATE events SET type = 'gate.decision'"],
                 "it is gone, and its event is there": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM checkpoints"], "both are gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM checkpoints", "DELETE FROM events"],
-                "the first is gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM events WHERE event_id = (SELECT min(event_id) FROM checkpoints)", "DELETE FROM checkpoints WHERE seq = (SELECT min(seq) FROM checkpoints)"],
+                "the first is gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM events WHERE event_id = (SELECT min(event_id) FROM checkpoints)", "DELETE FROM checkpoints WHERE seq = (SELECT min(seq) FROM checkpoints)"], "only the two of it are gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM checkpoints", "DELETE FROM events WHERE type = 'checkpoint.written'"],
                 "two that follow the same one": lambda: ["DROP TABLE IF EXISTS copy", "UPDATE checkpoints SET previous_checkpoint_id = NULL"], "the attempt did not end so": lambda: ["UPDATE attempt_ends SET outcome = 'failed'"],
                 "there was no such interruption": lambda: [("UPDATE claim_events SET reason = reason",), self.rewritten(put("idempotency_key", "x"), classification="INTERRUPTED")]}.items():
             with self.subTest(what):
@@ -505,6 +514,31 @@ class Chain(Runs):
                     h.go_on(run_id)
                     with self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "checkpoint"):  # nor by whoever does not ask what comes next
                         self.implement(h, run_id, number=2)
+
+    def test_next_to_the_rest_of_the_journal(self):
+        """A run has many other events, and none of them is one of a checkpoint without its record. Each says where the approvals were found for its last attempt, or for the claim before there was one."""
+        run_id = self.crashed(None)
+        with self.at("web") as h:
+            self.heads = "2" * 40, self.heads[1]  # the ledger went on after the claim
+            self.next(h, run_id)
+            self.heads = "3" * 40, self.heads[1]
+            self.implement(h, run_id, "exit 3")
+            self.heads = "4" * 40, self.heads[1]
+            self.implement(h, run_id, number=2)
+        self.reconcile()
+        with self.at("web") as h:
+            self.next(h, run_id)
+            kept = self.kept(h, run_id)
+        self.assertEqual([(c["classification"], c["work"]["done"], c["attempt"]) for c in kept], [("INTERRUPTED", [], 1), ("IMPLEMENTED", ["attempt 1: failed", "attempt 2: done"], 2), ("INTERRUPTED", ["attempt 1: failed", "attempt 2: done"], 2)])
+        self.assertEqual([c for c, in self.sql("SELECT ledger_commit FROM checkpoints ORDER BY seq")], [LEDGER_COMMIT, "4" * 40, "4" * 40])
+        self.assertGreater(len(self.sql("SELECT * FROM events WHERE run_id = ?", run_id)), 10)
+        for n, wrong in ((1, "2" * 40), (1, "3" * 40), (2, LEDGER_COMMIT), (2, "3" * 40), (3, LEDGER_COMMIT)):  # each is a commit that the run has seen, and not where this one says
+            with self.subTest(n, wrong=wrong):
+                whole = self.saved()
+                self.tampered(("UPDATE checkpoints SET ledger_commit = ? WHERE seq = ?", (wrong, n)))
+                with self.at("web") as h, self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "where the approvals were found"):
+                    self.next(h, run_id)
+                self.restore(whole)
 
     def test_nothing_is_added_to_what_does_not_add_up(self):
         """Also when somebody only wants to know how the last attempt ended."""
@@ -792,7 +826,10 @@ class Killed(Runs):
     def looked_at(self, run_id):
         """All of it is there or nothing, the next process brings it to its end, and the work is as the provider left it."""
         ends, events, kept = (self.sql(f"SELECT * FROM {t} WHERE run_id = ?", run_id) for t in ("attempt_ends", "events", "checkpoints"))
-        self.assertEqual((bool(ends), len(events)), (any('"IMPLEMENTED"' in repr(c) for c in kept), len(kept)))
+        told = [json.loads(e[5]) for e in events]
+        implemented = any('"IMPLEMENTED"' in repr(c) for c in kept)
+        self.assertEqual((bool(ends), [e["event_id"] for e in told if e["type"] == "checkpoint.written"]), (implemented, [c[3] for c in kept]))
+        self.assertEqual(([e["type"] for e in told].count("usage.observed"), [e["payload"].get("to") for e in told].count("IMPLEMENTED")), (implemented, implemented))
         where = self.place(run_id)
         self.clock += 3 * leases.SECONDS
         self.reconcile()
@@ -806,7 +843,7 @@ class Killed(Runs):
         self.assertEqual((self.worker_home / "times").read_text(), "x\n")
 
     def test_while_it_is_resumed(self):
-        self.assertEqual(self.every_point(self.ended(), self.looked_at), 17)
+        self.assertEqual(self.every_point(self.ended(), self.looked_at), 20)
 
     def test_while_a_block_is_written_down(self):
         def after(run_id):
@@ -820,7 +857,7 @@ class Killed(Runs):
         with self.at("web") as h:
             self.next(h, run_id)
         self.wrong = {"web": {"ticket": ("failed", None)}}
-        self.assertEqual(self.every_point(run_id, after), 16)
+        self.assertEqual(self.every_point(run_id, after), 18)
 
 
 class Apart(unittest.TestCase):
@@ -835,8 +872,8 @@ class Apart(unittest.TestCase):
         self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume", "worktrees"})
         self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["worktrees"])), {"noted"})
         self.assertEqual({n for n in self.CODE if "resume" in self.imports(n)}, set())  # no command uses it yet
-        for table in ("checkpoints", "events"):
-            self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, {"checkpoints"})
+        for table, whose in (("checkpoints", {"checkpoints"}), ("events", {"journal", "registry"})):  # the registry makes the tables, and the rules of the database about them
+            self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, whose)
 
     def test_no_note_of_a_session(self):
         for n, text in self.CODE.items():
