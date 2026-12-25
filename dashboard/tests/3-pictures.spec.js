@@ -1,4 +1,4 @@
-// The pictures of docs/dashboard.md: `PICTURES=../docs/images npx playwright test --workers=1 pictures`. They show the synthetic demo, and say so. Without PICTURES they are made and thrown away.
+// The pictures of docs/dashboard.md: `PICTURES=../docs/images npx playwright test --workers=1 pictures`. They show the synthetic demo, and say so. Without PICTURES they stay in test-results/ until the next run.
 import path from "node:path";
 import { expect, go, runOf, test } from "./help.js";
 

@@ -89,13 +89,13 @@ PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discove
 cd dashboard
 npm ci && npx playwright install chromium     # once
 npm test                                      # one worker: there is one synthetic demo, and the tests follow each other
-PICTURES=../docs/images npx playwright test --workers=1 pictures   # new pictures for docs/dashboard.md. Without PICTURES they are made too, and thrown away
+PICTURES=../docs/images npx playwright test --workers=1 pictures   # new pictures for docs/dashboard.md. Without PICTURES they stay in test-results/ until the next run
 ```
 
 They go through the pages with the mouse and the keyboard, use every filter, look at seven widths from 320 to 1920 pixels in light and dark, watch a run happen, stop the server and start it again, hide the page, and put another registry in the place of the one that is shown. Every test fails if the page asks another address, asks with anything but GET, or the browser complains.
 
-**CI runs all of them** in the job `dashboard`, on Ubuntu and with one worker. `tests/ci/check_browser_tests.py` then compares each `test(` that is written in `dashboard/` with the report of Playwright, and the job fails if one did not run exactly once and pass: if it is skipped, focused, expected to fail, passes only when it is tried again, or is where Playwright does not find it. Playwright itself ends with 0 for most of these.
-So each `test(` is one test, with a title in plain `"text"`: a loop goes inside of the test, because nobody could say how often one around it has to run. A `test(` in a comment counts as written too: delete it. On macOS they run where somebody starts them, and it is the same page. Three complete runs of the job in #56 took 74, 75 and 76 s of its 600.
+**CI runs all of them** in the job `dashboard`, on Ubuntu and with one worker. `tests/ci/check_browser_tests.py` then compares each test that is written in `dashboard/` with the report of Playwright, and the job fails if one did not run exactly once and pass: if it is skipped, focused, expected to fail, passes only when it is tried again, or is where Playwright does not find it. Playwright itself ends with 0 for most of these.
+So a test is written as `test("text", …)` at the start of a line, and the job fails for any other call of `test`: `test.skip`, `test.describe`, a title that is put together, a loop around it. A loop goes inside of the test, because nobody could say how often one around it has to run. A test in a comment counts as written too: delete it. On macOS they run where somebody starts them, and it is the same page. Three complete runs of the job in #56 took 76, 78 and 78 s of its 600.
 
 ### The computer that runs the tests
 
@@ -226,11 +226,11 @@ Only the job `dashboard` installs something, and only for the time of the job. N
 | What | From | What holds it |
 |---|---|---|
 | `@playwright/test` and its two parts | npm | the exact version in `dashboard/package.json`, and the sha512 of each in the lock file. `npm ci --ignore-scripts`: none of them runs a script of its own. `test_groups.py` fails for one without a digest, or from another place |
-| Chromium, without a window, and the `ffmpeg` that comes with it | the servers of Playwright | the builds that this version of Playwright names. Playwright does not look at the bytes, so the workflow has the sha256 of all files, and nothing of them runs before that is compared. The archive of Chromium is, byte for byte, the one that Google publishes. `ffmpeg` is a build of Playwright, which nobody else publishes; it is for videos, and no test makes one |
+| Chromium, without a window, and the `ffmpeg` that comes with it | the servers of Playwright | the builds that this version of Playwright names. Playwright does not look at the bytes, so the workflow has the sha256 of all files, and nothing of them runs before that is compared. The files of Chromium are, byte for byte, the ones that Google publishes. `ffmpeg` is a build of Playwright, which nobody else publishes; it is for videos, and no test makes one |
 | Node, npm and the libraries that Chromium needs | the machine of GitHub (`ubuntu-latest`) | nothing. It is the machine that also gives bash, git, jq and Python to the other jobs. There is no second action for it, and no `apt` |
 
 - **When a server does not answer,** both programs try again by themselves, for `ffmpeg` also at the two other addresses that Playwright has, and then the job fails. There is no cache and no way around the browser. Run the job again when they answer.
-- **For another version of Playwright,** change it in `dashboard/` with `npm install --save-dev --save-exact --ignore-scripts @playwright/test@<version>`. The job then fails and prints the new sha256. Do not copy it from there: make it on another computer, as below, and compare the files of Chromium with the ones of Google. Then write it into the workflow, and the digest of the workflow into its guard.
+- **For another version of Playwright,** change it in `dashboard/` with `npm install --save-dev --save-exact --ignore-scripts @playwright/test@<version>`. If any file of the browser is another one, the job then fails and prints the new sha256. Do not copy it from there: make it on another computer, as below, and compare the files of Chromium with the ones of Google. Then write it into the workflow, and the digest of the workflow into its guard.
 
 ```bash
 cd dashboard && npm ci --ignore-scripts

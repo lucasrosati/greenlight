@@ -182,31 +182,30 @@ class Groups(unittest.TestCase):
 
     def test_every_browser_test_ran(self):
         """What Playwright calls a success can have a test that did not run, did not pass, or passed only when it was tried again. The reports have the form that it writes."""
-        def ran(line=1, column=1, *results, at="a.spec.js", times=1):
+        def ran(line=1, *results, column=1, at="a.spec.js", times=1):
             return {"title": "it", "file": at, "line": line, "column": column, "tests": [{"results": [{"status": s} for s in results or ("passed",)]}] * times}
-        written = 'test("one", () => {});\ntest ("two", () => {});\ntest.describe("more", () => {\n  test("three", () => {});\n});\n/a/.test("a"); my.test("b"); latest("c"); test.step("d"); test.slow();\n'
-        one, two, three = ran(), ran(2), ran(4, 3)
+        written = 'test("one", () => {});\n  /a/.test("a"); my.test("b"); latest("c");  // what a test is. It is this (or not)\ntest("two", async ({ page }) => {});\n'
+        one, two, form = ran(), ran(3), 'is not `test("text", …)` at the start of a line, and nobody looks for another form'
         for what, specs, more, said in (
-                ("all of them", [one, two], {}, []),
-                ("one was not found", [two], {}, ["tests/a.spec.js:1:1 is written there and did not run"]),
-                ("one is skipped", [ran(1, 1, "skipped"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: skipped"]),
-                ("one is expected to fail", [ran(1, 1, "failed"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed"]),
-                ("one passes in the second try", [ran(1, 1, "failed", "passed"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed, passed"]),
-                ("one began and nobody knows how it ended", [{**one, "tests": [{"results": []}]}, two], {}, ["tests/a.spec.js:1:1 did not run once and pass: nothing"]),
-                ("one ran twice", [ran(times=2), two], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
-                ("one ran twice, and is there twice", [one, one, two], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
-                ("one of a loop", [one, two, ran(at="b.spec.js", column=22)], {"tests/b.spec.js": "for (const x of [1]) test(`${x}`, () => {});"}, ["tests/b.spec.js:1:22 has no title in plain \"text\": it could be in a loop, of which nobody knows how often it has to run"]),
-                ("one of a loop around a group", [one, two, ran(at="b.spec.js", line=2)], {"tests/b.spec.js": "for (const x of [1]) test.describe(x, () => {\ntest(\"in\", () => {}); });"}, ["tests/b.spec.js:1:22 has no title in plain \"text\": it could be in a loop, of which nobody knows how often it has to run"]),
-                ("one ran never", [ran(times=0), two], {}, ["tests/a.spec.js:1:1 ran 0 times"]),
-                ("one with another name for `test`", [one, two, ran(9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
-                ("a file where nobody looks", [one, two], {"tests/b.js": 'test("four", () => {});', "ui/c.mjs": '\n test\n ("five", f)'}, ["tests/b.js:1:1 is written there and did not run", "ui/c.mjs:2:2 is written there and did not run"]),
-                ("what is not to run, where nobody looks", [one, two], {"tests/b.js": 'test.skip("a");\ntest.only("b");\ntest.fixme("c");\ntest.fail("d");'}, [f"tests/b.js:{n}:1 is written there and did not run" for n in (1, 2, 3, 4)]),
-                ("what is of others", [one, two], {"node_modules/x/x.js": 'test("six")', "test-results/note.txt": 'test("seven")'}, [])):
+                ("all of them", [one], {}, []),
+                ("one was not found", [], {}, ["tests/a.spec.js:1:1 is written there and did not run"]),
+                ("one is skipped", [ran(1, "skipped")], {}, ["tests/a.spec.js:1:1 did not run once and pass: skipped"]),
+                ("one is expected to fail", [ran(1, "failed")], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed"]),
+                ("one passes in the second try", [ran(1, "failed", "passed")], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed, passed"]),
+                ("one began and nobody knows how it ended", [{**one, "tests": [{"results": []}]}], {}, ["tests/a.spec.js:1:1 did not run once and pass: nothing"]),
+                ("one ran twice", [ran(times=2)], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one ran twice, and is there twice", [one, one], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one ran never", [ran(times=0)], {}, ["tests/a.spec.js:1:1 ran 0 times"]),
+                ("one with another name for `test`", [one, ran(9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
+                ("a file where nobody looks", [one], {"tests/b.js": 'test("four", () => {});', "ui/c.mjs": '\ntest("five", f)'}, ["tests/b.js:1:1 is written there and did not run", "ui/c.mjs:2:1 is written there and did not run"]),
+                *((f"another form: {text}", [one], {"tests/b.js": f"\n{text}"}, [f"tests/b.js:2 {form}"]) for text in (
+                    ' test("a", f)', 'test ("a", f)', 'test(`a`, f)', "test(a, f)", 'test("a" + b, f)', 'for (const a of []) test("a", f)', 'test.skip("a", f)', 'test .only("a", f)', 'test.\n  fixme("a", f)', 'test.describe("a", f)', 'test.describe.serial(a, f)', "test.skip()")),
+                ("what is of others", [one], {"node_modules/x/x.js": 'test("six", f)', "test-results/note.txt": 'test("seven", f)'}, [])):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 for at, text in {"tests/a.spec.js": written, **more}.items():
                     (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
                     (pathlib.Path(d) / at).write_text(text)
-                report = {"config": {"rootDir": f"{d}/tests"}, "errors": [], "suites": [{"title": "a.spec.js", "specs": specs, "suites": [{"title": "more", "specs": [three]}]}]}
+                report = {"config": {"rootDir": f"{d}/tests"}, "errors": [], "suites": [{"title": "a.spec.js", "specs": specs, "suites": [{"title": "more", "specs": [two]}]}]}
                 self.assertEqual(check_browser_tests.problems(report, pathlib.Path(d)), said)
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
             empty = {"config": {"rootDir": f"{d}/tests"}, "errors": [], "suites": []}
