@@ -187,7 +187,7 @@ core-macos (3)
 core-macos (4)
 ```
 
-- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1084 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1086 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -198,7 +198,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
-| 1 | `test_providers` (317 s), `test_integrity` (59), and in one run of #54 `test_dashboard` (72), `test_journal` (23) | 243 | about 471 s |
+| 1 | `test_providers` (317 s), `test_integrity` (59), and in one run of #54 `test_dashboard` (72), `test_journal` (23) | 245 | about 471 s |
 | 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 262 | about 377 s |
 | 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), and `test_canon`, `test_discover` (1 together) | 308 | about 377 s |
 | 4 | `test_tickets` (93 s), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 271 | about 377 s |

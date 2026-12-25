@@ -650,6 +650,27 @@ class Phases(Story):
         self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
                          {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 1, "RESTORED": 2, "moved": 1}, "worktrees.py": {"moved": 1}})
 
+    def test_the_approvals_are_asked_for_again_on_the_way_out_of_failed_only(self):
+        """Whoever asks can get no answer, and that blocks a run for good."""
+        real, asked = leases.Holder.go_on, []
+        with self.failed() as (h, run_id, where, back), unittest.mock.patch.object(leases.Holder, "go_on", lambda *a: (asked.append(1), real(*a))[1]):
+            for change, phase, times in ((back, "IMPLEMENTED", 2), (lambda: None, "IMPLEMENTED", 1), (lambda: (where / "code/a.txt").write_text("again\n"), "FAILED", 1), (lambda: None, "FAILED", 1)):
+                change()
+                asked.clear()
+                self.assertEqual((self.next(h, run_id)["phase"], len(asked)), (phase, times))
+
+    def test_an_interruption_says_the_phase_that_it_found(self):
+        """It is written down before the approvals are asked for, so it cannot say that the run is out of FAILED."""
+        with self.failed() as (_, run_id, _, back):
+            back()
+        self.reconcile()
+        first = self.last()
+        with self.at("web") as h:
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")
+            self.assertEqual([(ck["classification"], ck["phase"]) for ck in self.kept(h, run_id)[-2:]], [("INTERRUPTED", "FAILED"), ("BLOCKED", "BLOCKED")])
+        self.assertNotIn("IMPLEMENTED", [phase for _, phase, _ in self.told(after=first)])
+
     def test_nobody_comes_back_from_an_end(self):
         """Finished, abandoned or blocked for good: the work can be as it was, and the approvals good. Nothing is written of its phase any more."""
         for end in ("finished", "abandoned", "blocked"):

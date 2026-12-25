@@ -129,9 +129,10 @@ def noted(h, run_id, made, env):
     facts = [(kind, fact) for kind, fact in facts if _key(run, kind, fact) not in there]
     if facts:
         proof = observed(h, run, env)
+        phase = journal.phase_of(h.store.db, run_id) or stage(h, run, made, proof)[0]  # the one it was interrupted in. Whether it is another one now is not found here: that needs the approvals too
         with h._tx():
             for kind, fact in facts:
-                write(h, run, made, kind, fact, kind if kind == "BLOCKED" else stage(h, run, made, proof)[0], proof)
+                write(h, run, made, kind, fact, kind if kind == "BLOCKED" else phase, proof)
 
 
 def going_on(h, run_id, env) -> str:
