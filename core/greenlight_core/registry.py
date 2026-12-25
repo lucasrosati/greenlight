@@ -592,6 +592,7 @@ class Reader(Store):
             _OPEN_STORES.discard(self)
             raise
         self.db.execute("PRAGMA query_only = ON")
+        self.db.text_factory = lambda text: text.decode(errors="replace")  # a text that is damaged fits no rule, and stops none of the others from being read
 
 
 def _told_as(rec, new) -> str:

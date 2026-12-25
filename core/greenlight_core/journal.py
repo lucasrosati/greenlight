@@ -92,11 +92,10 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
 def _repo(db, project_id) -> str:
     """What the repository of a project is called. That never changes, so its first revision, its record and its row all say it. What most of them say counts: an event can also be written of a project that is damaged in one place."""
     said = []
-    for table, last in (("project_revisions", " ORDER BY revision LIMIT 1"), ("projects", "")):
-        for text, in db.execute(f"SELECT record_json FROM {table} WHERE project_id = ?{last}", (project_id,)):
-            with contextlib.suppress(LookupError, TypeError, ValueError):
-                said.append(strictjson.loads(text)["repo"]["canonical_remote"])
-    said += [name for name, in db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,))]
+    for what, where in (("record_json", "project_revisions WHERE project_id = ? ORDER BY revision LIMIT 1"), ("record_json", "projects WHERE project_id = ?"), ("canonical_remote", "projects WHERE project_id = ?")):
+        for text, in db.execute(f"SELECT CAST({what} AS BLOB) FROM {where}", (project_id,)):
+            with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
+                said.append(text.decode() if what == "canonical_remote" else strictjson.loads(text.decode())["repo"]["canonical_remote"])
     names = collections.Counter(name for name in said if isinstance(name, str)).most_common(1)
     if not names:
         raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
@@ -133,7 +132,7 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
 def phase_of(db, run_id) -> str | None:
     """The last phase of a run that was recorded, or None: it was claimed before there was a Journal. An event that is damaged says nothing, and stops nobody: a lease has to be let go of whatever became of it."""
     known = {}
-    for row in db.execute(f"SELECT {_ROW} FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)).fetchall():
+    for row in db.execute(f"SELECT {_ROW} FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)):
         if e := _as_written(db, row, known):
             return e["phase"]
     return None
@@ -154,13 +153,13 @@ def name(db) -> str | None:
     return row and row[0]
 
 
-_ROW = "event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json"
+_ROW = "event_id, " + ", ".join(f"CAST({c} AS BLOB)" for c in ("project_id", "idempotency_key", "type", "run_id", "recorded_at", "record_json"))  # a text that is damaged is found out one at a time
 
 
 def _as_written(db, row, known) -> dict | None:
     """The event of a row, or None if the core would not have written exactly this. `known` keeps what was looked up for the rows before it."""
-    n, project, its_key, kind, its_run, at, text = row
     try:
+        n, project, its_key, kind, its_run, at, text = (x.decode() if isinstance(x, bytes) else x for x in row)
         e, fact = strictjson.loads(text), its_key.removeprefix(key(project, its_run, kind, ""))
         if project not in known:
             known[project] = _repo(db, project)
@@ -168,7 +167,7 @@ def _as_written(db, row, known) -> dict | None:
             known[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
         if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact):
             return None
-        return e if e == event(kind, e["payload"], n, at, project, known[project], fact, its_run and known[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"]) else None
+        return e if registry._same_json(e, event(kind, e["payload"], n, at, project, known[project], fact, its_run and known[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])) else None
     except (LookupError, TypeError, ValueError, AttributeError):
         return None
 

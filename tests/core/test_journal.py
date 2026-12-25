@@ -347,6 +347,7 @@ class Told(Runs, Events):
     def test_a_damaged_event_keeps_nobody_out(self):
         """The last phase is read to say where the next one began. If it cannot be read, the one before it is the last that is known, and the lease is let go of all the same."""
         for what, change in {"no JSON": "record_json = '{'", "another phase": "record_json = replace(record_json, 'IMPLEMENTING', 'CANARY')", "another type": "record_json = replace(record_json, '\"type\"', '\"kind\"')",
+                             "its text is no text": "record_json = CAST(X'FF' AS TEXT)", "its time is no text": "recorded_at = CAST(X'FF' AS TEXT)", "a truth that is a number": "record_json = replace(record_json, '\"sanitized\": true', '\"sanitized\": 1')",
                              "it went somewhere else": "record_json = replace(record_json, '\"to\": \"IMPLEMENTING\"', '\"to\": \"FAILED\"')"}.items():
             with self.subTest(what):
                 run_id = self.crashed_("api")
@@ -360,13 +361,13 @@ class Told(Runs, Events):
 
     def test_the_last_phase_is_of_its_own_run(self):
         """An event of one run that was put under another one is not read there, and says nothing of its phase either."""
-        run_id, other = self.crashed_("api"), None
+        other = self.claimed("web")
         self.reconcile()
-        with self.at("web") as h:
-            h.claim(other := ids.new_run_id(), 12)
-            self.sql("DROP TRIGGER events_no_update")
-            self.sql("UPDATE events SET run_id = ? WHERE run_id = ? AND type = 'phase.transition' AND record_json LIKE '%its worktree is ready%'", other, run_id)
-            self.assertEqual((journal.phase_of(h.store.db, other), journal.phase_of(h.store.db, run_id)), ("CLAIMED", "CLAIMED"))
+        run_id = self.crashed_("api")  # its events come after those of the other one
+        self.sql("DROP TRIGGER events_no_update")
+        self.sql("UPDATE events SET run_id = ? WHERE run_id = ? AND type = 'phase.transition' AND record_json LIKE '%its worktree is ready%'", other, run_id)
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual((journal.phase_of(c, other), journal.phase_of(c, run_id)), ("CLAIMED", "CLAIMED"))
 
     def crashed_(self, alias):
         with self.working(alias) as (_, run_id, _):
@@ -397,7 +398,7 @@ class Told(Runs, Events):
     def test_a_damaged_history_keeps_nobody_out(self):
         """Nor if it is the history that is damaged, and the record is not."""
         for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "a path in all": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE 1", "another name in the last": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 2",
-                             "a name that no contract allows": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/api.git') WHERE 1", "another name": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
+                             "a name that no contract allows": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/api.git') WHERE 1", "another name": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1", "the first is no text": "record_json = CAST(X'FF' AS TEXT) WHERE revision = 1"}.items():
             with self.subTest(what):
                 run_id = self.claimed("api")
                 self.sql("DROP TRIGGER project_revisions_no_update")
@@ -448,7 +449,7 @@ class Read(Events):
         n, text = self.sql("SELECT event_id, record_json FROM events WHERE run_id = ? AND type = 'run.started'", run_id)[0]
         doc = json.loads(text)
         for what, row in {"no JSON": {"record_json": "{canary"}, "a field more": {"record_json": json.dumps({**doc, "canary": 1})}, "another payload": {"record_json": json.dumps({**doc, "payload": {"base_commit": "canary"}})}, "another payload contract": {"record_json": json.dumps({**doc, "payload_schema": "canary/1"})},
-                          "another id": {"record_json": json.dumps({**doc, "event_id": n + 1})}, "another project": {"project_id": self.ids["web"]}, "another run": {"run_id": None}, "another type": {"type": "run.finished"}, "another time": {"recorded_at": stamp(START + 1)}, "another key": {"idempotency_key": "canary"},
+                          "another id": {"record_json": json.dumps({**doc, "event_id": n + 1})}, "a number that is a truth": {"record_json": json.dumps({**doc, "sanitized": 1})}, "no text": {"record_json": b"\xff"}, "a time that is no text": {"recorded_at": b"\xff"}, "a key that is no text": {"idempotency_key": b"\xff"}, "another project": {"project_id": self.ids["web"]}, "another run": {"run_id": None}, "another type": {"type": "run.finished"}, "another time": {"recorded_at": stamp(START + 1)}, "another key": {"idempotency_key": "canary"},
                           "another ticket": {"record_json": json.dumps({**doc, "ticket": {**doc["ticket"], "issue": 13}})}, "another text of it": {"record_json": json.dumps({**doc, "ticket": {**doc["ticket"], "spec_hash": "sha256:" + "9" * 64}})}, "no ticket": {"record_json": json.dumps({**doc, "ticket": None})},
                           "whose name is in it": {"record_json": json.dumps({**doc, "source": {"source": "core", "actor": "canary"}})}, "somebody else's repository": {"record_json": json.dumps({**doc, "repo": "github.com/canary/canary"})}, "a project that is a text": {"project_id": "canary"}, "another moment": {"record_json": json.dumps({**doc, "occurred_at": stamp(START + 9)})},
                           "a fact that is a text": {"idempotency_key": (other := f"{self.ids['api']}:{run_id}:run.started:/home/canary"), "record_json": json.dumps({**doc, "idempotency_key": other})},
@@ -456,7 +457,7 @@ class Read(Events):
             with self.subTest(what), self.store() as s:  # to open it makes the triggers again
                 self.sql("DROP TRIGGER events_no_update")
                 whole = self.sql("SELECT * FROM events WHERE event_id = ?", n)[0]
-                self.sql(f"UPDATE events SET {', '.join(f'{c} = ?' for c in row)} WHERE event_id = {n}", *row.values())
+                self.sql(f"UPDATE events SET {', '.join(f'{c} = CAST(? AS TEXT)' for c in row)} WHERE event_id = {n}", *row.values())
                 found = journal.read(s.db, VALIDATOR, limit=1000)
                 self.assertEqual([e["event_id"] for e in found if e["event"] is None], [n])
                 self.assertEqual(len(found), self.last())
