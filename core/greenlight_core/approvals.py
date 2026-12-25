@@ -17,7 +17,7 @@ import tempfile
 
 from . import bootstrap, executables, gitio, policy, strictjson
 
-SPEC = {"version": 1, "revision": 5}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
+SPEC = {"version": 1, "revision": 6}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
 ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 NAMESPACES = {"project": "greenlight-approval", "ticket": "greenlight-ticket-approval"}
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")

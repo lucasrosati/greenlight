@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 
-from . import ids, policy, statefiles, strictjson
+from . import ids, journal, policy, statefiles, strictjson
 
 DB_SCHEMA_VERSION = "1"
 PATIENCE = 15  # seconds to wait for another process, whatever it works on
@@ -80,7 +80,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   WHEN EXISTS (SELECT 1 FROM {t} WHERE project_id = NEW.project_id AND revision = NEW.revision OR rowid = NEW.rowid)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("project_revisions", "config_revisions")),
 # What each bootstrap operation set out to do (its manifest) and the steps it took: enough to finish or undo it
-# after an interruption, and no more. This is not the Event Journal (B5).
+# after an interruption, and no more. This is not the Event Journal.
 """CREATE TABLE IF NOT EXISTS bootstrap_operations (
   seq           INTEGER PRIMARY KEY,
   operation_id  TEXT NOT NULL UNIQUE,
@@ -221,7 +221,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   UNIQUE (run_id, criterion),
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
-# The events of schemas/v1/event.schema.json. Until the Event Journal (B5) there is one kind, checkpoint.written: a checkpoint and its event are one transaction (spec §9.2)
+# The Event Journal (B5, journal.py): the events of schemas/v1/event.schema.json, each in the transaction of what it tells of
 """CREATE TABLE IF NOT EXISTS events (
   event_id        INTEGER PRIMARY KEY,
   idempotency_key TEXT NOT NULL UNIQUE,
@@ -261,6 +261,15 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
   for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"), ("worktree_events", "seq"))),
+"""CREATE TRIGGER IF NOT EXISTS events_in_order BEFORE INSERT ON events
+  WHEN NEW.event_id <= (SELECT max(event_id) FROM events)
+  BEGIN SELECT RAISE(ABORT, 'events is append-only: an id is greater than all before it'); END""",
+"""CREATE TRIGGER IF NOT EXISTS events_of_their_project BEFORE INSERT ON events
+  WHEN NEW.project_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM projects WHERE project_id = NEW.project_id)
+    OR NEW.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM claims WHERE run_id = NEW.run_id AND project_id = NEW.project_id)
+  BEGIN SELECT RAISE(ABORT, 'an event is of its own project'); END""",
+"CREATE INDEX IF NOT EXISTS events_by_project ON events (project_id, event_id)",
+"CREATE INDEX IF NOT EXISTS events_by_run ON events (run_id, event_id)",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE run_id = NEW.run_id AND {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("attempts", "number"), ("attempt_ends", "number"), ("confirmations", "session"))),
@@ -351,6 +360,8 @@ class Store:
                 self.db.execute("INSERT INTO meta VALUES ('db_schema_version', ?)", (DB_SCHEMA_VERSION,))
             elif row[0] != DB_SCHEMA_VERSION:
                 raise RegistryError(f"registry database schema {row[0]} is not supported (expected {DB_SCHEMA_VERSION})")
+            if journal.name(self.db) is None:  # which journal this is: a cursor of another one says nothing here
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('journal_id', ?)", (os.urandom(16).hex(),))
 
     def close(self):
         self.db.close()
@@ -380,10 +391,13 @@ class Store:
         return load_one(self.db, self.validator, ref)
 
     # ---------------------------------------------------------------- writes
-    def _append(self, rec, reason):
+    def _append(self, rec, reason, kind):
+        """A revision, and its event."""
         self.db.execute("INSERT INTO project_revisions VALUES (?, ?, ?, ?, ?, ?)",
                         (rec["project_id"], rec["revision"], strictjson.dumps(rec), _actor(), reason,
                          ids.now()))
+        journal.append(self, kind, {"revision": rec["revision"], "lifecycle": rec["lifecycle"], "onboarding": rec["onboarding"]["state"], "configuration": rec["config"]["effective_config_hash"]},
+                       rec["project_id"], f"revision-{rec['revision']}")
 
     @staticmethod
     def _identity_conflict(e, rec):
@@ -434,7 +448,7 @@ class Store:
                 (rec["project_id"], rec["alias"], rec["repo"]["node_id"], rec["repo"]["canonical_remote"],
                  rec["checkout_root"], rec["lifecycle"], rec["revision"], strictjson.dumps(rec),
                  rec["created_at"], rec["updated_at"]))
-            self._append(rec, "registered")
+            self._append(rec, "registered", "registry.registered")
             return "created", rec
 
     def update(self, ref, mutate, reason):
@@ -464,7 +478,7 @@ class Store:
                                new["project_id"], rec["revision"]))
         if cur.rowcount != 1:
             raise RegistryError(f"'{rec['alias']}' changed while it was being updated")
-        self._append(new, reason)
+        self._append(new, reason, _told_as(rec, new))
 
     def apply_config(self, ref, shipped, overrides):
         """Record a configuration as a new revision. The lifecycle and approved_hash are never touched."""
@@ -561,6 +575,32 @@ class Store:
             r["lifecycle"] = lifecycle
             r["blocked_reasons"] = list(reasons) if lifecycle == "BLOCKED" else []
         return self.update(ref, mutate, f"lifecycle -> {lifecycle}")
+
+
+class Reader(Store):
+    """The Registry for whoever only looks (the dashboard). SQLite opens it for reading and refuses to write, no table is made, and no lock of Greenlight is taken. SQLite can still make its own -wal and -shm files."""
+
+    def __init__(self, path, validator):
+        self.path, self.validator = pathlib.Path(path), validator
+        if statefiles.check_database(self.path) is None:
+            raise NotFound("no registry database yet")
+        with _ONE_READER:
+            _OPEN_STORES.add(self)
+        try:
+            self.db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=PATIENCE, isolation_level=None)
+        except BaseException:
+            _OPEN_STORES.discard(self)
+            raise
+        self.db.execute("PRAGMA query_only = ON")
+        self.db.text_factory = lambda text: text.decode(errors="replace")  # a text that is damaged fits no rule, and stops none of the others from being read
+
+
+def _told_as(rec, new) -> str:
+    """The type of the event of a revision, by what changed. An onboarding that goes back a step, because it was undone or is not verified any more, is only an update."""
+    before, now = rec["onboarding"]["state"], new["onboarding"]["state"]
+    if new["lifecycle"] != rec["lifecycle"]:
+        return "registry.lifecycle"
+    return f"onboarding.{now}" if now not in (before, "none") and (before, now) != ("verified", "applied") else "registry.updated"
 
 
 _APPLIED = "config applied"

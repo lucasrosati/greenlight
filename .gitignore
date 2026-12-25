@@ -13,6 +13,9 @@ local/
 # operator-local files (the runner defaults SETTINGS_FILE to ./claude-settings.json)
 claude-settings.json
 .DS_Store
+# the browser tests of the dashboard
+dashboard/node_modules/
+dashboard/test-results/
 # Python bytecode (core and tests)
 __pycache__/
 *.pyc

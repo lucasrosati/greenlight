@@ -66,14 +66,22 @@ def _models(x) -> str | None:
     return x if isinstance(x, str) and re.fullmatch(f"{one}(?:,{one}){{0,9}}", x, re.ASCII) else None
 
 
+def sound(provider, u) -> bool:
+    """Whether this is something that read() gives: each number known with its source, or not known and null. Codex says neither a model nor a cost."""
+    try:
+        tokens = (_count(u["input_tokens"]), _count(u["output_tokens"])) if u["quality"] == "observed" else None
+        return (provider == "claude" or u["model"] is None and u["cost_usd"] is None) and strictjson.dumps(u) == strictjson.dumps(usage(provider, _models(u["model"]), tokens, _money(u["cost_usd"])))
+    except (LookupError, TypeError, ValueError):
+        return False
+
+
 def told(provider, said) -> Said:
     """What another process wrote down of an answer, only if read() could have given it. ValueError if not."""
     if not strictjson.fits(said, {"outcome": str, "reason": str, "turns": (int, type(None)), "usage": dict}):
         raise ValueError("not an answer")
-    said, u = Said(**said), said["usage"]
-    tokens = (_count(u.get("input_tokens")), _count(u.get("output_tokens"))) if u.get("quality") == "observed" else None
+    said = Said(**said)
     if said.outcome not in ("done", "failed", "over-budget") or said.reason not in REASONS or said.turns is not None and _count(said.turns) != said.turns \
-            or not strictjson.dumps(u) == strictjson.dumps(usage(provider, _models(u.get("model")), tokens, _money(u.get("cost_usd")))):
+            or not sound(provider, said.usage):
         raise ValueError("not an answer")
     return said
 

@@ -17,7 +17,7 @@ import os
 import re
 import sqlite3
 
-from . import ids, registry, statefiles, supervisor
+from . import ids, journal, registry, statefiles, supervisor
 
 SECONDS = 120  # how long a lease lasts without a sign of its holder
 CLOSED = ("finished", "abandoned")
@@ -267,8 +267,27 @@ class Holder:
         return list(doubts)
 
     # ---------------------------------------------------------------- inside a transaction
-    def _event(self, run_id, status, reason=""):
-        self.store.db.execute("INSERT INTO claim_events VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, self.project_id, status, reason, ids.now()))
+    def _event(self, run_id, status, reason="", **told):
+        """What happened to a claim, and what the Journal says of it: never the reason, which can name anything."""
+        db = self.store.db
+        seq = str(db.execute("INSERT INTO claim_events VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, self.project_id, status, reason, ids.now())).lastrowid)
+        run = dict(zip(("run_id", "project_id", "issue", "spec_hash", "base_commit"), db.execute("SELECT run_id, project_id, issue, spec_hash, base_commit FROM claims WHERE run_id = ?", (run_id,)).fetchone()))
+        if status == "claimed":
+            self._tell("run.started", {"base_commit": run["base_commit"]}, run, seq, "CLAIMED")
+        if status in ("claimed", "resumed"):
+            self._tell("lease.acquired", {**told, "resumed": status == "resumed"}, run, seq, "CLAIMED" if status == "claimed" else None)
+        if status == "claimed":
+            journal.moved(self.store, run, "CLAIMED", "it was claimed", seq)
+        elif status == "interrupted":
+            self._tell("lease.expired", told, run, seq)
+        elif status == "blocked" and journal.phase_of(db, run_id) != "BLOCKED":  # it can say so already only if an event is damaged, and that keeps no repository
+            journal.moved(self.store, run, "BLOCKED", "an approval of the claim could not be used", seq)
+        elif status in CLOSED:
+            self._tell("lease.released", {}, run, seq)
+            self._tell("run.finished", {"outcome": status}, run, seq)
+
+    def _tell(self, kind, payload, run, fact, phase=None):
+        journal.append(self.store, kind, payload, self.project_id, fact, run, phase)
 
     def _renew(self, run_id, now, until):
         self.store.db.execute("UPDATE leases SET slot = 1, holder = ?, pid = ?, heartbeat_at = ?, expires_at = ? WHERE run_id = ?", (self.token, os.getpid(), now, until, run_id))
@@ -282,6 +301,7 @@ class Holder:
         for h, why in answer["ended"].items():
             if h not in ended(db, mine):
                 db.execute("INSERT INTO approval_ends VALUES (NULL, ?, ?, ?, ?)", (mine, h, why, ids.now()))
+                journal.append(self.store, "github.observed", {"found": "an approval has ended", "approval": h}, mine, h)
         for branch, (repository, commit) in answer["seen"].items():
             last = db.execute("SELECT commit_id, seq FROM seen_commits WHERE (project_id, branch, repository) = (?, ?, ?) ORDER BY seq DESC LIMIT 1", (mine, branch, repository)).fetchone()
             if last is None or last[0] != commit and last[1] <= mark:
@@ -353,7 +373,7 @@ class Holder:
                             rec["policy"]["policy_hash"], its["project"], its["ticket"], answer["ledger"]["node_id"], answer["ledger"]["commit"], registry._actor(), now))
                 db.execute("INSERT INTO leases VALUES (?, ?, ?, 1, ?, ?, ?, ?)", (run_id, self.project_id, rec["repo"]["node_id"], self.token, os.getpid(), now, until))
                 db.executemany("INSERT INTO claim_criteria VALUES (NULL, ?, ?, ?)", [(run_id, self.project_id, c) for c in answer["ticket"]["acceptance_criteria"]["ids"]])
-                self._event(run_id, "claimed")
+                self._event(run_id, "claimed", expires_at=until)
             return "claimed", self._run(run_id)
 
     def go_on(self, run_id) -> str:
@@ -388,7 +408,7 @@ class Holder:
                     self._free()
                 self._nothing_new(answer, mark)
                 if resumed:
-                    self._event(run_id, "resumed")
+                    self._event(run_id, "resumed", expires_at=until)
                 self._renew(run_id, now, until)
             self._found = rec, reread, answer, mark
             return answer["ledger"]["commit"]
@@ -463,6 +483,6 @@ class Holder:
             else:
                 return run
             self.quiet(run_id)
-            self._event(run_id, "interrupted", why)
+            self._event(run_id, "interrupted", why, why="its holder is gone" if lease["holder"] != self.token else "it was late", last_sign=lease["heartbeat_at"])
             self.store.db.execute("UPDATE leases SET slot = NULL, holder = NULL, pid = NULL WHERE run_id = ?", (run_id,))
             return self._run(run_id)

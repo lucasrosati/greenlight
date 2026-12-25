@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import time
 
-from . import checkpoints, executables, ids, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
+from . import checkpoints, executables, ids, journal, leases, providers, registry, statefiles, strictjson, supervisor, worktrees
 
 BEAT = leases.SECONDS / 4  # between two signs of the holder
 LOOK = 1  # seconds between two looks at the supervisor
@@ -50,7 +50,10 @@ def _made(conn, where, *args) -> list[dict]:
         before = last.get(a["run_id"])
         if a["number"] != (before["number"] + 1 if before else 1) or before and before["end"] is None:
             raise registry.InconsistentRecord(f"the attempts of {a['run_id']} do not follow from each other")
-        a["end"] = outcome and {"outcome": outcome, "recorded_at": at, **strictjson.loads(result)}
+        try:
+            a["end"] = None if outcome is None else {**strictjson.loads(result), "outcome": outcome, "recorded_at": at}
+        except (TypeError, ValueError):
+            raise registry.InconsistentRecord(f"how attempt {a['number']} of {a['run_id']} ended cannot be read") from None
         last[a["run_id"]] = a
         out.append(a)
     return out
@@ -202,6 +205,12 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             h.at_work(run_id)
             _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
+            last = journal.phase_of(h.store.db, run_id)
+            if last == "IMPLEMENTED":  # _not_again() saw that its work was changed, and nobody had asked what comes next
+                journal.moved(h.store, run, "IMPLEMENTING", journal.CHANGED)
+            elif last == "CLAIMED":  # its worktree is open here, and the event that said so is damaged
+                journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")
+            journal.moved(h.store, run, "IMPLEMENTING", f"attempt {number} began", f"attempt-{number}")
         try:
             _supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [program, *providers.ADAPTERS[provider].argv(limits)], "env": worker.env, "where": where, "prompt": prompt, "reads": provider,
                                    "timeout_s": limits["timeout_s"], **_limits()})
@@ -242,9 +251,13 @@ def settle(h, run_id, env) -> dict | None:
     checkpoints.of(h.store, run, made)  # what is there has to add up
     with h._tx():
         h.store.db.execute("INSERT INTO attempt_ends VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, made[-1]["number"], outcome, strictjson.dumps(result), ids.now()))
-        now = of(h.store.db, run_id)
+        now, number = of(h.store.db, run_id), made[-1]["number"]
+        journal.append(h.store, "usage.observed", {"attempt": number, "outcome": outcome, "duration_ms": result["duration_ms"], **result["usage"]}, h.project_id, f"attempt-{number}", run)
         if checkpoints.implements(now[-1]):
-            checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", proof)
+            run = h.run(run_id)
+            if run["state"] != "blocked" and journal.phase_of(h.store.db, run_id) == "IMPLEMENTING":  # an end stays one, and a phase that the Journal does not know keeps nobody from saying how it ended
+                journal.moved(h.store, run, "IMPLEMENTED", f"attempt {number} implemented it", f"implemented-{number}")
+            checkpoints.write(h, run, now, "IMPLEMENTED", number, "BLOCKED" if run["state"] == "blocked" else "IMPLEMENTED", proof)
     return of(h.store.db, run_id)[-1]
 
 

@@ -173,7 +173,7 @@ class Host(unittest.TestCase):
     def refused(self, words, kind=registry.RegistryError):
         """Nothing of the claims changes. What was found out besides can be new."""
         def rows():
-            return {t: r for t, r in self.rows().items() if t not in ("seen_commits", "approval_ends")}
+            return {t: [x for x in r if t != "events" or x[2] != "github.observed"] for t, r in self.rows().items() if t not in ("seen_commits", "approval_ends")}
         before = rows()
         with self.assertRaises(kind) as ctx:
             yield ctx
@@ -1164,6 +1164,9 @@ class Ledger(Host):
         self.assertEqual(after, before)
 
 
+TOLD = {"claimed": ["run.started", "lease.acquired", "phase.transition"], "interrupted": ["lease.expired"], "resumed": ["lease.acquired"], "blocked": ["phase.transition"], **dict.fromkeys(("finished", "abandoned"), ["lease.released", "run.finished"])}
+
+
 class Interrupted(Host):
     """AC9: every write of every operation, killed or failing, before and after it had its effect. Then what the documents say to do."""
 
@@ -1256,13 +1259,14 @@ class Interrupted(Host):
                         with self.at("api") as h:  # and the host has its place again
                             self.assertEqual(h.claim(ids.new_run_id(), 1)[0], "claimed")
                 points[name] = n - 1
-        self.assertEqual(points, {"claim": 9, "beat": 3, "ask": 6, "resume": 7, "block": 7, "reconcile": 4, "finish": 4, "abandon": 4})  # after each statement, before and after the commit
+        self.assertEqual(points, {"claim": 12, "beat": 3, "ask": 6, "resume": 8, "block": 9, "reconcile": 5, "finish": 6, "abandon": 6})  # after each statement, before and after the commit
 
     def recover(self, story, again):
         """What is there is the state before the operation or the one after it, and it can be brought to its end from both."""
         runs = self.runs()
         said = [e["status"] for r in runs for e in r["events"]]
         self.assertIn(said, (story, story[:-1]))
+        self.assertEqual([k for k, in self.sql("SELECT type FROM events WHERE run_id IS NOT NULL ORDER BY event_id")], [k for status in said for k in TOLD[status]])  # the Journal has what the ledger has, and no more
         if again:
             self.assertEqual(said, story)  # repeated by whoever saw it fail: as if nothing had happened
         self.clock += 3 * leases.SECONDS

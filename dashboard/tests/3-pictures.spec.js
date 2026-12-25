@@ -1,0 +1,14 @@
+// The pictures of docs/dashboard.md: `PICTURES=../docs/images npx playwright test --workers=1 pictures`. They show the synthetic demo, and say so.
+import path from "node:path";
+import { expect, go, runOf, test } from "./help.js";
+
+test.skip(!process.env.PICTURES, "only when somebody wants new ones");
+const LOOKS = [["overview", "light", 1280, 860], ["overview", "dark", 1280, 860], ["projects", "light", 1280, 860], ["runs", "dark", 1280, 640], ["run-blocked", "dark", 1280, 1010], ["run-resumed", "light", 1280, 860], ["journal", "light", 1280, 760], ["usage", "dark", 1280, 1100], ["overview-phone", "dark", 390, 844], ["run-phone", "light", 390, 844]];
+for (const [name, colorScheme, width, height] of LOOKS) test(`${name} in ${colorScheme}`, async ({ page, request }) => {
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+  const where = name.startsWith("run-") ? `runs/${await runOf(request, name === "run-resumed" ? 207 : 81)}` : name.replace("-phone", "");
+  await go(page, `${where}${name.startsWith("run-") ? "" : "?period=30d"}`);
+  await expect(page.locator("#live")).toHaveText("Live");
+  await page.screenshot({ path: path.join(process.env.PICTURES, `dashboard-${name}${/phone/.test(name) ? "" : `-${colorScheme}`}.png`) });
+});

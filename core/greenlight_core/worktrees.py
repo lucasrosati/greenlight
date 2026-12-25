@@ -19,7 +19,7 @@ import stat
 import tempfile
 import typing
 
-from . import executables, gitio, onboarding, paths, registry, statefiles
+from . import executables, gitio, journal, onboarding, paths, registry, statefiles
 
 PATIENCE = 600  # seconds for a git command: a repository can be large
 LISTING = 64 << 20  # bytes of what git writes to look at a worktree: its index, and the names of the files
@@ -436,6 +436,7 @@ def create(h, run_id, env) -> tuple[str, pathlib.Path]:
     with h._tx():
         h.at_work(run_id)
         _say(h, run, "ready", made)
+        journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")
     return "created", where
 
 

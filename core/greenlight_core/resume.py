@@ -6,7 +6,32 @@ No command uses this yet: nothing is eligible, and there is no step after the im
 """
 from __future__ import annotations
 
-from . import attempts, checkpoints, leases
+from . import attempts, checkpoints, journal, leases, worktrees
+
+_FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED}
+
+
+def _record(h, run, phase, env, found, look):
+    """Write down in which phase the run was found, one transition after the other: that work was changed is said before anything that follows from it (spec §7).
+
+    Out of FAILED it takes more than one look: the approvals of the claim are asked for again after it, and then the work is looked at again, as before an attempt. In the transaction the lease is held in time, and the
+    project, its files and the ledger are as they were when the approvals were found.
+    """
+    run_id = run["run_id"]
+    last = journal.phase_of(h.store.db, run_id)
+    if last in (None, phase):
+        return
+    if last == "FAILED":  # not for the others: a question without an answer blocks a run for good, and a second look takes its time from the lease
+        h.beat(run_id)  # the look had its time, and the question has its own
+        checkpoints.going_on(h, run_id, env)
+        if look() != found:
+            raise worktrees.Unavailable("its work was changed while it was looked at: ask again")
+    with h.as_found() if last == "FAILED" else h._tx():
+        if last == "FAILED":
+            h.at_work(run_id)
+        for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:
+            journal.moved(h.store, run, to, _FOUND.get((last, to), "it was found so"))  # which is no reason, and refused
+            last = to
 
 
 def resume(h, run_id, env) -> dict:
@@ -30,12 +55,17 @@ def resume(h, run_id, env) -> dict:
         try:
             checkpoints.going_on(h, run_id, env)  # the approvals of the claim, and no newer ones: a checkpoint is none
             run = h.run(run_id)
-            phase, following, attempt, proof = checkpoints.stage(h, run, made, checkpoints.observed(h, run, env))
-            if following == "implement":
-                attempts.allowed(h, run)
+
+            def look():
+                return checkpoints.stage(h, run, made, checkpoints.observed(h, run, env))
+            phase, following, attempt, proof = found = look()
+            try:
+                if following == "implement":
+                    attempts.allowed(h, run)
+            except attempts.Exhausted:
+                phase, following, attempt = "FAILED", "person", None
+            _record(h, run, phase, env, found, look)
             return said(phase, following, attempt, proof)
         except leases.Blocked:
             pass
-        except attempts.Exhausted:
-            return said("FAILED", "person")
     return said("BLOCKED", "person")
