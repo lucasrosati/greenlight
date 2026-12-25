@@ -22,6 +22,7 @@ def _record(h, run, phase, env, found, look):
     if last in (None, phase):
         return
     if last == "FAILED":  # not for the others: a question without an answer blocks a run for good, and a second look takes its time from the lease
+        h.beat(run_id)  # the look had its time, and the question has its own
         checkpoints.going_on(h, run_id, env)
         if look() != found:
             raise worktrees.Unavailable("its work was changed while it was looked at: ask again")

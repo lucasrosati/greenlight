@@ -610,8 +610,9 @@ class Phases(Story):
             self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED)])
 
     def test_a_worktree_that_takes_its_time(self):
-        """One look can take more than half of the time that a lease has, and all of it if nobody goes on with what it finds."""
-        real, takes = checkpoints.observed, 65
+        """One look can take nearly all of the time that a lease has, and the answer about the approvals the rest; and more than that if nobody goes on with what it finds."""
+        real, takes = checkpoints.observed, 100
+        self.during = lambda: setattr(self, "clock", self.clock + 25)
 
         def observed(*a):
             self.clock += takes
@@ -623,7 +624,9 @@ class Phases(Story):
             with unittest.mock.patch.object(checkpoints, "observed", observed):
                 self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
                 (where / "code/a.txt").write_text("3\n")
+                h.beat(run_id)  # as its holder does between its steps
                 self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
+                h.beat(run_id)
                 (where / "code/a.txt").write_text("by hand\n")
                 takes = leases.SECONDS + 1
                 self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
