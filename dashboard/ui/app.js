@@ -289,7 +289,7 @@ function phases(r) {
 function meter(b) {
   const says = b.measure === "cents" ? (n) => usd(n / 100) : (n) => plain.format(n), kept = b.reserved === null ? b.limit : b.reserved, used = Math.min(100, (100 * (b.used || 0)) / b.limit), rest = Math.min(100 - used, (100 * kept) / b.limit), full = used + rest;
   return h("div", { class: "meter" }, h("p", null, h("span", null, `Each ${b.scope}, ${b.measure === "cents" ? "cost" : "tokens"}`), h("span", { class: "num" }, b.used === null ? unknown() : `${b.measure === "cents" ? "≈ " : ""}${says(b.used)}`, b.unknown ? `${b.used === null ? ", " : " + "}${b.reserved === null ? "an unknown part" : `${says(b.reserved)} held for ${count(b.unknown, "unknown session")}`}` : "", h("span", { class: "muted" }, ` of ${says(b.limit)}`))),
-    h("div", { class: "rail", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(full), "aria-label": `Budget of the ${b.scope} in ${b.measure}` }, h("div", { class: `used ${full >= 100 ? "badfill" : full >= 80 ? "warnfill" : ""}`, "--w": used }), h("div", { class: "kept", "--w": rest })));
+    h("div", { class: "rail", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(full), "aria-valuetext": b.used === null ? "unknown" : null, "aria-label": `Budget of the ${b.scope} in ${b.measure}` }, h("div", { class: `used ${full >= 100 ? "badfill" : full >= 80 ? "warnfill" : ""}`, "--w": used }), h("div", { class: "kept", "--w": rest })));
 }
 
 // the time of a run from left to right: who had it, the sessions, and what was written down

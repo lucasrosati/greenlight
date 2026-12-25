@@ -26,6 +26,7 @@ STREAMS = 16  # browsers that can listen at the same time
 LOOK = 0.5  # seconds between two looks at the Journal, and for the file that ends it
 ALIVE = 15  # seconds between two signs to a browser when nothing happens
 PAGE = 200  # events in one look
+_UNREAD = (registry.RegistryError, statefiles.StateError, schema.SchemaError, sqlite3.Error, OSError)  # why the registry cannot be read now
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/app.css": ("app.css", "text/css; charset=utf-8"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 _HEADERS = {"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin", "Cache-Control": "no-store"}
@@ -102,7 +103,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(400, {"error": str(e)})
         except views.Unknown as e:
             return self._json(404, {**e.head, "error": str(e)})
-        except (registry.RegistryError, statefiles.StateError, schema.SchemaError, sqlite3.Error, OSError) as e:
+        except _UNREAD as e:
             if isinstance(e, (ConnectionError, TimeoutError)):
                 raise
             return self._json(503, {"error": f"the registry cannot be read now ({type(e).__name__})"}, Retry_After="2")
@@ -124,6 +125,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         A cursor is of one journal, and says which. If it does not, or it is of another one, or of an event that is not there, the first message says so, and what follows begins now.
         """
         if self.command == "HEAD":
+            with views.looking(self.server.db, self.server.validator) as store:
+                views.head(store)  # as GET would begin
             return self._send(200, "text/event-stream", b"")
         if not self.server.streams.acquire(blocking=False):
             return self._json(503, {"error": f"{STREAMS} browsers listen already"}, Retry_After="5")
@@ -145,10 +148,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._say(f"retry: 1000\nid: {cursor}\nevent: hello\ndata: {strictjson.dumps({**now, 'reset': reset})}")  # with an id: whoever loses the connection before the first event has a cursor too
             quiet, pause = time.monotonic(), 0
             while self._listens(pause):
-                with views.looking(self.server.db, self.server.validator) as store:
-                    if views.head(store)["journal"] != now["journal"]:
-                        return  # another journal is in its place: the browser comes back, and is told
-                    found = journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project")) if store else []
+                try:
+                    with views.looking(self.server.db, self.server.validator) as store:
+                        if views.head(store)["journal"] != now["journal"]:
+                            return  # another journal is in its place: the browser comes back, and is told
+                        found = journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project")) if store else []
+                except _UNREAD:
+                    return  # this answer has begun, and can say no more than that it is over: the next one says why
                 for e in found:
                     self._say(f"id: {e['event_id']}\nevent: journal\ndata: {strictjson.dumps({'origin': now['origin'], **e})}")
                     cursor = e["event_id"]

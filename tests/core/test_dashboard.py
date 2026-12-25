@@ -655,6 +655,23 @@ class Stream(Served):
         self.sql("UPDATE meta SET value = ? WHERE key = 'journal_id'", "1" * 32)  # as if another registry had taken its place
         self.assertIsNone(events())
 
+    def test_a_registry_that_goes_away_meanwhile(self):
+        """An answer that began ends there, and nothing of another one is in it. The next one says what is wrong."""
+        self.serve()
+        for what, (breaks, mends) in {"no name": (lambda: self.sql("UPDATE meta SET value = 'x' WHERE key = 'journal_id'"), lambda: registry.Store(self.db, VALIDATOR).close()), "no table": (lambda: self.sql("ALTER TABLE events RENAME TO away"), lambda: self.sql("ALTER TABLE away RENAME TO events"))}.items():
+            with self.subTest(what), contextlib.closing(socket.create_connection(("127.0.0.1", self.port), timeout=10)) as s:
+                s.sendall(f"GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n".encode())
+                got = b""
+                while b"event: hello" not in got:
+                    got += s.recv(65536)
+                breaks()
+                while more := s.recv(65536):
+                    got += more
+                self.assertEqual((got.count(b"HTTP/1.1"), b"error" in got), (1, False))
+                self.assertEqual([self.http("/api/stream", method)[0] for method in ("GET", "HEAD")], [503, 503])
+                mends()
+                self.assertEqual([self.http(where, "HEAD")[0] for where in ("/api/stream", "/api/summary")], [200, 200])
+
     def test_of_one_project(self):
         self.serve()
         events = self.listen(project=self.ids["api"])
