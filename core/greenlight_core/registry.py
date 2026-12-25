@@ -577,6 +577,23 @@ class Store:
         return self.update(ref, mutate, f"lifecycle -> {lifecycle}")
 
 
+class Reader(Store):
+    """The Registry for whoever only looks (the dashboard). SQLite opens it for reading and refuses to write, no table is made, and no lock of Greenlight is taken. SQLite can still make its own -wal and -shm files."""
+
+    def __init__(self, path, validator):
+        self.path, self.validator = pathlib.Path(path), validator
+        if statefiles.check_database(self.path) is None:
+            raise NotFound("no registry database yet")
+        with _ONE_READER:
+            _OPEN_STORES.add(self)
+        try:
+            self.db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=PATIENCE, isolation_level=None)
+        except BaseException:
+            _OPEN_STORES.discard(self)
+            raise
+        self.db.execute("PRAGMA query_only = ON")
+
+
 def _told_as(rec, new) -> str:
     """The type of the event of a revision, by what changed. An onboarding that goes back a step, because it was undone or is not verified any more, is only an update."""
     before, now = rec["onboarding"]["state"], new["onboarding"]["state"]

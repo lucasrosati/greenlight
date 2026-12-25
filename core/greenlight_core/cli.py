@@ -1,5 +1,5 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1). None for leases.py (B2).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5). None for leases.py (B2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
@@ -23,7 +23,7 @@ import tempfile
 from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, leases, onboarding, paths, policy, registry, schema, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
-POLICY = SCHEMAS.parents[1] / "policy"
+POLICY, UI = SCHEMAS.parents[1] / "policy", SCHEMAS.parents[1] / "dashboard" / "ui"
 _ALIAS = re.compile(r"[a-z][a-z0-9-]{1,39}")  # fullmatch: no trailing newline
 
 
@@ -47,6 +47,12 @@ def _profile(value):
 def _issue(value):
     if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
         raise argparse.ArgumentTypeError("the Issue is named by its number, for example 12")
+    return int(value)
+
+
+def _port(value):
+    if not re.fullmatch(r"0|[1-9][0-9]{3,4}", value) or not (value == "0" or 1024 <= int(value) <= 65535):
+        raise argparse.ArgumentTypeError("a port is a number from 1024 to 65535, or 0 for any that is free")
     return int(value)
 
 
@@ -667,6 +673,20 @@ def cmd_tickets_check(a, env, home, validator):
     return 0 if out["eligible"] else 1 if any(r["state"] == "failed" for r in out["requirements"]) else 2
 
 
+def cmd_dashboard(a, env, home, validator):
+    from . import dashboard  # its server is for nobody else
+    if a.dcmd == "start":
+        dashboard.start(home, validator, UI, a.port, lambda url: print(f"dashboard: {url} (only on this computer, read-only)\nctrl-C here, or `greenlight dashboard stop`, ends it", flush=True))
+        print("dashboard: stopped")
+        return 0
+    if a.dcmd == "stop":
+        print("dashboard: stopped" if dashboard.stop(home) else "dashboard: not running")
+        return 0
+    url = dashboard.running(home)
+    _print({"running": url is not None, "url": url}, True) if a.json else print(f"dashboard: {url or 'not running'}")
+    return 0 if url else 1
+
+
 def _files(files):
     for f in files:
         yield f"{f['action']} {f['path']}: {f['reason']}"
@@ -733,6 +753,13 @@ def build_parser():
     tc.add_argument("--issue", required=True, type=_issue, metavar="NUMBER")
     tc.add_argument("--json", action="store_true")
     tc.set_defaults(fn=cmd_tickets_check)
+    h = sub.add_parser("dashboard", help="the Control Center: a page on this computer that shows projects, runs, events and usage, and changes nothing")
+    hsub = h.add_subparsers(dest="dcmd", required=True)
+    hs = hsub.add_parser("start", help="serve it on 127.0.0.1 until ctrl-C or `dashboard stop`")
+    hs.add_argument("--port", type=_port, default=4780, help="4780 if not given")
+    hsub.add_parser("stop")
+    hsub.add_parser("status", help="its address; ends with 1 if it is not running").add_argument("--json", action="store_true")
+    h.set_defaults(fn=cmd_dashboard)
     i = sub.add_parser("init", help="the bootstrap plan of a registered project: show, apply, undo, verify")
     i.add_argument("--project", required=True, help="alias or project_id")
     what = i.add_mutually_exclusive_group(required=True)
