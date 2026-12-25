@@ -72,7 +72,7 @@ A check that needs dependencies has to install them itself.
   not there under its own digest is not there, and if the settings of the worktree are not those that it was made with, nothing is started. The attributes of the operator and of the system do not count either.
 - A disk that takes two names of the commit for the same (`a/x` and `A/y` on most Macs) cannot have a copy of it, and there is no answer.
 - Nothing in the worktree changes, not even the date of a file.
-- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed: three times its size, because git writes it as an object too and can make each end of a line longer, and a block for each file and directory.
+- A tree can name one large file any number of times. About how much a copy takes is worked out before it is written, also of work that is not committed: three times the size of its files, because git writes it as an object too and can make each end of a line longer, and a block for each file and directory. What git itself needs besides comes out of the 10 GiB that Greenlight always spares.
 - What a check leaves in its copy is deleted with it. If the system does not let Greenlight delete something of it, that stays in `.<ticket>-<run_id>.verifying-…`, and a person can.
 - A submodule is an empty directory in it, as in the worktree.
 
@@ -143,7 +143,7 @@ A check runs as a session of B3 does ([providers.md](providers.md)): the same su
 
 If whoever verifies is gone, the supervisor ends the check. The next one who holds the project deletes the copy and writes down how it ended: it failed, if one of its checks had failed by then, and gave no answer if not. Then it can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
 
-If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail, also if Greenlight itself fails, or is killed, after that: what a check said is kept as soon as it is known. No check begins when the time is over.
+If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail, also if Greenlight itself fails, or is killed, after that: what a check said is kept as soon as it is known. Only a kill in the moment between the end of a check and that takes it away. No check begins when the time is over.
 
 ## What a host has to have
 
