@@ -8,8 +8,22 @@ from __future__ import annotations
 
 from . import attempts, checkpoints, journal, leases
 
+_FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED}
 
-_FOUND = {"CLAIMED": "there is no worktree", "IMPLEMENTING": "its work was changed after it was written down", "IMPLEMENTED": "its work is as it was written down", "FAILED": "no attempt is left"}  # why it is another phase than the last one
+
+def _record(h, run_id, phase):
+    """Write down in which phase the run was found, one transition after the other: that work was changed is said before anything that follows from it (spec §7).
+
+    In one transaction in which the lease is held in time, and the project, its files and the ledger are as they were when the approvals of the claim were found.
+    """
+    last, run = journal.phase_of(h.store.db, run_id), h.run(run_id)
+    if last in (None, phase):
+        return
+    with h.as_found():
+        h.at_work(run_id)
+        for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:
+            journal.moved(h.store, run, to, _FOUND.get((last, to), "it was found so"))  # which is no reason, and refused
+            last = to
 
 
 def resume(h, run_id, env) -> dict:
@@ -39,9 +53,7 @@ def resume(h, run_id, env) -> dict:
                     attempts.allowed(h, run)
             except attempts.Exhausted:
                 phase, following, attempt = "FAILED", "person", None
-            if journal.phase_of(h.store.db, run_id) != phase:
-                with h._tx():
-                    journal.moved(h.store, run, phase, _FOUND[phase])
+            _record(h, run_id, phase)
             return said(phase, following, attempt, proof)
         except leases.Blocked:
             pass

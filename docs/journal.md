@@ -24,15 +24,15 @@ A payload has exactly the keys of its contract, and each value is a number, a ti
 | `registry.registered`, `registry.updated`, `registry.lifecycle`, `onboarding.planned`, `onboarding.applied`, `onboarding.verified` | each revision of a project has one, by what changed | `registry.revision/1`: `revision`, `lifecycle`, `onboarding`, `configuration` (its hash) |
 | `run.started`, `run.finished` | a claim, and its end | `base_commit`; `outcome` (`finished` or `abandoned`) |
 | `lease.acquired`, `lease.expired`, `lease.released` | the lease of a repository was taken (`resumed`: after an interruption), its holder was gone or late, it was let go of | `expires_at`, `resumed`; `why`, `last_sign`; nothing |
-| `phase.transition` | the ticket was claimed, its worktree is ready, an attempt began, implemented it, or an approval could not be used; or `resume` found another phase than the last one | `from`, `to`, `reason` (one of a few sentences) |
+| `phase.transition` | the ticket was claimed, its worktree is ready, an attempt began, implemented it, or an approval could not be used; or `resume` found that the work was changed, was put back, or has no attempt left | `from`, `to`, `reason` (one of a few sentences) |
 | `usage.observed` | a session of a provider ended | `attempt`, `provider`, `outcome`, `duration_ms`, `model`, tokens and cost with their quality and source; what is not known is `null` |
 | `checkpoint.written` | [checkpoints.md](checkpoints.md) | `checkpoint_id`, `classification` |
 | `github.observed` | an approval was found to have ended, for good | `found`, `approval` (its hash) |
 
 An attempt that begins is a `phase.transition` to `IMPLEMENTING`, also from `IMPLEMENTING`: the phase begins anew.
 
-**A phase can go back, and that is for the owner to decide.** The Journal records the phase as [checkpoints.md](checkpoints.md#how-a-run-goes-on) defines it, which is what the evidence allows now. So a run whose work was changed goes from `IMPLEMENTED` back to `IMPLEMENTING`, or to `FAILED` if no attempt is left, and from there to `IMPLEMENTED` again if the work was put back.
-That follows §9.4 of the spec (a proof whose inputs changed is stale, and its phase is run again). §7 says that transitions are monotonic, and has no way out of `FAILED`. Both cannot be taken literally. `READY`, where a claim comes from, is never recorded itself: the claim is the first transition that there is.
+**A phase can go back, and history cannot** ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)). The transitions that there can be are a closed table in the [spec](spec/v1.md#history-phase-and-end) and in the core, each with its reasons. A run goes from `IMPLEMENTED` back to `IMPLEMENTING` only because its work was changed, and
+that is an event of its own. The core refuses any other transition, and any at all of a run that is finished, abandoned or blocked. `READY`, where a claim comes from, is never recorded itself: the claim is the first transition that there is.
 
 **Not in it:**
 

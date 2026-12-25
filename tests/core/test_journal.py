@@ -12,11 +12,13 @@ import unittest.mock
 import zlib
 
 from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, worktrees
+from support import ROOT
 from test_checkpoints import WORK, Runs
 from test_integrity import VALIDATOR
 from test_leases import ALIASES, START, Host, project, stamp
 
 HASH = "sha256:" + "a" * 64
+SPEC = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 RUN = {"run_id": "run_" + "0" * 26, "issue": 12, "spec_hash": HASH}
 
 
@@ -195,13 +197,13 @@ class Append(Events):
         self.assertEqual(([i for i, _ in rows], len({k for _, k in rows})), (list(range(first + 1, first + 71)), 70))
 
 
-class Told(Runs, Events):
-    """AC1: what each operation of the core writes, and that it is one with it."""
-
-    PLANNED = {"revision": 2, "lifecycle": "REGISTERED", "onboarding": "none"}
-
+class Story(Runs, Events):
     def phases(self, alias="web", after=0):
         return [(p["from"], p["to"], p["reason"]) for k, _, p in self.told(alias, after) if k == "phase.transition"]
+
+
+class Told(Story):
+    """AC1: what each operation of the core writes, and that it is one with it."""
 
     def kinds(self, after=0, alias="web"):
         return [k for k, _, _ in self.told(alias, after)]
@@ -304,7 +306,8 @@ class Told(Runs, Events):
                 self.next(h, run_id)
                 with self.nothing():
                     self.next(h, run_id)
-        self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "FAILED", "no attempt is left"), ("FAILED", "IMPLEMENTED", "its work is as it was written down"), ("IMPLEMENTED", "FAILED", "no attempt is left")])
+        fails = [("IMPLEMENTED", "IMPLEMENTING", "its work was changed after it was written down"), ("IMPLEMENTING", "FAILED", "no attempt is left")]
+        self.assertEqual(self.phases(after=first), [*fails, ("FAILED", "IMPLEMENTED", "its work is as it was written down"), *fails])
         self.reconcile()
         run_id = self.crashed(alias="api")
         first = self.last()
@@ -414,6 +417,182 @@ class Told(Runs, Events):
                     h.release(run_id, "abandoned")
 
 
+class Phases(Story):
+    """Decision 7 of #55 (ADR-0010, spec §7): history is only added to, the phase of an open run follows its evidence, and an end is an end."""
+
+    CHANGED, RESTORED, LEFT = "its work was changed after it was written down", "its work is as it was written down", "no attempt is left"
+
+    def test_the_spec_and_the_core_have_the_same_transitions(self):
+        text = SPEC[SPEC.index("### History, phase and end"):]
+        rows = re.findall(r"^\| `([A-Z]+)` \| `([A-Z]+)` \| ([^|]*) \|", text[:text.index("\n### ", 10)], re.M)
+        self.assertEqual(sorted((a, b) for a, b, _ in rows), sorted(journal.TRANSITIONS))
+        order = {p: n for n, p in enumerate(p for p in journal.PHASES if p not in ("BLOCKED", "FAILED"))}
+        back = {(a, b) for a, b in journal.TRANSITIONS if a in order and b in order and order[b] < order[a]}
+        self.assertEqual(back, {("IMPLEMENTED", "IMPLEMENTING")})  # the only step back that is built
+        self.assertEqual({(a, b) for a, b, when in rows if "**back**" in when}, back)
+        self.assertEqual({b for a, b in journal.TRANSITIONS if a == "FAILED"}, {"IMPLEMENTED", "BLOCKED"})
+        for end in ("BLOCKED", "MERGED", "RETRO", "DONE"):
+            self.assertEqual([b for a, b in journal.TRANSITIONS if a == end], [], end)
+
+    def test_every_other_transition_is_refused(self):
+        """Whatever asks for it, and with whatever reason. Also when it is read: the core did not write that."""
+        reasons = {"it was claimed", "its worktree is ready", "attempt 1 began", "attempt 1 implemented it", self.CHANGED, self.RESTORED, self.LEFT, "an approval of the claim could not be used", "attempt 1 began again"}
+        run_id, allowed = ids.new_run_id(), 0
+        with self.at("web") as h:
+            run = h.claim(run_id, 12)[1]
+            with self.nothing():
+                for a in journal.PHASES:
+                    with unittest.mock.patch.object(journal, "phase_of", lambda *_: a):
+                        for b in journal.PHASES:
+                            for reason in reasons:
+                                fine = (a, b) in journal.TRANSITIONS and journal.TRANSITIONS[a, b].fullmatch(reason) is not None
+                                allowed += fine
+                                self.assertEqual(journal._wrong("phase.transition", "phase.transition/1", {"from": a, "to": b, "reason": reason}) is None, fine, (a, b, reason))
+                                if not fine:
+                                    with self.assertRaises(registry.LifecycleError, msg=(a, b, reason)), h.store.tx():
+                                        journal.moved(h.store, run, b, reason)
+        self.assertEqual(allowed, len(journal.TRANSITIONS) + 1)  # each has one reason, and only IMPLEMENTING to IMPLEMENTED has two
+
+    def test_only_evidence_that_is_not_valid_any_more_takes_a_phase_back(self):
+        """Not time, not a restart, not another process, and not that somebody asks again."""
+        run_id = self.crashed()
+        where, first = self.place(run_id), self.last()
+        for _ in range(3):
+            self.clock += 3 * leases.SECONDS
+            self.reconcile()
+            with self.at("web") as h:
+                self.assertEqual((self.next(h, run_id)["phase"], self.next(h, run_id)["next"]), ("IMPLEMENTED", "verify"))
+                with self.assertRaises(registry.Conflict):  # nor whoever wants another attempt
+                    self.implement(h, run_id, number=2)
+        self.assertEqual(self.phases(after=first), [])
+        (where / "code/a.txt").write_text("by hand\n")
+        self.reconcile()
+        with self.at("web") as h:
+            self.assertEqual(self.next(h, run_id)["next"], "implement")
+        self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "IMPLEMENTING", self.CHANGED)])
+
+    def test_an_attempt_says_first_why_the_phase_goes_back(self):
+        """Also if nobody asked what comes next."""
+        with self.working() as (h, run_id, where):
+            self.implement(h, run_id)
+            first = self.last()
+            (where / "code/a.txt").write_text("by hand\n")
+            self.implement(h, run_id, "echo more > code/more.txt", number=2)
+        self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "IMPLEMENTING", "attempt 2 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 2 implemented it")])
+
+    @contextlib.contextmanager
+    def failed(self, attempts_=3):
+        """(the holder, a run whose work was changed after its last attempt, its worktree, what puts the work back)."""
+        with self.working() as (h, run_id, where):
+            for n in range(1, attempts_):
+                self.implement(h, run_id, "exit 3", number=n)
+            self.implement(h, run_id, number=attempts_)
+            work = (where / "code/a.txt").read_text()
+            (where / "code/a.txt").write_text("by hand\n")
+            self.assertEqual((self.next(h, run_id)["phase"], self.next(h, run_id)["next"]), ("FAILED", "person"))
+            yield h, run_id, where, lambda: (where / "code/a.txt").write_text(work)
+
+    def test_out_of_failed_with_exactly_the_work_that_was_there(self):
+        with self.failed() as (h, run_id, where, back):
+            first = self.last()
+            for what, almost in {"another text": lambda: (where / "code/a.txt").write_text("nearly\n"), "one file more": lambda: (back(), (where / "more.txt").write_text("")), "one that can be executed": lambda: ((where / "more.txt").unlink(), (where / "code/new.txt").chmod(0o755))}.items():
+                with self.subTest(what):
+                    almost()
+                    with self.nothing():
+                        self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+            (where / "code/new.txt").chmod(0o644)
+            said = self.next(h, run_id)
+            self.assertEqual((said["phase"], said["next"], said["checkpoint"]), ("IMPLEMENTED", "verify", self.kept(h, run_id)[-1]["checkpoint_id"]))
+            self.assertEqual(self.phases(after=first), [("FAILED", "IMPLEMENTED", self.RESTORED)])
+
+    def test_that_gives_no_attempt_and_no_budget_back(self):
+        self.limit(budget={"claude": {"run": {"tokens": 7000}}})  # one session uses 2241
+        with self.working() as (h, run_id, where):
+            for n in (1, 2, 3):
+                (where / f"n{n}.txt").write_text("x")
+                self.implement(h, run_id, f"echo {n} > code/a.txt", number=n)
+            made = self.sql("SELECT * FROM attempts"), self.sql("SELECT * FROM attempt_ends")
+            (where / "code/a.txt").write_text("by hand\n")
+            self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+            (where / "code/a.txt").write_text("3\n")
+            self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
+            (where / "code/a.txt").write_text("by hand\n")
+            with self.assertRaises(attempts.Exhausted):  # it is spent, before and after
+                self.implement(h, run_id, number=4)
+            self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+            self.assertEqual((self.sql("SELECT * FROM attempts"), self.sql("SELECT * FROM attempt_ends")), made)
+            limits = h.store.get("web")["limits"]
+            self.assertEqual((limits["max_attempts"], limits["budget"]["claude"]["run"]["tokens"], sum(attempts._used(a, "tokens") for a in attempts.of(h.store.db, run_id))), (3, 7000, 3 * 2241))
+
+    def test_out_of_failed_only_with_the_approvals_of_the_claim(self):
+        """They are asked for right before, and have to hold still when it is written down."""
+        with self.failed() as (h, run_id, _, back):
+            back()
+            first = self.last()
+            clock = self.clock
+            for what, change in {"the lease": lambda: setattr(self, "clock", clock + 3 * leases.SECONDS), "the policy": lambda: setattr(self, "reread", (["the policy changed"], [])), "the ledger": lambda: self.sql("INSERT INTO seen_commits VALUES (NULL, ?, 'ledger', ?, ?, 'x')", self.ids["api"], self.ledger, "5" * 40), "the project": lambda: self.sql("UPDATE projects SET updated_at = 'x' WHERE alias = 'web'")}.items():
+                with self.subTest(what):
+                    whole, real = self.sql("SELECT updated_at FROM projects WHERE alias = 'web'")[0], checkpoints.observed
+
+                    def looked(*a):
+                        change()  # while the work is looked at, which takes its time
+                        return real(*a)
+                    with unittest.mock.patch.object(checkpoints, "observed", looked), self.assertRaises(registry.RegistryError):
+                        self.next(h, run_id)
+                    self.assertEqual(self.phases(after=first), [])
+                    self.reread, self.clock = ([], []), clock
+                    self.sql("UPDATE projects SET updated_at = ? WHERE alias = 'web'", *whole)
+            self.heads = "5" * 40, self.heads[1]
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")
+            self.assertEqual(self.phases(after=first), [("FAILED", "BLOCKED", "an approval of the claim could not be used")])
+            self.wrong = {}
+            with self.nothing():
+                self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")  # and not when they are good again
+
+    def test_nobody_comes_back_from_an_end(self):
+        """Finished, abandoned or blocked for good: the work can be as it was, and the approvals good. Nothing is written of its phase any more."""
+        for end in ("finished", "abandoned", "blocked"):
+            with self.subTest(end), self.failed() as (h, run_id, _, back):
+                if end == "blocked":
+                    self.wrong = {"web": {"ticket": ("failed", None)}}
+                    self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")
+                    self.wrong = {}
+                else:
+                    h.release(run_id, end)
+                    self.next(h, run_id)  # an interruption that nobody had written down
+                back()
+                run = h.run(run_id)
+                with self.nothing():
+                    said = self.next(h, run_id)
+                    self.assertEqual((said["phase"], said["next"]), ("BLOCKED", "person") if end == "blocked" else (None, None))
+                    for (a, b), reason in journal.TRANSITIONS.items():
+                        said, last = reason.pattern.replace(r"\d+", "4").split("|")[0], "BLOCKED" if b == end.upper() else a  # that it is blocked is where it is
+                        with unittest.mock.patch.object(journal, "phase_of", lambda *_: last), self.assertRaises(registry.LifecycleError, msg=(a, b)), h.store.tx():
+                            journal.moved(h.store, run, b, said)
+                    with self.assertRaises(registry.RegistryError):
+                        self.implement(h, run_id, number=4)
+                if end == "blocked":
+                    h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", end])}}
+
+    def test_a_run_from_before_there_was_a_journal(self):
+        """Where its phase began was never recorded, so none is made up. It goes on all the same."""
+        for work in (None, WORK):
+            with self.subTest(work=work):
+                run_id = self.crashed(work)
+                self.sql("DROP TRIGGER events_no_delete")
+                self.sql("DELETE FROM events WHERE run_id = ? AND type <> 'checkpoint.written'", run_id)
+                with self.at("web") as h:
+                    self.assertEqual(self.next(h, run_id)["next"], "implement" if work is None else "verify")
+                    self.assertEqual(self.phases(), [])
+                    if work is None:
+                        self.implement(h, run_id)
+                        self.assertEqual((self.phases(), self.next(h, run_id)["next"]), ([], "verify"))
+                    h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", work])}}
+
+
 class Read(Events):
     def test_from_a_cursor(self):
         with self.store() as s:
@@ -508,6 +687,6 @@ class Decides(unittest.TestCase):
         self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "worktrees"})
 
 
-del Runs, Host, attempts, checkpoints, policy  # what this is made of runs in its own module
+del Runs, Host  # what this is made of runs in its own module
 if __name__ == "__main__":
     unittest.main()

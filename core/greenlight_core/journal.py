@@ -33,8 +33,7 @@ PAYLOADS = {
     **dict.fromkeys(("registry.registered", "registry.updated", "registry.lifecycle", "onboarding.planned", "onboarding.applied", "onboarding.verified"), _REVISION),
     "run.started": ("run.started/1", {"base_commit": COMMIT}),
     "run.finished": ("run.finished/1", {"outcome": _words("finished", "abandoned")}),
-    "phase.transition": ("phase.transition/1", {"from": _words(*PHASES), "to": _words(*PHASES), "reason": re.compile(
-        r"it was claimed|its worktree is ready|there is no worktree|attempt \d+ (?:began|implemented it)|its work (?:was changed after|is as) it was written down|no attempt is left|an approval of the claim could not be used")}),
+    "phase.transition": ("phase.transition/1", {"from": _words(*PHASES), "to": _words(*PHASES), "reason": re.compile(r"[a-z0-9 ]+")}),  # and TRANSITIONS
     "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "INTERRUPTED", "BLOCKED")}),
     "lease.acquired": ("lease.acquired/1", {"expires_at": TIME, "resumed": _TRUTH}),
     "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
@@ -44,6 +43,12 @@ PAYLOADS = {
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
 _FACT = re.compile(r"(?:(?:revision|attempt|implemented|found|IMPLEMENTED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
+CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
+# {(from, to): its reasons}. These are all that there can be, as in spec §7. Back it goes only because the work was changed, and nothing leads out of an end
+TRANSITIONS = {phases: re.compile(reasons) for phases, reasons in {
+    ("READY", "CLAIMED"): "it was claimed", ("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTING", "IMPLEMENTING"): r"attempt \d+ began", ("IMPLEMENTING", "IMPLEMENTED"): rf"attempt \d+ implemented it|{RESTORED}",
+    ("IMPLEMENTED", "IMPLEMENTING"): CHANGED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): RESTORED,
+    **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "FAILED")), "an approval of the claim could not be used")}.items()}
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
@@ -67,6 +72,8 @@ def _wrong(kind, schema, payload) -> str | None:
     bad = next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
     if kind == "usage.observed" and not bad and not providers.sound(payload["provider"], {k: v for k, v in payload.items() if k not in ("attempt", "outcome", "duration_ms")}):
         return "its numbers, their qualities and their sources do not belong together"
+    if kind == "phase.transition" and not bad and not ((reasons := TRANSITIONS.get((payload["from"], payload["to"]))) and reasons.fullmatch(payload["reason"])):
+        return "there is no such transition"
     return bad
 
 
@@ -139,11 +146,20 @@ def phase_of(db, run_id) -> str | None:
 
 
 def moved(store, run, to, reason, fact=None):
-    """A run is in another phase now, or in the same one anew. Without a `fact` of its own it is what was found when somebody looked."""
+    """A run is in another phase now, or in the same one anew. Without a `fact` of its own it is what was found when somebody looked. Refused if it is none of TRANSITIONS, and if the run is closed or blocked: that is an end."""
     db, fact = store.db, fact or f"found-{following(store.db)}"
     there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (key(run["project_id"], run["run_id"], "phase.transition", fact),)).fetchone()
-    before = strictjson.loads(there[0])["payload"]["from"] if there else phase_of(db, run["run_id"])  # told again, it began where it began then
-    append(store, "phase.transition", {"from": before or ("READY" if to == "CLAIMED" else "CLAIMED"), "to": to, "reason": reason}, run["project_id"], fact, run, to)
+    before = strictjson.loads(there[0])["payload"]["from"] if there else phase_of(db, run["run_id"]) or ("READY" if to == "CLAIMED" else None)  # told again, it began where it began then
+    if before is None:
+        return  # it was claimed before there was a Journal: where it began is not made up
+    payload = {"from": before, "to": to, "reason": reason}
+    if not there:
+        ends = {status for status, in db.execute("SELECT status FROM claim_events WHERE run_id = ? AND status IN ('finished', 'abandoned', 'blocked')", (run["run_id"],))}
+        if ends - ({"blocked"} if to == "BLOCKED" else set()):
+            raise registry.LifecycleError(f"{run['run_id']} is {', '.join(sorted(ends))}: that is an end, and its phase does not change any more")
+        if _wrong("phase.transition", "phase.transition/1", payload):
+            raise registry.LifecycleError(f"{run['run_id']} cannot go from {before} to {to}: there is no such transition, or not for that reason")
+    append(store, "phase.transition", payload, run["project_id"], fact, run, to)
 
 
 # ------------------------------------------------------------------------------------------ what is read

@@ -125,6 +125,24 @@ test("what is not known is never 0, and an estimate says that it is one", async 
   await expect(page.getByRole("table", { name: "tokens by day" })).toContainText("+ 1 unknown");
 });
 
+test("when nothing is known, nothing is said to be observed", async ({ page, request }) => {
+  const run = await (await request.get(`api/runs/${await runOf(request, 211)}`)).json(), at = new Date(run.sessions[0].started_at);  // the only session of its day, and it said nothing
+  const day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, "0")).join("-"), q = `project=${run.project_id}&period=custom&from=${day}&to=${day}`;
+  await go(page, `usage?${q}`);
+  const figure = (name) => page.locator(".figures > div", { has: page.locator("dt", { hasText: new RegExp(`^${name}$`) }) });
+  for (const name of ["Tokens in", "Tokens out"]) {
+    await expect(figure(name).locator(".big")).toHaveText("unknown");
+    await expect(figure(name).locator(".small")).toHaveText("nothing is known: 1 session did not say");
+  }
+  await expect(figure("Cost").locator(".small")).toHaveText("no cost is known");
+  await go(page, `overview?${q}`);
+  await expect(figure("Tokens").locator(".small")).toHaveText("nothing is known: 1 session did not say");
+  await go(page, "usage?period=custom&from=2020-01-01&to=2020-01-02");
+  await expect(figure("Tokens in").locator(".small")).toHaveText("no session in this period");
+  await go(page, "usage?period=all");
+  await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 2 sessions unknown");
+});
+
 test("the journal shows an event as it was written", async ({ page }) => {
   await go(page, "journal?period=all");
   const rows = page.getByRole("table", { name: "Events" }).locator("tbody tr"), ids = async () => (await rows.locator("td:first-child").allInnerTexts()).map(Number);

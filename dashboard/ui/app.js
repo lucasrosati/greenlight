@@ -60,6 +60,8 @@ const tokensOf = (u) => (u.input_tokens === null ? null : u.input_tokens + u.out
 // a sum says what is missing in it, and an estimate that it is one
 const part = (u, which) => (u[which] === null ? amount(u, "tokens") : h("span", null, plain.format(u[which]), u.tokens_unknown ? h("span", { class: "muted" }, ` + ${u.tokens_unknown} unknown`) : null));
 const missing = (n) => (n ? `, ${count(n, "session")} unknown` : "");
+// what stands below a sum of tokens. Nothing was observed when no session said anything
+const below = (u, words) => (!u.sessions ? "no session in this period" : u.input_tokens !== null ? `${words}${missing(u.tokens_unknown)}` : u.tokens_unknown ? `nothing is known: ${count(u.tokens_unknown, "session")} did not say` : "no session has ended yet");
 function amount(u, what, long = false) {
   const without = what === "tokens" ? u.tokens_unknown : u.cost_unknown, value = what === "tokens" ? tokensOf(u) : u.cost_usd;
   if (u.sessions === 0) return h("span", { class: "muted" }, "none");
@@ -194,7 +196,7 @@ const pages = {
     page.push(h("dl", { class: "figures" },
       figure("Runs", plain.format(d.runs.total), Object.keys(STATES).filter((k) => runs[k]).map((k) => `${runs[k]} ${STATES[k][1].toLowerCase()}`).join(", ") || "none in this period"),
       figure("Sessions of providers", plain.format(d.usage.sessions), d.usage.open ? `${d.usage.open} not ended` : "all ended"),
-      figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), d.usage.input_tokens === null ? "input and output" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out${missing(d.usage.tokens_unknown)}`),
+      figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), below(d.usage, d.usage.input_tokens === null ? "" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out`)),
       figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no cost is known" : `an estimate, not a bill${missing(d.usage.cost_unknown)}`)));
     page.push(h("div", { class: "pair" },
       panel("Waits for somebody", null, d.attention.length ? h("ul", { class: "list" }, d.attention.map((a) => {
@@ -267,7 +269,7 @@ const pages = {
     const d = await ask("usage", { project: here.q.project, provider: here.q.provider, ...period(), tz: new Date().getTimezoneOffset() }), t = d.total;
     const by = (label, rows, name) => panel(label, null, rows.length ? table(label, [["", name], ["Sessions", (x) => plain.format(x.sessions), true], ["Tokens in", (x) => part(x, "input_tokens"), true], ["Tokens out", (x) => part(x, "output_tokens"), true], ["Cost", (x) => amount(x, "cost"), true]], rows) : h("p", { class: "muted" }, "None in this period."));
     return [d, [head("Usage", "What the sessions of the providers said that they used."), filters("project", "provider", "period"),
-      h("dl", { class: "figures" }, figure("Sessions", plain.format(t.sessions), t.open ? `${t.open} not ended` : "all ended"), figure("Tokens in", t.input_tokens === null ? amount(t, "tokens") : short.format(t.input_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""), figure("Tokens out", t.output_tokens === null ? amount(t, "tokens") : short.format(t.output_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""),
+      h("dl", { class: "figures" }, figure("Sessions", plain.format(t.sessions), t.open ? `${t.open} not ended` : "all ended"), figure("Tokens in", t.input_tokens === null ? amount(t, "tokens") : short.format(t.input_tokens), below(t, "observed")), figure("Tokens out", t.output_tokens === null ? amount(t, "tokens") : short.format(t.output_tokens), below(t, "observed")),
         figure("Cost", amount({ ...t, cost_unknown: t.cost_usd === null ? t.cost_unknown : 0 }, "cost"), t.cost_usd === null ? "no cost is known" : `estimated${missing(t.cost_unknown)}`)),
       panel("How to read this", null, h("dl", { class: "facts" }, fact(quality("observed"), "The provider counted it and said so."), fact(quality("estimated"), "The provider worked it out from its API prices. It is no bill, and says nothing of a subscription."), fact(quality("unknown"), "It was not said. It is not 0, and a sum says how many sessions are missing in it."))),
       d.damaged ? h("p", { class: "bad" }, `${count(d.damaged, "project")} cannot be counted: the records do not add up.`) : null,

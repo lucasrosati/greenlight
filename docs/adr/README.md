@@ -11,6 +11,7 @@
 | [0007](0007-project-approval-model.md) | Approval of a project: a signed record in a protected ledger on GitHub | Accepted 2026-12-23 (#33) |
 | [0008](0008-ticket-approval.md) | Approval of a ticket: its own signed record in the same ledger | Accepted 2026-12-23 (#35, #38) |
 | [0009](0009-controller-and-workers-are-separate-identities.md) | The controller and the workers are separate identities | Proposed 2026-12-24 (#46), built in #47 |
+| [0010](0010-history-phase-and-end-are-three-things.md) | History, the phase of a run and its end are three things | Accepted 2026-12-25 (#55) |
 
 "Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
 when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.

@@ -23,6 +23,26 @@ python3 tests/core/dashboard_demo.py      # http://127.0.0.1:4781/ ; ctrl-C ends
 
 It makes three synthetic projects in a `GREENLIGHT_HOME` of its own, with nine days of runs that ended well, were interrupted and were blocked, and then lets four more runs happen while you look. The core does all of it with the synthetic provider and approvals of its tests: no provider is started and GitHub is not asked. It needs Python 3.11 and git, and takes some 15 seconds to begin.
 
+## Keep it at one version, and update it
+
+A server reads its program and its page when it starts, and stays at that version until it is started again. So it gets a checkout of its own, in which nobody works, at a commit of `main`. Once, in the checkout that is there:
+
+```bash
+git fetch origin
+git worktree add --detach ../greenlight-control-center origin/main
+```
+
+To start it, use the commands above in that directory. To update it, also there:
+
+```bash
+bin/greenlight dashboard stop             # the demo: ctrl-C in its terminal
+git fetch origin
+git switch --detach origin/main
+bin/greenlight dashboard start            # or the demo
+```
+
+A page that is open goes on with the new server, from the last event that it had, but with its old script: reload it. If the new version says that the registry was last used by an earlier one, it names the command that brings it up to date.
+
 ## The pages
 
 | Page | What is there |
