@@ -384,23 +384,22 @@ def copy(h, run, commit, env) -> pathlib.Path:
         return _git(h, own, args, env, spool=new, tree=tree, **extra)
 
     def room(files):
-        """`files`: how large each is. git can write one with two characters for each end of a line, and the disk gives whole blocks."""
-        need = sum(2 * size + 4096 for size in files)
+        """`files`: (its name, how large it is). It is written as an object, and with up to two characters for each end of a line; the disk gives whole blocks, also to each directory."""
+        need = sum(3 * size + 4096 * (2 + name.count(b"/")) for name, size in files)
         if (free := statefiles.free(new)) < statefiles.SPARE + need:
             raise Unavailable(f"there is no room on the disk for a copy: {free} bytes are free, and {statefiles.SPARE + need} are needed")
     try:
         head = commit or _git(h, where, ["rev-parse", "--verify", "HEAD^{commit}"], env).decode().strip()
+        listed = [e.partition(b"\t") for e in _git(h, where, ["ls-tree", "-r", "-l", "-z", head], env, LISTING, new).split(b"\0")[:-1]]  # a tree can name one file any number of times: before anything of it is written, it is known how much that is
+        room((name, int(size)) for about, _, name in listed if (size := about.rpartition(b" ")[2]).isdigit())  # a submodule has none
         if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(head) == 64 else 'sha1'}", str(own)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
             raise gitio.GitError("git init failed")
         os.mkdir(own / ".git" / "info")
         (own / ".git" / "info" / "attributes").write_text("* -ident !working-tree-encoding\n")  # these come before those of the commit. What else git can put into a file makes it any number of times as large
-        room(st.st_size for st in map(os.lstat, (os.path.join(at, n) for at, _, names in os.walk(where / ".git") for n in names)))  # no more than this can be fetched
-        git(["-c", "protocol.version=2", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", where.as_uri(), head], GIT_ALLOW_PROTOCOL="file")
-        listed = _git(h, own, ["ls-tree", "-r", "-l", "-z", head], env, LISTING, new).split(b"\0")[:-1]  # a tree can name one file any number of times: before anything of it is written, it is known how much that is
-        room(int(size) for size in (e.partition(b"\t")[0].rpartition(b" ")[2] for e in listed) if size.isdigit())  # a submodule has none
+        git(["-c", "protocol.version=2", "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", where.as_uri(), head], GIT_ALLOW_PROTOCOL="file")
         git(["read-tree", head])
         if not commit:
-            room(2 * os.lstat(os.path.join(at, n)).st_size for at, _, names in os.walk(where) if not f"{at}/".startswith(f"{where}/.git/") for n in names)  # as an object, and as a file
+            room((os.fsencode(at), os.lstat(os.path.join(at, n)).st_size) for at, _, names in os.walk(where) if not f"{at}/".startswith(f"{where}/.git/") for n in names)
             git(["add", "--all"], where)
         git(["checkout-index", "--all", f"--prefix={new}/copy/"])
         for d in ("copy", "evidence"):

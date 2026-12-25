@@ -199,12 +199,12 @@ dashboard
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs, of #62 to #64. The groups were made anew from them in #65, because `test_verification` is a tenth of the whole.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs, of #62 to #64. The groups were made anew from them in #65, because `test_verification` is an eighth of the whole.
 
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
-| 1 | `test_providers` (323 s), `test_dashboard` (71), `test_integrity` (59), `test_executables` (40) | 244 | about 493 s |
-| 2 | `test_checkpoints` (265 s), `test_verification` (about 200, on another computer), `test_registry_cli` (31) | 174 | about 496 s |
+| 1 | `test_providers` (323 s), `test_dashboard` (71), `test_integrity` (59), `test_executables` (40), `test_registry_cli` (31) | 296 | about 524 s |
+| 2 | `test_checkpoints` (265 s), `test_verification` (260, on another computer) | 122 | about 525 s |
 | 3 | `test_onboarding` (189 s), `test_journal` (109), `test_approval_model` (108), `test_doctor` (60), `test_skills` (17), `test_groups` (14), `test_canon`, `test_discover` (2 together) | 435 | about 499 s |
 | 4 | `test_isolation` (101 s), `test_policy_verification` (85), `test_tickets` (81), `test_config_cli` (68), `test_leases` (64), `test_worktrees` (53), `test_bootstrap_cli` (36), `test_lifecycle` (7), `test_paths` (3), `test_policy`, `test_schema` (2 together) | 384 | about 500 s |
 

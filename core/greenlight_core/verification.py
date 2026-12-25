@@ -247,6 +247,8 @@ def _session(h, run, v, files, c, commit, until, host, env) -> tuple[dict, dict]
     """(how one run of a check ended, {name: bytes} of the files that its adapter reads). In a copy that nobody used before, under the supervisor and its limits, and with nothing left of it afterwards."""
     (its, wrapper), run_id, began = host, run["run_id"], ids.now()
     said = {"commit": commit, "started_at": began, "why": "not-started", "exit": None, "duration_ms": None, "stopped": None, "printed": None}
+    if until <= time.monotonic():
+        return {**said, "why": "timed-out"}, {}
     attempts._space(h, its)
     copied = worktrees.copy(h, run, commit, env)
     h.beat(run_id)  # that took its time
@@ -334,16 +336,15 @@ def verify(h, run_id, number, env) -> tuple[str, dict]:
         h.store.db.execute("INSERT INTO verifications VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, files.name, policy.digest(plan), strictjson.dumps(plan), commit, ids.now()))
         if plan["head_sha"]:
             journal.moved(h.store, run, "VERIFYING", f"verification {number} began", f"verification-{number}")
-    v, done, until = of(h.store.db, run_id)[-1], [], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
+    v, until = of(h.store.db, run_id)[-1], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
     try:
-        for c in plan["checks"]:
-            done.append(_check(h, run, v, files, c, until, host, env))
-        found = [c if c["result"] == checks.FAIL or _record(h.store, run, v, c) else {**c, "result": checks.UNKNOWN, "reason": MOVED, "evidence": []} for c in done]  # another check could have taken it away
+        done = [_check(h, run, v, files, c, until, host, env) for c in plan["checks"]]
+        done = [c if c["result"] == checks.FAIL or _record(h.store, run, v, c) else {**c, "result": checks.UNKNOWN, "reason": MOVED, "evidence": []} for c in done]  # another check could have taken it away
         now = checkpoints.observed(h, run, env)
         same = policy.digest(manifest(h, run, now, _host(env))) == v["manifest_hash"]
-        _end(h, run_id, v, found, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
+        _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
     finally:
-        settle(h, run_id, done)
+        settle(h, run_id)
     return "ended", of(h.store.db, run_id)[-1]
 
 
@@ -365,12 +366,31 @@ def _end(h, run_id, v, done, reason, proof=None):
             checkpoints.write(h, run, attempts.of(h.store.db, run_id), "VERIFIED", number, "VERIFYING", proof, ran)
 
 
-def settle(h, run_id, done=()):
-    """Write down that the last verification of a run ended before all of it was done, if it has no end: whoever made it is gone, or failed. Then it has no answer, but if one of the checks that were `done` failed:
-    that is one, whatever happened afterwards. Refused until it is proved, or confirmed, that nothing is left of what it started."""
+def _failed(store, run, v) -> dict:
+    """{id: what it said} of the checks of a verification that had failed before it was interrupted. That was kept as soon as it was known, so nobody has to be there any more who saw it."""
+    out = {}
+    try:
+        with _evidence(store, run) as where:
+            kept = [(n, data) for n in sorted(os.listdir(where)) if (data := _taken(where, n, 1 << 16)) is not None]  # a result is short
+    except FileNotFoundError:
+        return out
+    for n, data in kept:
+        with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
+            said = strictjson.loads(data.decode())
+            c = {**{k: said[k] for k in ("id", "adapter", "result", "reason")}, "evidence": [{"kind": "result", "commit": v["manifest"]["head_sha"], "sha256": f"sha256:{n}", "bytes": len(data)}]}
+            if c["result"] == checks.FAIL and _record(store, run, v, c):
+                out[c["id"]] = c
+    return out
+
+
+def settle(h, run_id):
+    """Write down that the last verification of a run ended before all of it was done, if it has no end: whoever made it is gone, or failed. Then it has no answer, but if one of its checks had failed: that is one,
+    whatever happened afterwards. Refused until it is proved, or confirmed, that nothing is left of what it started."""
     made = of(h.store.db, run_id)
     if not made or made[-1]["end"]:
         return
     h.quiet(run_id)
-    worktrees.discard_all(h, h.run(run_id))
-    _end(h, run_id, made[-1], [*done, *({"id": c["id"], "adapter": c["adapter"], "result": checks.UNKNOWN, "reason": GONE, "evidence": []} for c in made[-1]["manifest"]["checks"][len(done):])], GONE)
+    run = h.run(run_id)
+    worktrees.discard_all(h, run)
+    failed = _failed(h.store, run, made[-1])
+    _end(h, run_id, made[-1], [failed.get(c["id"]) or {"id": c["id"], "adapter": c["adapter"], "result": checks.UNKNOWN, "reason": GONE, "evidence": []} for c in made[-1]["manifest"]["checks"]], GONE)

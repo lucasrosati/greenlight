@@ -196,6 +196,7 @@ class Read(unittest.TestCase):
         for what, more, end, result in (("with its colours", three, b"", PASS), ("with something that nobody has to know", chunk(b"gAMA", b"\0" * 4) + three + chunk(b"tEXt", b"x"), b"", PASS), ("no colour in it", chunk(b"PLTE", b""), b"", UNKNOWN), ("a part of a colour", chunk(b"PLTE", b"\0" * 4), b"", UNKNOWN),
                                         ("colours twice", three * 2, b"", UNKNOWN), ("something that it is not known how to read", three + chunk(b"NEWX", b""), b"", UNKNOWN), ("it begins twice", chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 3, 0, 0, 0)) + three, b"", UNKNOWN), ("something in its end", three, b"x", UNKNOWN),
                                         ("its data in two places", chunk(b"IDAT", b"") + three, b"", UNKNOWN)):
+            self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(more=three)), UNKNOWN)  # colours for one that is grey
             with self.subTest(what):
                 whole = png(how=(8, 3, 0, 0, 0), more=more)
                 self.assertEqual(self.of("pictures", 0, before_png=good, after_png=whole.replace(chunk(b"IEND", b""), chunk(b"IEND", end))), result)
@@ -560,7 +561,7 @@ class Copies(Verifying):
 
     def test_two_names_that_can_be_one_on_a_disk(self):
         """Two directories of the commit would be one on most Macs, and nobody else has that."""
-        two = "p=$(echo x | git hash-object -w --stdin); printf '100644 blob %s\\ta/x\\n100644 blob %s\\tA/y\\n' $p $p | git update-index --index-info; git commit -q -m two; git config core.ignorecase true; mkdir -p a; echo x > a/x; echo x > a/y"
+        two = "p=$(echo x | git hash-object -w --stdin); printf '100644 blob %s\\ta/x\\n100644 blob %s\\tA/y\\n' $p $p | git update-index --index-info; git commit -q -m two; mkdir -p a; echo x > a/x; echo x > a/y"
         with self.implemented(check(), work=(two,)) as (h, run_id, where):
             head = self.git("rev-parse", "HEAD", cwd=where)
             self.assertEqual(self.git("ls-tree", "-r", "--name-only", head, "a", "A", cwd=where).split(), ["A/y", "a/x"])
@@ -624,10 +625,10 @@ class Copies(Verifying):
         """One file can have any number of names in a tree."""
         with self.implemented(check(), work=("mkdir big; head -c 3000000 /dev/zero > big/0; for i in 1 2 3 4 5 6 7 8 9; do cp big/0 big/$i; done", COMMIT)) as (h, run_id, _):
             run, head = h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env).git["head_sha"]
-            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 59_000_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
+            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 89_000_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
                 worktrees.copy(h, run, head, self.env)
             self.nothing_left(run_id)
-            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 125_000_000):  # twice, because of the ends of lines; and four times of what is not committed
+            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 93_000_000):  # three times: as an object, and with longer ends of lines
                 worktrees.discard(worktrees.copy(h, run, head, self.env))
                 (self.place(run_id) / ".github").mkdir()
                 (self.place(run_id) / ".github" / "more").write_bytes(bytes(2_000_000))  # then there is no room, and that is known before
@@ -933,8 +934,24 @@ class Again(Verifying):
             v = self.verify(h, run_id, 2)  # another commit
             self.assertEqual((self.said(v)[0], v["manifest"]["attempt"], self.next(h, run_id)["next"]), ("pass", 2, "review"))
 
+    def leave(self, h, run_id):
+        """What is written down of a session is damaged, so nothing proves that nobody is left."""
+        its, = self.artifacts(run_id).glob("verification-*.processes")
+        its.write_text("{")
+        h.quiet(run_id)
+
     def test_a_failure_before_something_else_went_wrong(self):
         """That Greenlight itself fails after it takes nothing back: it would be asked again, until it passes."""
+        real = verification._check
+        with self.implemented(sh("a", "exit 1"), check(), max_attempts=3) as (h, run_id, _):  # somebody could still be there, and a person has to look before anything is written down
+            with unittest.mock.patch.object(verification, "_check", lambda *a: real(*a) if a[4]["id"] == "a" else self.leave(h, run_id)), self.assertRaises(leases.Alive):
+                self.verify(h, run_id)
+            self.assertEqual(self.sql("SELECT count(*) FROM verification_ends"), [(0,)])
+            h.confirm(run_id, "looked at the process table")
+            self.assertEqual(self.next(h, run_id)["next"], "person")
+            self.assertEqual(self.said(verification.of(h.store.db, run_id)[0]), ("fail", {"a": FAIL, "unit": UNKNOWN}, {"AC1": UNKNOWN, "AC2": UNKNOWN}))
+            h.release(run_id, "abandoned")
+        self.wrong = {"web": {"ticket": policy.digest(["another"])}}
         for what, where, error in (("while the next one runs", (attempts, "_supervise"), attempts.Deferred("synthetic")), ("while the work is looked at again", (verification, "_end"), OSError(5, "Input/output error"))):
             real, ran = getattr(*where), []
 

@@ -110,7 +110,7 @@ def _size(data) -> list | None:
                 if there + len(part) > LARGEST or max(part[-there % line::line], default=0) > 4:  # how each line is written
                     return None
                 there += len(part)
-        good = min(width, height) > 0 and depth in depths and methods == [0, 0, 0] and (colour != 3 or b"PLTE" in kinds) and _PARTS.fullmatch(b"".join(kinds)) and at == len(data) and inflate.eof and there == height * line
+        good = min(width, height) > 0 and depth in depths and methods == [0, 0, 0] and (b"PLTE" in kinds or colour != 3) and not (b"PLTE" in kinds and colour in (0, 4)) and _PARTS.fullmatch(b"".join(kinds)) and at == len(data) and inflate.eof and there == height * line
         return [width, height] if good else None
     except (LookupError, struct.error, zlib.error):
         return None

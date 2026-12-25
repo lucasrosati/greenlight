@@ -36,11 +36,13 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 |---|---|---|---|---|
 | `command` | it ended with 0 | with 1 to 125 | | with anything else |
 | `tests`: a JUnit report in `{evidence}/report.xml`, which nearly every test program can write | at least one test, and all passed | one failed or had an error, also if the program ended with 0 | one was skipped, and none failed | no report, one that cannot be read or says that there were more tests than it shows, no test in it, a program that ended with an error although no test failed, or a test that passed only when it was tried again |
-| `pictures`: `{evidence}/picture.png`, taken once at the commit that the work began with and once at the one that is verified | there are both, and each is a whole PNG | | | not so |
+| `pictures`: `{evidence}/picture.png`, taken once at the commit that the work began with and once at the one that is verified | there are both, and each is a PNG with all of its parts | | | not so |
 
 For all of them: whatever did not end by itself is `UNKNOWN`. Its time was over, it printed more than 8 MiB, the disk was getting full, something ended it, it could not be started, or nobody saw it end.
 
 A report is only counted. One of more than 8 MiB, one that is a link and one that defines names of its own (`<!DOCTYPE`, `<!ENTITY`) is none.
+
+A picture has its parts in their order, each with its checksum, and all of its lines. That every program can show it is not proved. An interlaced one is not taken.
 
 **That there are pictures of before and after shows no criterion.** What is on them is for a person to look at, or for a reviewer (C3).
 
@@ -70,7 +72,7 @@ A check that needs dependencies has to install them itself.
   not there under its own digest is not there, and if the settings of the worktree are not those that it was made with, nothing is started. The attributes of the operator and of the system do not count either.
 - A disk that takes two names of the commit for the same (`a/x` and `A/y` on most Macs) cannot have a copy of it, and there is no answer.
 - Nothing in the worktree changes, not even the date of a file.
-- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed: twice its size, because of the ends of lines, and a block for each file.
+- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed: three times its size, because git writes it as an object too and can make each end of a line longer, and a block for each file and directory.
 - What a check leaves in its copy is deleted with it. If the system does not let Greenlight delete something of it, that stays in `.<ticket>-<run_id>.verifying-…`, and a person can.
 - A submodule is an empty directory in it, as in the worktree.
 
@@ -103,7 +105,7 @@ In `$GREENLIGHT_HOME/artifacts/<project_id>/<run_id>/evidence/`, each file under
 | Kind | What is in it |
 |---|---|
 | `result`, one for each check | whose it is (project, run, verification, manifest, check), the result, counts, how each start of it ended and how long it took, how much it printed, the digest and the size of its report, and its pictures by their digests |
-| `before`, `after` | a picture, only if it is a whole PNG, not interlaced, and not larger than about 8000 by 8000 points |
+| `before`, `after` | a picture, only if it is one as said above, and not larger than about 8000 by 8000 points |
 
 **Not kept:** what a check printed, the text of its report with the names of its tests and their messages, the environment. Each of them can have a secret in it. So the reason for a failure is found by running the check, not in the evidence. In the Journal there are only numbers and known words.
 
@@ -137,11 +139,11 @@ The result names whose it is, so the evidence of another verification, run or pr
 
 ## Limits and interruptions
 
-A check runs as a session of B3 does ([providers.md](providers.md)): the same supervisor, the same limits for its time, output, files and the disk, and the lease of the project until it is proved that nothing is left of what it started. `HEAVY_WRAPPER` of the operator (an absolute path and arguments) is put before every check. `LOAD_CHECK` is asked once, before the first one, as the approvals are: a verification is one effect, and all of it has no more time than an attempt. Before each check the configuration is compared with the one of the claim again.
+A check runs as a session of B3 does ([providers.md](providers.md)): the same supervisor, the same limits for its time, output, files and the disk, and the lease of the project until it is proved that nothing is left of what it started. `HEAVY_WRAPPER` of the operator (an absolute path and arguments) is put before every check. It has to end as the command ended: Greenlight sees no other end, so a wrapper that ends with 0 when it did not run the command hides that. `LOAD_CHECK` is asked once, before the first one, as the approvals are: a verification is one effect, and all of it has no more time than an attempt. Before each check the configuration is compared with the one of the claim again.
 
-If whoever verifies is gone, the supervisor ends the check. The next one who holds the project writes down that it gave no answer, deletes the copy and can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
+If whoever verifies is gone, the supervisor ends the check. The next one who holds the project deletes the copy and writes down how it ended: it failed, if one of its checks had failed by then, and gave no answer if not. Then it can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
 
-If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail, also if Greenlight itself fails after that. Only if it is killed is what it had seen lost. No check begins when the time is over.
+If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail, also if Greenlight itself fails, or is killed, after that: what a check said is kept as soon as it is known. No check begins when the time is over.
 
 ## What a host has to have
 
