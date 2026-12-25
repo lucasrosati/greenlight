@@ -2,7 +2,7 @@
 
 What the core did on this host, in the order in which it was written down. The rules are in the spec: [Event Journal](spec/v1.md#8-event-journal). The contract is [`event.schema.json`](../schemas/v1/event.schema.json), which did not change.
 
-**Nothing is decided by it.** The Registry says what a project is and the ledger ([leases.md](leases.md)) what became of a claim. The Journal tells of both, for whoever wants to follow: first of all the [dashboard](dashboard.md). The only thing that the core reads back is the last phase of a run, to say where a transition began.
+**Nothing is decided by it.** The Registry says what a project is and the ledger ([leases.md](leases.md)) what became of a claim. The Journal tells of both, for whoever wants to follow: first of all the [dashboard](dashboard.md). The only thing that the core reads back is the last phase of a run: to say where a transition begins, to refuse one that cannot be, and to know that a run is on its way out of `FAILED`, which [asks for more](spec/v1.md#history-phase-and-end). No event proves anything.
 
 ## What holds
 

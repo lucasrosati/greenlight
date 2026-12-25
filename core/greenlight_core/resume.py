@@ -14,8 +14,8 @@ _FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", 
 def _record(h, run, phase, env, found, look):
     """Write down in which phase the run was found, one transition after the other: that work was changed is said before anything that follows from it (spec §7).
 
-    Out of FAILED the approvals of the claim are asked for again after the work was looked at, and then the work is looked at again, as before an attempt. In the transaction the lease is held in time, and the project,
-    its files and the ledger are as they were when the approvals were found.
+    Out of FAILED it takes more than one look: the approvals of the claim are asked for again after it, and then the work is looked at again, as before an attempt. In the transaction the lease is held in time, and the
+    project, its files and the ledger are as they were when the approvals were found.
     """
     run_id = run["run_id"]
     last = journal.phase_of(h.store.db, run_id)
@@ -25,8 +25,9 @@ def _record(h, run, phase, env, found, look):
         checkpoints.going_on(h, run_id, env)
         if look() != found:
             raise worktrees.Unavailable("its work was changed while it was looked at: ask again")
-    with h.as_found():
-        h.at_work(run_id)
+    with h.as_found() if last == "FAILED" else h._tx():
+        if last == "FAILED":
+            h.at_work(run_id)
         for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:
             journal.moved(h.store, run, to, _FOUND.get((last, to), "it was found so"))  # which is no reason, and refused
             last = to

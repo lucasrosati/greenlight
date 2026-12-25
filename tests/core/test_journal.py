@@ -602,13 +602,18 @@ class Phases(Story):
             with self.meanwhile(lambda: (where / "code/a.txt").write_text(work)), self.assertRaises(registry.Conflict):
                 self.implement(h, run_id, number=2)
             self.assertEqual((self.next(h, run_id)["phase"], len(attempts.of(h.store.db, run_id)), self.phases(after=first)), ("IMPLEMENTED", 1, []))
+            (where / "code/a.txt").write_text("by hand\n")  # and if somebody only asks, both are told as they were found
+            with self.meanwhile(lambda: (where / "code/a.txt").write_text(work)):
+                self.assertEqual(self.next(h, run_id)["next"], "implement")
+            self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
+            self.assertEqual(self.phases(after=first), [("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED)])
 
     def test_a_worktree_that_takes_its_time(self):
-        """One look can take more than half of the time that a lease has."""
-        real = checkpoints.observed
+        """One look can take more than half of the time that a lease has, and all of it if nobody goes on with what it finds."""
+        real, takes = checkpoints.observed, 65
 
         def observed(*a):
-            self.clock += 65
+            self.clock += takes
             return real(*a)
         with self.working() as (h, run_id, where):
             for n in (1, 2, 3):
@@ -618,6 +623,14 @@ class Phases(Story):
                 self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
                 (where / "code/a.txt").write_text("3\n")
                 self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
+                (where / "code/a.txt").write_text("by hand\n")
+                takes = leases.SECONDS + 1
+                self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+                (where / "code/a.txt").write_text("3\n")
+                first = self.last()
+                with self.assertRaises(leases.Stale):  # what comes out of FAILED goes on, and needs its lease for that
+                    self.next(h, run_id)
+                self.assertEqual(self.phases(after=first), [])
 
     def test_what_git_ignores_keeps_no_run_from_going_on(self):
         """A directory that nobody can read, for example a cache. It is in no checkpoint."""
