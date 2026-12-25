@@ -218,6 +218,7 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/adr/](docs/adr/README.md) — architecture decision records.
 - [docs/bootstrap.md](docs/bootstrap.md) — Bootstrap (P3, P4): read-only discovery, profile recommendation, the hashed plan, and applying, verifying or undoing it.
 - [docs/policy.md](docs/policy.md) — effective configuration (P2): restrict-only layers, hashes, revisions, drift.
+- [docs/skills.md](docs/skills.md) — Skills (C1): the texts on how to work that a provider is given, which ones, pinned by hash to what is approved. No session gets any yet.
 - [docs/tickets.md](docs/tickets.md) — Tickets (B1): whether work could be taken for a GitHub Issue, requirement by requirement. Read-only; nothing is eligible yet.
 - [docs/leases.md](docs/leases.md) — Leases and the execution ledger (B2): who may work on a ticket, what became of every claim, and what to do after an interruption. No command uses it yet.
 - [docs/worktrees.md](docs/worktrees.md) — Worktrees of a run (B3): where a run works, and the one thing Greenlight may delete. No command uses them yet.

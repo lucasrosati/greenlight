@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import unicodedata
 
 MAX_DEPTH = 100
 
@@ -42,6 +44,16 @@ def _is_unicode(s):
     except UnicodeEncodeError:
         return False
     return True
+
+
+_EMOJI = re.compile("(?<=[\u2190-\u2bff\U0001f000-\U0001faff])\ufe0f|(?<=[\u2190-\u2bff\U0001f000-\U0001faff\ufe0f])\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
+_IGNORED = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")  # shown as nothing, whatever their category
+
+
+def invisible(text) -> bool:
+    """Whether a text that a person has to judge has characters that are not shown."""
+    text = _EMOJI.sub("", text)
+    return bool(_IGNORED.search(text)) or any(c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp") for c in text)
 
 
 def _check(x):

@@ -73,6 +73,7 @@ belongs to the test; every order of up to five events; and the whole way from th
 parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
 `test_checkpoints.py` covers [checkpoints.md](checkpoints.md) with the same repositories and provider: every field of a checkpoint, every kind of change in a worktree, some thirty ways in which what is recorded can contradict itself, each step that can come next, and the core killed or without a disk before and after each write while a run is resumed.
 `test_journal.py` covers [journal.md](journal.md): what every operation writes and that both are there or neither, ids, the same event twice, many processes at once, what cannot get into an event, and what a damaged one hides. Its class `Phases` has every transition of a run that is allowed and every one that is not, compared with the table of the [spec](spec/v1.md#history-phase-and-end): what takes a phase back, the one way out of `FAILED`, and that nobody comes back from an end.
+`test_skills.py` covers [skills.md](skills.md) with synthetic skills: everything that a catalog, an entry, a name, a file or a text can have wrong, the layers, that every change is another configuration and ends an approval and a claim, who is given what, byte for byte, and that nothing else on the computer is read. Its class `Shipped` holds the skills that come with Greenlight, each version by its digest in `skills-golden.json`.
 `test_dashboard.py` covers the server of [dashboard.md](dashboard.md), always as another process that the command started: who gets an answer, that nothing changes whatever is asked, each filter, what is unknown or damaged, and a stream that is lost again and again while somebody writes and the server is started anew.
 `dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
@@ -190,7 +191,7 @@ core-macos (4)
 dashboard
 ```
 
-- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1091 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 305 of the 1159 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -202,9 +203,9 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
 | 1 | `test_providers` (317 s), `test_integrity` (59), and in six runs of #54 `test_dashboard` (74) | 198 | about 450 s |
-| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 265 | about 377 s |
-| 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), `test_canon`, `test_discover` (1 together), and in six runs of #54 `test_journal` (100) | 357 | about 477 s |
-| 4 | `test_tickets` (93 s), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 271 | about 377 s |
+| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), `test_policy`, `test_schema` (2 together), and since #63 `test_skills`, which is not in the sum | 333 | about 377 s |
+| 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_canon`, `test_discover` (1 together), and in six runs of #54 `test_journal` (100) | 323 | about 390 s |
+| 4 | `test_tickets` (93 s), `test_isolation` (87), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 305 | about 464 s |
 
 In those five runs there were three groups, and one took up to 618 s of 900 for the whole job. The same tree can take a third longer from one run to the next, because the machines differ.
 

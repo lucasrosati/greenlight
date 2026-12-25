@@ -19,7 +19,7 @@ import pathlib
 import re
 import stat
 
-from . import schema, strictjson
+from . import schema, skills, strictjson
 
 KINDS = ("global", "profile", "overrides")
 
@@ -77,6 +77,7 @@ def _formats(contracts: schema.Validator) -> schema.Validator:
     scopes = closed(dict.fromkeys(("attempt", "run", "ticket"), closed(dict.fromkeys(("tokens", "cents"), {**version, "maximum": 2 ** 53 - 1}), optional=True)), optional=True)
     budget = closed(dict.fromkeys(project["agents"]["properties"]["implementer"]["enum"], scopes), optional=True)  # the project contract leaves its shape open
     restrict = closed({"capabilities": policy["capabilities"], "add_required_checks": policy["required_checks"],
+                       "skills": {"type": "array", "uniqueItems": True, "items": {"type": "string", "pattern": f"^{skills._NAME}$"}},  # only names: which version is not for a layer to say
                        "limits": closed({**lowerable, "budget": budget}, optional=True)}, optional=True)
     formats = {
         "global": closed({"schema_version": one, "version": version, "capabilities": policy["capabilities"],
@@ -106,7 +107,7 @@ def checked(contracts, kind, doc) -> dict:
         raise PolicyError(f"{kind}: " + "; ".join(errors[:5]))
     doc = copy.deepcopy(doc)
     body = doc if kind == "global" else doc["restrict"]
-    for key in ("capabilities", "required_checks", "add_required_checks"):
+    for key in ("capabilities", "required_checks", "add_required_checks", "skills"):
         if key in body:
             body[key].sort(key=_canonical)
     return doc
@@ -195,7 +196,7 @@ def _amounts(body) -> dict:
 
 
 def relaxations(above: dict, below: dict) -> list[str]:
-    """Every way `below` is less restrictive than `above` ([] when it only restricts)."""
+    """Every way `below` is less restrictive than `above` ([] when it only restricts). Another skill is none: it gives no permission, and it makes another configuration, which needs an approval of its own."""
     out = []
     extra = sorted(set(below["capabilities"]) - set(above["capabilities"]))
     if extra:
@@ -220,6 +221,8 @@ def _restrict(above, layer, name):
     below = {**above, "capabilities": r.get("capabilities", above["capabilities"]),
              "limits": {**above["limits"], **r.get("limits", {})},
              "required_checks": above["required_checks"] + [c for c in r.get("add_required_checks", []) if c not in above["required_checks"]]}
+    if "skills" in r:
+        below["skills"] = skills.narrowed(above.get("skills"), r["skills"], name)
     widened = relaxations(above, below)
     if widened:
         raise PolicyError(f"{name} may only restrict the layer above: " + "; ".join(widened))
@@ -235,11 +238,16 @@ def _one_source_per_check(body, name):
 
 
 def resolve(contracts, inputs, project_id, base_branch) -> Effective:
-    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs` (checked copies them)."""
-    if not isinstance(inputs, dict) or set(inputs) != set(KINDS):
-        raise PolicyError("the inputs must be exactly global, profile and overrides")
+    """Apply the three layers of `inputs` for one project. Shares nothing with `inputs` (checked copies them).
+
+    `skills` is a fourth input: those in force when the configuration was applied, which belong to the global layer. One that was applied before there were any does not have it, and keeps its hashes.
+    """
+    if not isinstance(inputs, dict) or set(inputs) - {"skills"} != set(KINDS):
+        raise PolicyError("the inputs must be exactly global, profile and overrides, and skills if there are any")
     g, p = (checked(contracts, k, inputs[k]) for k in ("global", "profile"))
     body = {k: g[k] for k in ("capabilities", "required_checks", "agents", "limits", "merge")}
+    pinned = {"skills": skills.checked(contracts, inputs["skills"])} if "skills" in inputs else {}
+    body |= pinned
     if g["agents"]["implementer"] == g["agents"]["reviewer"]:
         raise PolicyError("global: the reviewer must be a different agent from the implementer")
     body = _restrict(body, p, "profile")
@@ -249,7 +257,7 @@ def resolve(contracts, inputs, project_id, base_branch) -> Effective:
             raise PolicyError(f"overrides: project_id is {o['project_id']}, not {project_id}")
         body = _restrict(body, o, "overrides")
     body["required_checks"] = sorted(body["required_checks"], key=_canonical)
-    policy_hash = digest({"kind": "policy", "schema_version": 1, "global": g, "profile": p})
+    policy_hash = digest({"kind": "policy", "schema_version": 1, "global": g, "profile": p, **pinned})
     doc = {"kind": "effective-config", "schema_version": 1, "project_id": project_id, "base_branch": base_branch,
                          "profile": {"name": p["name"], "version": p["version"]}, "policy_hash": policy_hash, **body}
     return Effective(doc, policy_hash, digest(doc))
@@ -268,6 +276,7 @@ def record_fields(e: Effective) -> dict:
 
 def refuse_reissued(current: dict, known: dict):
     """A released (name, version) is immutable, and the global version never goes back."""
+    skills.refuse_reissued(current.get("skills", []), known.get("skills", []))
     g, k = current["global"], known["global"]
     if g["version"] < k["version"]:
         raise PolicyError(f"global: version {g['version']} is older than version {k['version']}, already used on this host")

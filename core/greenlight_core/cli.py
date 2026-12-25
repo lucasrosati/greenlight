@@ -1,5 +1,5 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5). None for leases.py (B2).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5); skills list, skills show (C1). None for leases.py (B2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
@@ -20,10 +20,10 @@ import sqlite3
 import sys
 import tempfile
 
-from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, leases, onboarding, paths, policy, registry, schema, statefiles, strictjson
+from . import VERSION, bootstrap, canon, eligibility, executables, gitio, identity, intake, leases, onboarding, paths, policy, registry, schema, skills, statefiles, strictjson
 
 SCHEMAS = pathlib.Path(__file__).resolve().parents[2] / "schemas" / "v1"
-POLICY, UI = SCHEMAS.parents[1] / "policy", SCHEMAS.parents[1] / "dashboard" / "ui"
+POLICY, SKILLS, UI = (SCHEMAS.parents[1] / d for d in ("policy", "skills", "dashboard/ui"))
 _ALIAS = re.compile(r"[a-z][a-z0-9-]{1,39}")  # fullmatch: no trailing newline
 
 
@@ -171,6 +171,17 @@ def cmd_show(a, env, home, validator):
     return 0
 
 
+def _shipped(validator, name, version) -> dict:
+    """What Greenlight has for a configuration: the global policy, one profile, and the skills in force."""
+    return {**policy.read(validator, POLICY, name, version), "skills": skills.shipped(validator, SKILLS)}
+
+
+def _drift(validator, inputs) -> tuple[list[str], str | None]:
+    """(why the policy or a skill is not the one that was applied, what could not be checked or None)."""
+    found = policy.drift(validator, POLICY, inputs), skills.drift(validator, SKILLS, inputs.get("skills", []))
+    return [r for reasons, _ in found for r in reasons], "; ".join(filter(None, (unread for _, unread in found))) or None
+
+
 def cmd_doctor(a, env, home, validator):
     roots = load_roots(home, env)
     store = _open_existing(home, validator)
@@ -180,7 +191,7 @@ def cmd_doctor(a, env, home, validator):
         rec, inputs = store.get_config(a.project)
         reasons, unverified = identity.recheck(rec, roots, home, env)
         if inputs is not None:
-            drift, unread = policy.drift(validator, POLICY, inputs)
+            drift, unread = _drift(validator, inputs)
             reasons += drift
             unverified = "; ".join(filter(None, (unverified, unread))) or None
         if unverified and not reasons:
@@ -226,26 +237,28 @@ def cmd_config_apply(a, env, home, validator):
     if statefiles.check_database(db) is None:
         raise registry.NotFound(f"no project with alias or project_id {a.project!r}")
     roots = load_roots(home, env)
-    shipped = policy.read(validator, POLICY, *a.profile)
+    shipped = _shipped(validator, *a.profile)
     if a.plan:
         with registry.snapshot(db) as conn:
             rec, _ = registry.load_one(conn, validator, a.project)
             _same_project(rec, roots, home, env)
             action, rec, inputs = registry.next_config(conn, validator, a.project, shipped, _read_overrides(home, validator, rec["project_id"]))
-        fields = policy.record_fields(policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]))
     else:
         with _operating(a, home, validator, wait=registry.PATIENCE) as (store, rec, _):
             _same_project(rec, roots, home, env)
             action, rec = store.apply_config(rec["project_id"], shipped, _read_overrides(home, validator, rec["project_id"]))
-        action, fields = {"apply": "applied"}.get(action, action), rec
+            inputs = store.get_config(rec["project_id"])[1]
+        action = {"apply": "applied"}.get(action, action)
+    e = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
+    fields, chosen = policy.record_fields(e), [skills.spell(s) for s in e.doc["skills"]]
     out = {"action": action, "project_id": rec["project_id"], "alias": rec["alias"], "lifecycle": rec["lifecycle"], "approved": False,
            "policy_hash": fields["policy"]["policy_hash"], "effective_config_hash": fields["config"]["effective_config_hash"],
-           **{k: fields["policy"][k] for k in ("capabilities", "required_checks")}, "limits": fields["limits"]}
+           **{k: fields["policy"][k] for k in ("capabilities", "required_checks")}, "limits": fields["limits"], "skills": chosen}
     if a.plan:
         out["writes"] = "none"
     _print(out, a.json) if a.json else print(
         f"{'plan: ' if a.plan else ''}{action}: '{rec['alias']}' {out['effective_config_hash']} "
-        f"({rec['lifecycle']}; {'nothing written; ' if a.plan else ''}a valid configuration is not an approval)")
+        f"({rec['lifecycle']}; {'nothing written; ' if a.plan else ''}a valid configuration is not an approval)\nskills: {', '.join(chosen) or 'none'}")
     return 0
 
 
@@ -288,6 +301,42 @@ def cmd_config_history(a, env, home, validator):
     return _with_store(a, home, validator, lambda store: registry.config_history(store.db, validator, a.project))
 
 
+def cmd_skills_list(a, env, home, validator):
+    """Every version in the catalog, and whether its files are what it says. Reads nothing of any project."""
+    doc, out = skills.catalog(validator, SKILLS), []
+    for e in sorted(doc["skills"], key=lambda e: (e["id"], e["version"])):
+        problem = None
+        try:
+            skills.texts(SKILLS, e)
+        except policy.PolicyError as error:
+            problem = str(error)
+        out.append({**e, "in_force": {k: e[k] for k in ("id", "version")} in doc["in_force"], "problem": problem})
+    wrong = any(e["problem"] for e in out)
+    if not wrong:
+        skills.shipped(validator, SKILLS, doc)  # and those in force fit together
+    _print({"version": doc["version"], "skills": out}, True) if a.json else print("\n".join([
+        f"catalog {doc['version']}", *(f"  {skills.spell(e):<24} {'in force' if e['in_force'] else '-':<9} {','.join(e['roles'])} at {','.join(e['stages'])}; {e['license']}, {e['source']}"
+                                       + (f"@{e['reference'][:12]}" if e["reference"] else "") + (f"\n    {e['problem']}" if e["problem"] else "") for e in out)]))
+    return 1 if wrong else 0
+
+
+def cmd_skills_show(a, env, home, validator):
+    """What a provider would be given by the configuration of a project as it is recorded. Nothing is started."""
+    with _snapshot(home, a.project) as conn:
+        rec, inputs = registry.load_one(conn, validator, a.project)
+    if inputs is None:
+        raise registry.RegistryError(f"'{rec['alias']}' has no configuration yet: run config apply")
+    got = skills.given(validator, SKILLS, policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]), a.role, a.stage)
+    if a.text:
+        sys.stdout.buffer.write(got.data)
+    elif a.json:
+        _print({"manifest": got.manifest, "manifest_hash": got.manifest_hash, "data_hash": got.data_hash, "bytes": len(got.data), "approved": False}, True)
+    else:
+        print("\n".join([f"'{rec['alias']}': the {a.role} ({got.manifest['provider']}) at {a.stage}", *([f"  {skills.spell(s)}" for s in got.manifest["skills"]] or ["  none"]),
+                         f"manifest {got.manifest_hash}, {len(got.data)} bytes; a skill gives no permission, and nothing was started"]))
+    return 0
+
+
 def _snapshot(home, ref):
     db = home / "greenlight.db"
     if statefiles.check_database(db) is None:
@@ -328,7 +377,7 @@ def _option(conn, validator, rec, name, version, overrides):
     out = {"profile": {"name": name, "version": version}, "action": "refused", "reason": None,
            "policy_hash": None, "effective_config_hash": None, "capabilities": []}
     try:
-        shipped = policy.read(validator, POLICY, name, version)
+        shipped = _shipped(validator, name, version)
         action, rec, inputs = registry.next_config(conn, validator, rec["project_id"], shipped, overrides)
         e = policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"])
     except registry.InconsistentRecord:
@@ -452,7 +501,7 @@ def cmd_init_apply(a, env, home, validator):
                 files = {f["path"]: f["action"] for f in op["manifest"]["plan"]["files"]} | onboarding.perform(store, op, fd, todo, a.umask)
                 if _read_overrides(home, validator, rec["project_id"]) != p["overrides"]:
                     raise bootstrap.BootstrapError("the overrides changed in the meantime")
-                shipped = policy.read(validator, POLICY, *(plan["profile"][k] for k in ("name", "version")))
+                shipped = _shipped(validator, *(plan["profile"][k] for k in ("name", "version")))
                 rec = store.finish_bootstrap(op, rec["project_id"], shipped, p["overrides"])
     return _report(a, rec, "applied", op, files, note)
 
@@ -515,10 +564,10 @@ def _configuration(conn, home, validator, rec, inputs):
     """(why the applied configuration is not the current one, what could not be checked). Each input on its own."""
     if inputs is None:
         return ["no configuration is applied"], []
-    wrong, unknown = policy.drift(validator, POLICY, inputs)
+    wrong, unknown = _drift(validator, inputs)
     unknown = [unknown] if unknown else []
     try:  # what was applied, against every document ever used on this host
-        registry.next_config(conn, validator, rec["project_id"], {k: inputs[k] for k in ("global", "profile")}, inputs["overrides"])
+        registry.next_config(conn, validator, rec["project_id"], {k: doc for k, doc in inputs.items() if k != "overrides"}, inputs["overrides"])
     except registry.InconsistentRecord:
         raise
     except (policy.PolicyError, registry.RegistryError) as e:
@@ -736,6 +785,19 @@ def build_parser():
         cs = csub.add_parser(name)
         cs.add_argument("--project", required=True, help="alias or project_id")
         cs.set_defaults(fn=fn)
+    sk = sub.add_parser("skills", help="the texts on how to work that a provider is given, read-only: they give no permission")
+    ssub = sk.add_subparsers(dest="scmd", required=True)
+    sl = ssub.add_parser("list", help="every version in the catalog; ends with 1 if a file is not what the catalog says")
+    sl.add_argument("--json", action="store_true")
+    sl.set_defaults(fn=cmd_skills_list)
+    ss = ssub.add_parser("show", help="what a provider would be given by the configuration of a project; starts none")
+    ss.add_argument("--project", required=True, help="alias or project_id")
+    ss.add_argument("--role", required=True, choices=list(skills.ROLES))
+    ss.add_argument("--stage", required=True, choices=[s for stages in skills.ROLES.values() for s in stages])
+    form = ss.add_mutually_exclusive_group()
+    form.add_argument("--text", action="store_true", help="the text itself, byte for byte")
+    form.add_argument("--json", action="store_true", help="the manifest and the hashes")
+    ss.set_defaults(fn=cmd_skills_show)
     b = sub.add_parser("bootstrap", help="onboarding, read-only: what is there, and what was done")
     bsub = b.add_subparsers(dest="bcmd", required=True)
     bd = bsub.add_parser("discover", help="stack, commands, missing prerequisites and a recommended profile; writes and runs nothing")

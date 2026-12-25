@@ -8,7 +8,6 @@ from __future__ import annotations
 import html
 import re
 import subprocess
-import unicodedata
 
 from . import approvals, executables, gitio, identity, policy, strictjson
 
@@ -91,15 +90,6 @@ _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
 _LINK = re.compile(r"<https?://")
 _CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
 _DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
-_EMOJI = re.compile("(?<=[\u2190-\u2bff\U0001f000-\U0001faff])\ufe0f|(?<=[\u2190-\u2bff\U0001f000-\U0001faff\ufe0f])\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
-_IGNORED = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")  # shown as nothing, whatever their category
-
-
-def _invisible(text) -> bool:
-    text = _EMOJI.sub("", text)
-    return bool(_IGNORED.search(text)) or any(c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp") for c in text)
-
-
 def _name(heading) -> str:
     """The letters of a heading: markup, spaces and punctuation do not make it another one."""
     return "".join(re.findall(r"[^\W_]", heading)).casefold()
@@ -192,7 +182,7 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
     body = issue["body"].replace("\r\n", "\n")
     text, sections = _split(body, problems)
     plain = _without_code(text)
-    if any(map(_invisible, (issue["title"], body, html.unescape("\n".join(plain))))):
+    if any(map(strictjson.invisible, (issue["title"], body, html.unescape("\n".join(plain))))):
         problems.append("it has invisible or control characters")
     if any(_HTML.search(line) for line in plain):
         problems.append("it has HTML outside of code, which the page may not show")

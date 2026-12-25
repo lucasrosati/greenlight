@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 
-from . import ids, journal, policy, statefiles, strictjson
+from . import ids, journal, policy, skills, statefiles, strictjson
 
 DB_SCHEMA_VERSION = "1"
 PATIENCE = 15  # seconds to wait for another process, whatever it works on
@@ -698,7 +698,7 @@ def next_config(conn, validator, ref, shipped, overrides):
     for (known,) in conn.execute("SELECT DISTINCT inputs_json FROM config_revisions"):
         try:
             known = strictjson.loads(known)
-            known = {k: policy.checked(validator, k, known[k]) for k in ("global", "profile")}
+            known = {k: policy.checked(validator, k, known[k]) for k in ("global", "profile")} | {"skills": skills.checked(validator, known.get("skills", []))}
         except (TypeError, KeyError, ValueError) as e:  # ValueError covers PolicyError
             raise InconsistentRecord(f"the configuration history of this registry is inconsistent ({e})") from None
         policy.refuse_reissued(shipped, known)

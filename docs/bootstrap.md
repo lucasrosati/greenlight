@@ -80,7 +80,7 @@ A plan is `blocked` when the project is `BLOCKED` or when `config apply` would r
 | Part | Binds |
 |---|---|
 | `project` | `project_id`, alias, checkout, base branch, repository identity |
-| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash` ; digest of the applied and of the proposed overrides |
+| `profile`, `config` | profile name and version; current and proposed `policy_hash` and `effective_config_hash`, and with them the [skills](skills.md) in force; digest of the applied and of the proposed overrides |
 | `discovery` | components, commands, gaps, recommendation, and the path and sha256 of each manifest read |
 | `files` | for each file: action, exact text to write, and its digest before and after |
 
@@ -119,7 +119,7 @@ your decision, repeat the same `--profile`. The refusal does not print the curre
   what the plan expected, content or permissions, it goes back and the operation stops with the name of the file. Nobody sees half a file.
 - **What was right already.** A file that already has the planned content when its turn comes is yours: it is reported as `kept`,
   and a rollback leaves it alone.
-- **Again.** Applying the same plan again changes nothing, as long as its result is still there. If you edited a file since, the
+- **Again.** Applying the same plan again changes nothing, as long as its result is still there and Greenlight still has the same policy and skills in force. If you edited a file since, the
   plan is stale, and so it is if one was removed: make a new one. (When the files are again exactly as they were before the plan, and so is
   everything else, that plan is current again, and its hash applies it once more.) Text outside the block is yours, and a new plan keeps it.
 - **One at a time.** `--apply`, `--rollback`, `--verify` and `config apply` on the same project exclude each other, through a file lock the

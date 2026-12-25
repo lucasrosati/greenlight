@@ -16,6 +16,8 @@ capabilities are a ceiling for later phases. Nothing executes them yet, and auto
 | Profile | `policy/profiles/<name>.v<N>.json` | a reviewed PR (HIGH risk), as a new file `v<N+1>` |
 | Overrides (optional) | `$GREENLIGHT_HOME/overrides-<project_id>.json` | the operator |
 
+The global layer has a second document, `skills/catalog.json`: the [skills](skills.md) that are in force. It is one of its own, so that another version of a skill is not another global policy, which would be drift for every project at once.
+
 Nothing else is read: no file in the target repository, no environment variable, no working directory.
 The overrides file must be a regular file of `$GREENLIGHT_HOME` (no symlink, no second hard link) and
 must name its own `project_id`. It has no effect until `config apply`; afterwards the Registry holds
@@ -44,6 +46,7 @@ key inherits:
 | `limits.max_attempts`, `limits.task_timeout_s` | lower or equal |
 | `limits.budget` | each amount lower or equal ([below](#budgets)) |
 | `add_required_checks` | only adds; there is no way to write a removal. The same name with another source is a conflict |
+| `skills` | names from the layer above; `[]` means none ([skills.md](skills.md#which-ones-a-project-gets)) |
 | agents, concurrency, merge mode | fixed by the global policy; a layer has no key for them |
 | credentials, autonomy, anything else | refused as unknown |
 
@@ -86,9 +89,9 @@ bin/greenlight doctor --project my-app                                # identity
 Both are `sha256:` over canonical JSON: sorted keys, UTF-8, no insignificant whitespace. Lists that are
 sets (capabilities, checks) are sorted first, so neither formatting nor order changes a hash.
 
-- `policy_hash` covers the whole global policy and the whole profile. Projects with the same policy share it.
+- `policy_hash` covers the whole global policy, the whole profile and the skills in force. Projects with the same policy share it.
 - `effective_config_hash` covers the whole effective document: `project_id`, `base_branch`, profile,
-  `policy_hash`, capabilities, checks, agents, limits and merge mode. Because it contains the
+  `policy_hash`, capabilities, checks, agents, limits, merge mode and skills. A configuration from before there were skills has none in it, and its hashes are what they were. Because it contains the
   `project_id`, evidence or a future approval for one project never matches another.
 
 ## Unauthorized changes
@@ -97,7 +100,7 @@ sets (capabilities, checks) are sorted first, so neither formatting nor order ch
   `config apply` is refused for every project on the host that has the old content in its history. In the
   repository, `tests/core/policy-golden.json` pins the digest of every released document.
 - **No rollback.** A global version older than one already used on the host is refused.
-- **No loosening.** A revision less restrictive than the current one is refused, whether it comes from
+- **No loosening.** Another skill is none, because it permits nothing; it is another configuration, with another hash. A revision less restrictive than the current one is refused, whether it comes from
   the overrides, from another profile or from a newer global policy. It needs a human approval of its own, and
   that does not exist yet: the [approval of a project](spec/v1.md#approval-of-a-project) is of a configuration that is already recorded. Deleting the overrides file does not drop its restrictions.
 - **One way in.** The Registry refuses any other change to `config`, `policy`, `agents`, `limits`,

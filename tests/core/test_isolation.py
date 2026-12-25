@@ -519,7 +519,7 @@ class Foreign(Fleet):
         store = registry.Store(self.db, VALIDATOR, create=False)
         self.addCleanup(store.close)
         ops = {a: store.begin_bootstrap(store.get(a), "apply", p["plan_hash"], {"plan": p["plan"], "replaced": {}}) for a, p in plans.items()}
-        shipped = cli.policy.read(VALIDATOR, cli.POLICY, "cli", 1)
+        shipped = cli._shipped(VALIDATOR, "cli", 1)
         with self.nothing():
             for op, project in (("web", "tool"), ("tool", "web"), ("web", "api")):
                 with self.assertRaises(registry.RegistryError):
