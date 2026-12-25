@@ -89,13 +89,13 @@ PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discove
 cd dashboard
 npm ci && npx playwright install chromium     # once
 npm test                                      # one worker: there is one synthetic demo, and the tests follow each other
-PICTURES=../docs/images npx playwright test --workers=1 pictures   # new pictures for docs/dashboard.md
+PICTURES=../docs/images npx playwright test --workers=1 pictures   # new pictures for docs/dashboard.md. Without PICTURES they are made too, and thrown away
 ```
 
 They go through the pages with the mouse and the keyboard, use every filter, look at seven widths from 320 to 1920 pixels in light and dark, watch a run happen, stop the server and start it again, hide the page, and put another registry in the place of the one that is shown. Every test fails if the page asks another address, asks with anything but GET, or the browser complains.
 
-**CI runs all of them** in the job `dashboard`, on Ubuntu, with the same one worker and with the pictures, which go into a temporary directory and nowhere else. `tests/ci/check_browser_tests.py` then compares each `test(` that is written in `dashboard/` with the report of Playwright. The job fails if one did not run exactly once and pass: if it is skipped, focused, expected to fail, passes only when it is tried again, or is in a file or under a filter where Playwright does not find it.
-Playwright itself says nothing about most of these. A `test(` in a comment counts as written too: delete it. On macOS they run where somebody starts them, and it is the same page.
+**CI runs all of them** in the job `dashboard`, on Ubuntu and with one worker. `tests/ci/check_browser_tests.py` then compares each `test(` that is written in `dashboard/` with the report of Playwright, and the job fails if one did not run exactly once and pass: if it is skipped, focused, expected to fail, passes only when it is tried again, or is where Playwright does not find it. Playwright itself ends with 0 for most of these.
+So each `test(` is one test, with a title in plain `"text"`: a loop goes inside of the test, because nobody could say how often one around it has to run. A `test(` in a comment counts as written too: delete it. On macOS they run where somebody starts them, and it is the same page. Three complete runs of the job in #56 took 74, 75 and 76 s of its 600.
 
 ### The computer that runs the tests
 
@@ -226,18 +226,20 @@ Only the job `dashboard` installs something, and only for the time of the job. N
 | What | From | What holds it |
 |---|---|---|
 | `@playwright/test` and its two parts | npm | the exact version in `dashboard/package.json`, and the sha512 of each in the lock file. `npm ci --ignore-scripts`: none of them runs a script of its own. `test_groups.py` fails for one without a digest, or from another place |
-| Chromium, without a window, and the `ffmpeg` that comes with it | the server of Playwright | the build that this version of Playwright names. Playwright does not look at the bytes, so the workflow has the sha256 of all files, and nothing of it runs before that is compared. The archive of Chromium is, byte for byte, the one that Google publishes |
+| Chromium, without a window, and the `ffmpeg` that comes with it | the servers of Playwright | the builds that this version of Playwright names. Playwright does not look at the bytes, so the workflow has the sha256 of all files, and nothing of them runs before that is compared. The archive of Chromium is, byte for byte, the one that Google publishes. `ffmpeg` is a build of Playwright, which nobody else publishes; it is for videos, and no test makes one |
 | Node, npm and the libraries that Chromium needs | the machine of GitHub (`ubuntu-latest`) | nothing. It is the machine that also gives bash, git, jq and Python to the other jobs. There is no second action for it, and no `apt` |
 
-- **When one of the servers does not answer,** both programs try again by themselves, and then the job fails. There is no other source, no cache and no way around the browser. Run the job again when they answer.
-- **For another version of Playwright,** change it in `dashboard/` (`npm install --save-dev --save-exact --ignore-scripts @playwright/test@<version>`). The job then fails and prints the new sha256. Do not copy it from there: make it on another computer, and compare the archive with the one of Google. `browserVersion` is in `node_modules/playwright-core/browsers.json`. Then write it into the workflow, and the digest of the workflow into its guard.
+- **When a server does not answer,** both programs try again by themselves, for `ffmpeg` also at the two other addresses that Playwright has, and then the job fails. There is no cache and no way around the browser. Run the job again when they answer.
+- **For another version of Playwright,** change it in `dashboard/` with `npm install --save-dev --save-exact --ignore-scripts @playwright/test@<version>`. The job then fails and prints the new sha256. Do not copy it from there: make it on another computer, as below, and compare the files of Chromium with the ones of Google. Then write it into the workflow, and the digest of the workflow into its guard.
 
 ```bash
 cd dashboard && npm ci --ignore-scripts
 export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d)" PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu26.04-x64   # the files for Linux, also on a Mac
-npx --no playwright install --only-shell chromium
-(cd "$PLAYWRIGHT_BROWSERS_PATH" && find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256)
-curl -fsSO "https://storage.googleapis.com/chrome-for-testing-public/<browserVersion>/linux64/chrome-headless-shell-linux64.zip"   # its files have to be the same
+npx --no playwright install --only-shell chromium   # it says the version of Chromium
+cd "$PLAYWRIGHT_BROWSERS_PATH"
+find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256   # for the workflow
+curl -fsS -o google.zip "https://storage.googleapis.com/chrome-for-testing-public/<version of Chromium>/linux64/chrome-headless-shell-linux64.zip"
+unzip -q google.zip -d google && diff -r google/chrome-headless-shell-linux64 chromium_headless_shell-*/chrome-headless-shell-linux64 && echo the same
 ```
 
 ## Real-repo smoke

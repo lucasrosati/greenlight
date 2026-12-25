@@ -134,15 +134,16 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: the Chromium that this version names, and no other bytes than the ones that were looked at
         working-directory: dashboard
+        shell: bash # with `pipefail`
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
           echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
           npx --no playwright install --only-shell --no-progress chromium
           cd "$PLAYWRIGHT_BROWSERS_PATH"
-          find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | tee /dev/stderr | grep -qx 'dfad9df225089eaba8d0015f40ff44e2dc0290e6f9182ff54cf4f58b5c5f7b60  -'
-      - name: browser tests (one worker, no second try, pictures into a temporary directory)
+          find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | tee /dev/stderr | grep -x 'dfad9df225089eaba8d0015f40ff44e2dc0290e6f9182ff54cf4f58b5c5f7b60  -'
+      - name: browser tests (one worker, synthetic demo)
         working-directory: dashboard
-        run: PICTURES="$RUNNER_TEMP" PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/browser-tests.json" npx --no playwright test --workers=1 --retries=0 --forbid-only --reporter=list,json
+        run: PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/browser-tests.json" npx --no playwright test --workers=1 --retries=0 --forbid-only --reporter=list,json
       # Playwright says that all is well when a test is skipped, or was not found
       - name: every browser test that is written ran once and passed
         run: '"$PY" tests/ci/check_browser_tests.py "$RUNNER_TEMP/browser-tests.json"'

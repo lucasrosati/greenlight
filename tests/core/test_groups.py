@@ -74,7 +74,7 @@ class Groups(unittest.TestCase):
                 ("the suite once more", self.change("  lint:\n", "  again:\n    steps:\n      - run: |\n          python3 -m \\\n            unittest test_schema\n  lint:\n")),
                 ("a browser test that may be tried again", self.change("--retries=0", "--retries=2")),
                 ("a failure that does not count", self.change("  dashboard:\n", "  dashboard:\n    continue-on-error: true\n")),
-                ("other bytes", self.change("grep -qx '", "grep -q '")),
+                ("other bytes", self.change("grep -x '", "grep '")),
                 ("only a space", CI + " ")):
             with self.subTest(what):
                 self.assertIn("the workflow is not the one", "\n".join(check_core_groups.problems(text)))
@@ -168,7 +168,7 @@ class Groups(unittest.TestCase):
         asks = r"\b(?:npm|npx|yarn|pnpm|corepack|pip3?|pipx|apt|apt-get|snap|brew|curl|wget|sudo|docker)\b.*"
         self.assertEqual(re.findall(asks, CI), re.findall(asks, JOBS["dashboard"]))
         self.assertEqual([" ".join(line.split()[:4]) for line in re.findall(asks, CI)], ["npm ci --ignore-scripts --no-audit", "npx --no playwright install", "npx --no playwright test"])
-        self.assertRegex(JOBS["dashboard"], r"sha256sum \| tee /dev/stderr \| grep -qx '[0-9a-f]{64}  -'")
+        self.assertRegex(JOBS["dashboard"], r"sha256sum \| tee /dev/stderr \| grep -x '[0-9a-f]{64}  -'")
         named, lock = (json.loads((ROOT / "dashboard" / name).read_text(encoding="utf-8")) for name in ("package.json", "package-lock.json"))
         (name, version), = named["devDependencies"].items()
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
@@ -182,23 +182,26 @@ class Groups(unittest.TestCase):
 
     def test_every_browser_test_ran(self):
         """What Playwright calls a success can have a test that did not run, did not pass, or passed only when it was tried again. The reports have the form that it writes."""
-        def ran(at="a.spec.js", line=1, column=1, *results, title="it", times=1):
-            return {"title": title, "file": at, "line": line, "column": column, "tests": [{"results": [{"status": s} for s in results or ("passed",)]}] * times}
-        written = 'test("one", () => {});\nfor (const x of [1, 2]) test(`two ${x}`, () => {});\ntest.describe("more", () => {\n  test("three", () => {});\n});\n/a/.test("a"); my.test("b"); latest("c");\n'
-        one, two, three = ran(), [ran(line=2, column=25, title=f"two {x}") for x in (1, 2)], ran(line=4, column=3)
+        def ran(line=1, column=1, *results, at="a.spec.js", times=1):
+            return {"title": "it", "file": at, "line": line, "column": column, "tests": [{"results": [{"status": s} for s in results or ("passed",)]}] * times}
+        written = 'test("one", () => {});\ntest ("two", () => {});\ntest.describe("more", () => {\n  test("three", () => {});\n});\n/a/.test("a"); my.test("b"); latest("c"); test.step("d"); test.slow();\n'
+        one, two, three = ran(), ran(2), ran(4, 3)
         for what, specs, more, said in (
-                ("all of them", [one, *two], {}, []),
-                ("one was not found", two, {}, ["tests/a.spec.js:1:1 is written there and did not run"]),
-                ("one is skipped", [ran("a.spec.js", 1, 1, "skipped"), *two], {}, ["tests/a.spec.js:1:1 (it) did not run once and pass: skipped"]),
-                ("one is expected to fail", [ran("a.spec.js", 1, 1, "failed"), *two], {}, ["tests/a.spec.js:1:1 (it) did not run once and pass: failed"]),
-                ("one passes in the second try", [ran("a.spec.js", 1, 1, "failed", "passed"), *two], {}, ["tests/a.spec.js:1:1 (it) did not run once and pass: failed, passed"]),
-                ("one began and nobody knows how it ended", [{**one, "tests": [{"results": []}]}, *two], {}, ["tests/a.spec.js:1:1 (it) did not run once and pass: nothing"]),
-                ("one ran twice", [ran(times=2), *two], {}, ["tests/a.spec.js:1:1 (it) ran 2 times"]),
-                ("one ran twice, and is there twice", [one, one, *two], {}, ["tests/a.spec.js:1:1 (it) ran 2 times"]),
-                ("one ran never", [ran(times=0), *two], {}, ["tests/a.spec.js:1:1 (it) ran 0 times"]),
-                ("one with another name for `test`", [one, *two, ran(line=9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
-                ("a file where nobody looks", [one, *two], {"tests/b.js": 'test("four", () => {});', "ui/c.mjs": '\n test("five")'}, ["tests/b.js:1:1 is written there and did not run", "ui/c.mjs:2:2 is written there and did not run"]),
-                ("what is of others", [one, *two], {"node_modules/x/x.js": 'test("six")', "test-results/note.txt": 'test("seven")'}, [])):
+                ("all of them", [one, two], {}, []),
+                ("one was not found", [two], {}, ["tests/a.spec.js:1:1 is written there and did not run"]),
+                ("one is skipped", [ran(1, 1, "skipped"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: skipped"]),
+                ("one is expected to fail", [ran(1, 1, "failed"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed"]),
+                ("one passes in the second try", [ran(1, 1, "failed", "passed"), two], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed, passed"]),
+                ("one began and nobody knows how it ended", [{**one, "tests": [{"results": []}]}, two], {}, ["tests/a.spec.js:1:1 did not run once and pass: nothing"]),
+                ("one ran twice", [ran(times=2), two], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one ran twice, and is there twice", [one, one, two], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one of a loop", [one, two, ran(at="b.spec.js", column=22)], {"tests/b.spec.js": "for (const x of [1]) test(`${x}`, () => {});"}, ["tests/b.spec.js:1:22 has no title in plain \"text\": it could be in a loop, of which nobody knows how often it has to run"]),
+                ("one of a loop around a group", [one, two, ran(at="b.spec.js", line=2)], {"tests/b.spec.js": "for (const x of [1]) test.describe(x, () => {\ntest(\"in\", () => {}); });"}, ["tests/b.spec.js:1:22 has no title in plain \"text\": it could be in a loop, of which nobody knows how often it has to run"]),
+                ("one ran never", [ran(times=0), two], {}, ["tests/a.spec.js:1:1 ran 0 times"]),
+                ("one with another name for `test`", [one, two, ran(9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
+                ("a file where nobody looks", [one, two], {"tests/b.js": 'test("four", () => {});', "ui/c.mjs": '\n test\n ("five", f)'}, ["tests/b.js:1:1 is written there and did not run", "ui/c.mjs:2:2 is written there and did not run"]),
+                ("what is not to run, where nobody looks", [one, two], {"tests/b.js": 'test.skip("a");\ntest.only("b");\ntest.fixme("c");\ntest.fail("d");'}, [f"tests/b.js:{n}:1 is written there and did not run" for n in (1, 2, 3, 4)]),
+                ("what is of others", [one, two], {"node_modules/x/x.js": 'test("six")', "test-results/note.txt": 'test("seven")'}, [])):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 for at, text in {"tests/a.spec.js": written, **more}.items():
                     (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
