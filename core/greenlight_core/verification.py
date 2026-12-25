@@ -13,6 +13,7 @@ import collections
 import contextlib
 import hashlib
 import os
+import stat
 import time
 import typing
 
@@ -63,11 +64,17 @@ def _programs(todo, host) -> dict:
     return {"programs": {n: _digest(executables.given(n, its.programs[n])) for n in sorted({c["argv"][0] for c in todo})}, "wrapper": {"argv": policy.digest(wrapper), "program": _digest(executables.given("HEAVY_WRAPPER", wrapper[0]))} if wrapper else None}
 
 
-def manifest(h, run, proof, host) -> dict:
-    """Everything that the answer depends on, for the work that is there now. The same facts give the same manifest: no time, no number of a process and no path is in it."""
-    its = host[0]
+def _configuration(h) -> tuple[dict, dict]:
+    """(what a manifest says of the configuration of the project, the configuration itself)."""
     rec, inputs = h.store.get_config(h.project_id)
-    doc, db, git = policy.resolve(h.store.validator, inputs, h.project_id, rec["base_branch"]).doc, h.store.db, proof.git
+    doc = policy.resolve(h.store.validator, inputs, h.project_id, rec["base_branch"]).doc
+    return {"revision": h.store.db.execute("SELECT max(revision) FROM config_revisions WHERE project_id = ?", (h.project_id,)).fetchone()[0],  # one that was changed, and changed back, is another one
+            "effective_config_hash": rec["config"]["effective_config_hash"], "policy_hash": rec["policy"]["policy_hash"], "skills_hash": policy.digest(doc["skills"]) if "skills" in doc else None}, doc
+
+
+def manifest(h, run, proof, host) -> dict:
+    """Everything that the answer depends on, for the work that is there now. The same facts give the same manifest: it has no time, no number of a process and no path that the core made."""
+    its, (configuration, doc), db, git = host[0], _configuration(h), h.store.db, proof.git
     made, todo = attempts.of(db, run["run_id"]), doc.get("verification", [])
     if missing := sorted({c["argv"][0] for c in todo} - its.programs.keys()):
         raise NotSetUp(f"this host has no program for {', '.join(map(repr, missing))}, which the checks of this project need; the owner has to set it up. No other one is used")
@@ -75,8 +82,7 @@ def manifest(h, run, proof, host) -> dict:
     return {"kind": "verification-manifest", "schema_version": 1, "project_id": h.project_id, "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "attempt": made[-1]["number"],
             "base_sha": run["base_commit"], "head_sha": None if loose else git["head_sha"],  # work that is not committed has no name
             "checkpoint_id": checkpoints.holds(h, run, made, proof), "fingerprint": proof.fingerprint,
-            "configuration": {"revision": db.execute("SELECT max(revision) FROM config_revisions WHERE project_id = ?", (h.project_id,)).fetchone()[0],  # one that was changed, and changed back, is another one
-                              "effective_config_hash": rec["config"]["effective_config_hash"], "policy_hash": rec["policy"]["policy_hash"], "skills_hash": policy.digest(doc["skills"]) if "skills" in doc else None},
+            "configuration": configuration,
             "criteria": [c for c, in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))], "shown_by": {c: sorted(by) for c, by in shown_by(h.store, run).items()},
             "checks": todo, **_programs(todo, host), "environment": policy.digest(its.env), "rules": checks.RULES}
 
@@ -119,16 +125,16 @@ def _where(store, run):
     return store.path.parent / "artifacts" / run["project_id"] / run["run_id"] / "evidence"
 
 
-def _taken(path, most) -> bytes | None:
-    """A file, if it is one and not larger than that."""
+def _taken(where, name, most) -> bytes | None:
+    """A file of an open directory, if it is one and not larger than that. No link is followed."""
     try:
-        with os.fdopen(statefiles.open_checked(path, os.O_RDONLY), "rb") as f:
-            data = f.read(most + 1)
-    except (OSError, statefiles.StateError) as e:
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=where), "rb") as f:
+            data = f.read(most + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError as e:
         if statefiles.of_the_computer(e):
             raise worktrees.Unavailable("evidence cannot be read now: it can be asked again") from None
         return None
-    return data if len(data) <= most else None
+    return data if data is not None and len(data) <= most else None
 
 
 def _named(data) -> str:
@@ -137,7 +143,8 @@ def _named(data) -> str:
 
 def _there(store, run, entry) -> bytes | None:
     """What is kept under a name, only if it is that."""
-    data = _taken(_where(store, run) / entry["sha256"].removeprefix("sha256:"), entry["bytes"])
+    with worktrees._held(_where(store, run)) as where:
+        data = _taken(where, entry["sha256"].removeprefix("sha256:"), entry["bytes"])
     return data if data is not None and (len(data), _named(data)) == (entry["bytes"], entry["sha256"]) else None
 
 
@@ -145,12 +152,13 @@ def _keep(store, run, kind, commit, data) -> dict:
     """Keep something by its digest, for nobody else to read, and say what it is of."""
     entry = {"kind": kind, "commit": commit, "sha256": _named(data), "bytes": len(data)}
     if _there(store, run, entry) is None:
-        path = _where(store, run) / entry["sha256"].removeprefix("sha256:")
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(f"{path}.new")
-        with open(f"{path}.new", "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-            f.write(data)
-        os.replace(f"{path}.new", path)
+        name = entry["sha256"].removeprefix("sha256:")
+        with worktrees._held(_where(store, run)) as where:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(f"{name}.new", dir_fd=where)
+            with open(f"{name}.new", "xb", opener=lambda p, flags: os.open(p, flags, 0o600, dir_fd=where)) as f:
+                f.write(data)
+            os.replace(f"{name}.new", name, src_dir_fd=where, dst_dir_fd=where)
     return entry
 
 
@@ -159,41 +167,43 @@ def _about(run, v, c) -> dict:
     return {"kind": "verification-result", "schema_version": 1, "project_id": run["project_id"], "run_id": run["run_id"], "verification": v["number"], "manifest": v["manifest_hash"], **{k: c[k] for k in ("id", "adapter", "result", "reason")}}
 
 
+def _record(store, run, v, c) -> dict | None:
+    """What is kept of the result of a check, if all that belongs to it is there as it was, and says what the ledger says."""
+    first, *more = c["evidence"] or [None]
+    try:
+        said = strictjson.loads(_there(store, run, first).decode())
+        good = registry._same_json({k: said[k] for k in (*_about(run, v, c), "pictures")}, {**_about(run, v, c), "pictures": more}) and (first["kind"], first["commit"]) == ("result", v["manifest"]["head_sha"])
+        return said if good and all(_there(store, run, e) is not None for e in more) else None
+    except worktrees.Unavailable:
+        raise
+    except (LookupError, TypeError, ValueError, AttributeError):  # also that there is no such directory any more
+        return None
+
+
 def whole(store, run, v) -> bool:
-    """Whether all that a verification kept is there as it was, and says what the ledger says. It is read each time that somebody goes by it."""
-    for c in v["end"]["checks"]:
-        first, *more = c["evidence"] or [None]
-        try:
-            said = strictjson.loads(_there(store, run, first).decode())
-            if not registry._same_json({k: said[k] for k in (*_about(run, v, c), "pictures")}, {**_about(run, v, c), "pictures": more}) or (first["kind"], first["commit"]) != ("result", v["manifest"]["head_sha"]) or any(_there(store, run, e) is None for e in more):
-                return False
-        except worktrees.Unavailable:
-            raise
-        except (LookupError, TypeError, ValueError, AttributeError):
-            return False
-    return True
-
-
-def commands(store, run, v) -> list[dict]:
-    """What a checkpoint says of what ran for a verification, each with the digest of its result."""
-    return [{"command": f"check {c['id']}", "exit_code": s["exit"], "started_at": s["started_at"], "duration_ms": s["duration_ms"], "evidence_sha256": c["evidence"][0]["sha256"]}
-            for c in v["end"]["checks"] for s in strictjson.loads(_there(store, run, c["evidence"][0]).decode())["sessions"] if s["exit"] is not None]
+    """Whether all that a verification kept is there. It is read each time that somebody goes by it."""
+    return all(_record(store, run, v, c) for c in v["end"]["checks"])
 
 
 # ------------------------------------------------------------------------------------------ what comes next
 def stage(h, run, made, proof, env) -> tuple[str, str, int | None, str | None]:
-    """checkpoints.stage(), and what the verifications of exactly this work add to it: whether one holds, whether another one could say more, or whether a person has to look."""
+    """checkpoints.stage(), and what the verifications of exactly this work add to it."""
     found = checkpoints.stage(h, run, made, proof)
     if found[1] != "verify":
         return found
     try:
-        now = policy.digest(manifest(h, run, proof, _host(env)))
+        plan = manifest(h, run, proof, _host(env))
     except (NotSetUp, executables.ProgramError):
         return found
-    same = [v for v in of(h.store.db, run["run_id"]) if v["manifest_hash"] == now]
+    return _following(h, run, made, plan)
+
+
+def _following(h, run, made, plan) -> tuple[str, str, int | None, str | None]:
+    """What comes next of implemented work with this manifest, as stage() says it: whether a verification holds, whether another one could say more, or whether a person has to look."""
+    same = [v for v in of(h.store.db, run["run_id"]) if v["manifest_hash"] == policy.digest(plan)]
     if not same:
-        return found
-    last, ck = same[-1], found[3]
+        return "IMPLEMENTED", "verify", None, plan["checkpoint_id"]
+    last, ck = same[-1], plan["checkpoint_id"]
     status, reason, passed = last["end"]["status"], last["end"]["reason"], last["end"]["status"] == "pass"
     if passed and whole(h.store, run, last):
         return "VERIFYING", "review", None, checkpoints.verified(h.store, run, made, last["number"])
@@ -228,17 +238,20 @@ def _session(h, run, v, files, c, commit, until, host, env) -> tuple[dict, dict]
     attempts._space(h, its)
     copied = worktrees.copy(h, run, commit, env)
     h.beat(run_id)  # that took its time
-    try:
-        where = _inside(copied / "copy", c["cwd"])
-    except OSError:
-        worktrees.discard(copied)
-        return said, {}
-    left, plan = min(c["timeout_s"], until - time.monotonic()), v["manifest"]
-    if left <= 0 or _programs(plan["checks"], host) != {k: plan[k] for k in ("programs", "wrapper")}:  # right before it: another check could have put something else there
-        os.close(where)
-        worktrees.discard(copied)
-        return {**said, "why": "timed-out" if left <= 0 else "replaced"}, {}
-    try:
+    with contextlib.ExitStack() as held:
+        evidence, plan = held.enter_context(worktrees._held(copied / "evidence")), v["manifest"]  # whatever gets its name later is not it
+        try:
+            where = _inside(copied / "copy", c["cwd"])
+        except OSError:
+            worktrees.discard(copied)
+            return said, {}
+        held.callback(os.close, where)
+        same = _programs(plan["checks"], host) == {k: plan[k] for k in ("programs", "wrapper")}  # another check could have put something else there
+        attempts._as_claimed(h, h.at_work(run_id))
+        left = min(c["timeout_s"], until - time.monotonic())  # after all that takes time
+        if not same or left <= 0:
+            worktrees.discard(copied)
+            return {**said, "why": "timed-out" if same else "replaced"}, {}
         with contextlib.suppress(FileNotFoundError):  # of the one before it: if this one is killed, that is not how it ended
             os.unlink(f"{files}.end")
         mark = attempts._mark(run_id, files.name)
@@ -246,13 +259,11 @@ def _session(h, run, v, files, c, commit, until, host, env) -> tuple[dict, dict]
         name, *rest = c["argv"]
         attempts._supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [*wrapper, its.programs[name], *(a.replace("{evidence}", str(copied / "evidence")) for a in rest)],
                                         "env": its.env, "where": where, "prompt": "", "reads": None, "timeout_s": left, **attempts._limits()})
-    finally:
-        os.close(where)
-    h.quiet(run_id)
-    said["why"] = "gone"
-    if end := attempts._told(files):
-        said |= {k: end[k] for k in ("why", "exit", "duration_ms", "stopped", "printed")}
-    got = {n: data for n in checks.ADAPTERS[c["adapter"]].reads if (data := _taken(copied / "evidence" / n, MOST)) is not None}
+        h.quiet(run_id)
+        said["why"] = "gone"
+        if end := attempts._told(files):
+            said |= {k: end[k] for k in ("why", "exit", "duration_ms", "stopped", "printed")}
+        got = {n: data for n in checks.ADAPTERS[c["adapter"]].reads if (data := _taken(evidence, n, MOST)) is not None}
     worktrees.discard(copied)
     return said, got
 
@@ -296,26 +307,27 @@ def verify(h, run_id, number, env) -> tuple[str, dict]:
     files = attempts._place(h, run_id)
     for d in (files.parent.parent, files.parent, files, files / "evidence"):
         statefiles.directory(d)
-    files = files / f"verification-{number}"
+    files = files / f"verification-{number}-{os.urandom(8).hex()}"  # what a person confirms of one is never said of another
     attempts._space(h, host[0])
     attempts._room(h, run_id, env)
     commit = checkpoints.going_on(h, run_id, env)
     run = h.run(run_id)
     proof = checkpoints.observed(h, run, env)
-    refuse(stage(h, run, attempts.of(h.store.db, run_id), proof, env)[1])
-    plan = manifest(h, run, proof, host)
+    before, plan = attempts.of(h.store.db, run_id), manifest(h, run, proof, host)
+    refuse(_following(h, run, before, plan)[1] if plan["checkpoint_id"] else "implement")
     supervisor.write(f"{files}.processes", supervisor.nobody(attempts._mark(run_id, files.name)))  # before it is recorded: when that is there and this is not, somebody took it away
     with h.as_found():
         h.at_work(run_id)
         attempts._as_claimed(h, run)
-        h.store.db.execute("INSERT INTO verifications VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, policy.digest(plan), strictjson.dumps(plan), commit, ids.now()))
+        h.store.db.execute("INSERT INTO verifications VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, files.name, policy.digest(plan), strictjson.dumps(plan), commit, ids.now()))
         if plan["head_sha"]:
             journal.moved(h.store, run, "VERIFYING", f"verification {number} began", f"verification-{number}")
     v, until = of(h.store.db, run_id)[-1], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
     try:
         done = [_check(h, run, v, files, c, until, host, env) for c in plan["checks"]]
+        done = [c if c["result"] == checks.FAIL or _record(h.store, run, v, c) else {**c, "result": checks.UNKNOWN, "reason": MOVED, "evidence": []} for c in done]  # another check could have taken it away
         now = checkpoints.observed(h, run, env)
-        same = policy.digest(manifest(h, run, now, _host(env))) == v["manifest_hash"] and whole(h.store, run, {**v, "end": {"checks": done}})
+        same = policy.digest(manifest(h, run, now, _host(env))) == v["manifest_hash"]
         _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
     finally:
         settle(h, run_id)
@@ -333,7 +345,11 @@ def _end(h, run_id, v, done, reason, proof=None):
         journal.append(h.store, "gate.decision", {"gate": "verification", "mode": "shadow" if plan["head_sha"] else "diagnosis", "number": number, "status": status, "manifest": v["manifest_hash"],
                                                   "passed": count[checks.PASS], "failed": count[checks.FAIL], "unknown": count[checks.UNKNOWN], "skipped": count[checks.SKIPPED]}, h.project_id, f"verification-{number}", run)
         if status == "pass":
-            checkpoints.write(h, h.at_work(run_id), attempts.of(h.store.db, run_id), "VERIFIED", number, "VERIFYING", proof)
+            run = h.at_work(run_id)
+            if _configuration(h)[0] != plan["configuration"]:
+                raise registry.RegistryError("the configuration was changed while the verification was written down")
+            ran = [{"command": f"check {c['id']}", "exit_code": s["exit"], "started_at": s["started_at"], "duration_ms": s["duration_ms"], "evidence_sha256": c["evidence"][0]["sha256"]} for c in done for s in _record(h.store, run, v, c)["sessions"]]
+            checkpoints.write(h, run, attempts.of(h.store.db, run_id), "VERIFIED", number, "VERIFYING", proof, ran)
 
 
 def settle(h, run_id):

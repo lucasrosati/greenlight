@@ -66,10 +66,11 @@ These are words of `gate_status` in the v1 contracts, and only `pass` counts as 
 **A commit, in a copy that has nothing else.** Each check gets a new directory next to the worktree with the files of the commit, and after it that is deleted. So nothing that only this worktree has helps: no file that git ignores (`node_modules`, `.env`, a build of before), nothing that is not committed, no `.git`, and nothing that another check left.
 A check that needs dependencies has to install them itself.
 
-- **The copy is what the commit names,** as git checks it out: by the rules for line ends that are in its own `.gitattributes`, and by no others. A worker writes the `.git` of its worktree, so git works in a repository of the core that only reads the objects of the other one, and every file, every directory and the
-  commit itself are compared with their digests. If one is something else, or the settings of the worktree are not those that it was made with, nothing is started.
+- **The copy is what the commit names,** as git checks it out: by the rules for line ends that are in its own `.gitattributes`, and by no others. A worker writes the `.git` of its worktree, so the commit is fetched into a repository of the core first, for which git works out the digest of everything that it gets. What is
+  not there under its own digest is not there, and if the settings of the worktree are not those that it was made with, nothing is started. The attributes of the operator and of the system do not count either.
 - Nothing in the worktree changes, not even the date of a file.
-- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed.
+- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed: twice its size, because of the ends of lines, and a block for each file.
+- What a check leaves in its copy is deleted with it. If the system does not let Greenlight delete something of it, that stays in `.<ticket>-<run_id>.verifying-…`, and a person can.
 - A submodule is an empty directory in it, as in the worktree.
 
 **Work that is not committed gets a diagnosis.** The same checks run in a copy of the files that are there, and the matrix is as useful to a person. But its status is never `pass`, its `head_sha` is `null`, it has no checkpoint and no phase, and what comes next is a person. No SHA is invented for it.
@@ -78,7 +79,7 @@ A check that needs dependencies has to install them itself.
 
 ## The manifest
 
-What the answer depends on, and nothing else. It is written down before anything starts. The same facts give the same bytes: there is no time, no number of a process and no path in it.
+What the answer depends on, and nothing else. It is written down before the first check starts. The same facts give the same bytes: there is no time, no number of a process and no path that the core made. (The arguments of a check are in it as they were approved, before `{evidence}` is filled in.)
 
 | Field | |
 |---|---|
@@ -101,7 +102,7 @@ In `$GREENLIGHT_HOME/artifacts/<project_id>/<run_id>/evidence/`, each file under
 | Kind | What is in it |
 |---|---|
 | `result`, one for each check | whose it is (project, run, verification, manifest, check), the result, counts, how each start of it ended and how long it took, how much it printed, the digest and the size of its report, and its pictures by their digests |
-| `before`, `after` | a picture, only if it is a whole PNG and not larger than about 8000 by 8000 points |
+| `before`, `after` | a picture, only if it is a whole PNG, not interlaced, and not larger than about 8000 by 8000 points |
 
 **Not kept:** what a check printed, the text of its report with the names of its tests and their messages, the environment. Each of them can have a secret in it. So the reason for a failure is found by running the check, not in the evidence. In the Journal there are only numbers and known words.
 
@@ -111,7 +112,7 @@ The result names whose it is, so the evidence of another verification, run or pr
 
 - `verifications`: the manifest, before anything starts. `verification_ends`: the status, the result of each check and its evidence. Both are only added to. The matrix is not recorded: it is worked out from the checks whenever it is read, and has to give the status that is recorded.
 - The event [`gate.decision`](journal.md): the gate, `shadow` or `diagnosis`, the status, the hash of the manifest and how many criteria passed, failed, are unknown and were skipped.
-- **The checkpoint `VERIFIED`**, only when a verification of a commit passed, in the same transaction as its end and its event: all, or nothing. It says `gates.verification: pass`, no pending criteria, and what ran with the digest of its result. `authorizes_transition` is `false`. The core does not go by it, but by the manifest and the evidence.
+- **The checkpoint `VERIFIED`**, only when a verification of a commit passed, in the same transaction as its end and its event: all, or nothing. It says `gates.verification: pass`, no pending criteria, and what ran with the digest of its result. No other checkpoint speaks of a verification: one of an interruption or a block says `not_run`, because nobody looked for it whether the last one still holds. `authorizes_transition` is `false`. The core does not go by it, but by the manifest and the evidence.
 - The phase `VERIFYING`, when the verification of a commit begins ([the table](spec/v1.md#history-phase-and-end)). It does not say with what result.
 
 ## What comes next
@@ -135,11 +136,11 @@ The result names whose it is, so the evidence of another verification, run or pr
 
 ## Limits and interruptions
 
-A check runs as a session of B3 does ([providers.md](providers.md)): the same supervisor, the same limits for its time, output, files and the disk, `LOAD_CHECK` before it, and the lease of the project until it is proved that nothing is left of what it started. `HEAVY_WRAPPER` of the operator (an absolute path and arguments) is put before every check.
+A check runs as a session of B3 does ([providers.md](providers.md)): the same supervisor, the same limits for its time, output, files and the disk, and the lease of the project until it is proved that nothing is left of what it started. `HEAVY_WRAPPER` of the operator (an absolute path and arguments) is put before every check. `LOAD_CHECK` is asked once, before the first one, as the approvals are: a verification is one effect, and all of it has no more time than an attempt. Before each check the configuration is compared with the one of the claim again.
 
 If whoever verifies is gone, the supervisor ends the check. The next one who holds the project writes down that it gave no answer, deletes the copy and can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
 
-If something that it depends on is changed while it runs, or evidence is gone before it ends, what passed is `inconclusive`. What failed did fail. No check begins when the time is over.
+If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail. No check begins when the time is over.
 
 ## What a host has to have
 
@@ -167,6 +168,7 @@ An eval that is deterministic, for example a program with a threshold, can be a 
 - **The result is as good as the checks.** A worker writes the tests too, and a test can say anything. What it can do is bounded, what it says is not: that is what the reviewer and a person are for.
 - Whoever can write in the database and in the evidence can write a verification that adds up. That is #47 again. It would still give no approval, and nothing goes on because of it.
 - A program is compared by its own file. A script that starts another program, or one that loads libraries, can change without that file. The environment is given by the host, and what is in its directories (a cache in `HOME`) is not compared.
+- No file can be locked against other programs of this user. What is changed in the moment between the last look and the record is found by whoever goes by it next, who looks again ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)).
 - A check that fetches dependencies depends on what is out there. Its lock file is in the commit, and more than that is not proved.
 - A very old commit can have a file mode that git writes differently today. Its copy is refused, and so is one whose names differ only in capital letters on a disk that does not tell them apart.
 - `sha256` repositories have no checkpoint in v1, and so no verification.

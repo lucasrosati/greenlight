@@ -226,7 +226,7 @@ class Holder:
         """(processes that are alive, {session: why nothing proves that all of it has ended}), of the sessions of a run that have no end in the ledger, and that nobody confirmed."""
         where, alive, doubts, db = self.store.path.parent / "artifacts" / self.project_id / run_id, set(), {}, self.store.db
         made = {str(n): outcome for n, outcome in db.execute("SELECT number, outcome FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ?", (run_id,))} \
-            | {f"verification-{n}": status for n, status in db.execute("SELECT number, status FROM verifications LEFT JOIN verification_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
+            | {session: status for session, status in db.execute("SELECT session, status FROM verifications LEFT JOIN verification_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
         sure = {n for n, outcome in made.items() if outcome} | {s for (s,) in db.execute("SELECT session FROM confirmations WHERE run_id = ?", (run_id,))}
         try:
             there = {n.removesuffix(".processes") for n in os.listdir(where) if n.endswith(".processes")} if os.path.lexists(where) else set()

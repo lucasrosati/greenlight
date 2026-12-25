@@ -206,6 +206,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   run_id        TEXT NOT NULL,
   number        INTEGER NOT NULL CHECK (number >= 1),
   project_id    TEXT NOT NULL,
+  session       TEXT NOT NULL,  -- what its processes are written down under: no other verification ever has the same
   manifest_hash TEXT NOT NULL,
   manifest_json TEXT NOT NULL,
   ledger_commit TEXT NOT NULL,  -- where the approvals of the claim were found right before it
@@ -228,7 +229,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   seq         INTEGER PRIMARY KEY,
   run_id      TEXT NOT NULL,
   project_id  TEXT NOT NULL,
-  session     TEXT NOT NULL,  -- the number of an attempt, or the name of a verification or of a LOAD_CHECK
+  session     TEXT NOT NULL,  -- the number of an attempt, or the session of a verification or of a LOAD_CHECK
   reason      TEXT NOT NULL,
   actor       TEXT NOT NULL,
   recorded_at TEXT NOT NULL,

@@ -30,6 +30,11 @@ def _stopped(a) -> bool:
 
 
 # ------------------------------------------------------------------------------------------ what is there
+def _gates(passed) -> dict:
+    """Only the checkpoint of a verification that passed speaks of one. The others are of something else, and nobody looked for them whether it still holds."""
+    return {**NOT_RUN, "verification": "pass"} if passed else NOT_RUN
+
+
 def _key(run, classification, fact) -> str:
     return journal.key(run["project_id"], run["run_id"], "checkpoint.written", f"{classification}-{fact}")
 
@@ -73,9 +78,9 @@ def of(store, run, made) -> list[dict]:
                 or (ck["git"]["branch"], ck["git"]["worktree_id"], ck["git"]["base_sha"]) != (worktrees.branch(run), worktrees.path(store, run).name, run["base_commit"]) \
                 or (row["project_id"], row["project_approval"], row["ticket_approval"]) != tuple(run[k] for k in ("project_id", "project_approval", "ticket_approval")):
             raise wrong("one of them is not of this claim, or does not follow the one before it")
-        gate, said = ck["gates"]["verification"], [v for v in verified if v["end"] and v["manifest"]["fingerprint"] == row["fingerprint"]]
-        if ck["gates"] != {**NOT_RUN, "verification": gate} or gate not in ({"pass"} if fact[0] == "VERIFIED" else {"not_run", *(v["end"]["status"] for v in said if v["manifest"]["head_sha"])}) or (gate == "pass") != (not ck["work"]["pending_criteria"]) \
-                or fact[0] == "VERIFIED" and (ck["git"]["head_sha"], ck["idempotency_key"]) not in [(v["manifest"]["head_sha"], _key(run, "VERIFIED", v["number"])) for v in said]:
+        passed = fact[0] == "VERIFIED"
+        if ck["gates"] != _gates(passed) or passed == bool(ck["work"]["pending_criteria"]) \
+                or passed and (row["fingerprint"], ck["git"]["head_sha"], ck["idempotency_key"]) not in [(v["manifest"]["fingerprint"], v["manifest"]["head_sha"], _key(run, "VERIFIED", v["number"])) for v in verified]:
             raise wrong("one of them says something else of its verification")
         least, before = len(before), made[:len(ck["work"]["done"])]  # the attempts that had ended then: all of them up to the one that it is about, and no fewer than the one before it says
         if ck["work"]["done"] != _done(before) or len(before) < least or len(before) != (fact[1] or len(before)) or ck["attempt"] != (len(before) or 1) or row["ledger_commit"] != (before[-1] if before else run)["ledger_commit"]:
@@ -101,22 +106,19 @@ def _done(made) -> list[str]:
     return [f"attempt {a['number']}: {a['end'] and a['end']['outcome']}" for a in made]
 
 
-def write(h, run, made, classification, fact, phase, proof):
-    """Add a checkpoint and its event, inside of the transaction of what it is about. Whoever calls it has the lock of the project, and looked at what is there with of()."""
+def write(h, run, made, classification, fact, phase, proof, ran=()):
+    """Add a checkpoint and its event, inside of the transaction of what it is about. Whoever calls it has the lock of the project, and looked at what is there with of(). `ran`: the commands besides the sessions."""
     db, now, rec = h.store.db, ids.now(), h.store.get(run["project_id"])
     last = db.execute("SELECT checkpoint_id FROM checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run["run_id"],)).fetchone()
     number, criteria = made[-1]["number"] if made else 1, [c for (c,) in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))]
     if not criteria:
         raise registry.InconsistentRecord(f"{run['run_id']} has no acceptance criteria on record, so no checkpoint can say which are pending")
-    from . import verification
-    last_one = next((v for v in reversed(verification.of(db, run["run_id"])) if v["end"] and v["manifest"]["head_sha"] and v["manifest"]["fingerprint"] == proof.fingerprint), None) if classification != "IMPLEMENTED" else None
-    gate = last_one["end"]["status"] if last_one else "not_run"
     ck = {"schema_version": 1, "checkpoint_id": ids.new_checkpoint_id(), "previous_checkpoint_id": last and last[0], "event_id": journal.following(db),
           "idempotency_key": _key(run, classification, fact), "project_id": run["project_id"], "repo": rec["repo"]["canonical_remote"], "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]},
           "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": proof.git,
-          "work": {"done": _done(made), "pending_criteria": [] if gate == "pass" else criteria,
-                   "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None] + (verification.commands(h.store, run, last_one) if classification == "VERIFIED" else [])},
-          "gates": {**NOT_RUN, "verification": gate}, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if phase == "BLOCKED" else [], "next_action": WRITTEN["BLOCKED" if phase == "BLOCKED" else classification].format(number),
+          "work": {"done": _done(made), "pending_criteria": [] if classification == "VERIFIED" else criteria,
+                   "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None] + list(ran)},
+          "gates": _gates(classification == "VERIFIED"), "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if phase == "BLOCKED" else [], "next_action": WRITTEN["BLOCKED" if phase == "BLOCKED" else classification].format(number),
           "lease": {k: run["lease"] and run["lease"][its] for k, its in (("holder_pid", "pid"), ("expires_at", "expires_at"))}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
     h.store.validator.check("checkpoint", ck)
     journal.append(h.store, "checkpoint.written", _told(ck), run["project_id"], f"{classification}-{fact}", run, phase, now)

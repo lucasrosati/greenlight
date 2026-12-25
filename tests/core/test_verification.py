@@ -46,10 +46,12 @@ def junit(passed=0, failed=0, skipped=0, inside="", suite="", **attributes):
     return f"<testsuites><testsuite name='s'{said}>{''.join(cases)}{inside}</testsuite></testsuites>"
 
 
-def png(width=2, height=1, colour=0, rows=None):
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([colour]) * width) * (height if rows is None else rows), 1)) + chunk(b"IEND", b"")
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width=2, height=1, colour=0, rows=None, first=b"IHDR", less=0, how=(8, 0, 0, 0, 0), line=b"\0", more=b""):
+    return b"\x89PNG\r\n\x1a\n" + chunk(first, struct.pack(">IIBBBBB", width, height, *how)) + more + chunk(b"IDAT", zlib.compress((line + bytes([colour]) * width) * (height if rows is None else rows), 1)[:-less or None]) + chunk(b"IEND", b"")
 
 
 def resolved(p=None, o=None, pid=PID, g=None):
@@ -153,7 +155,7 @@ class Read(unittest.TestCase):
                 ("all pass", junit(3), 0, PASS), ("one failed", junit(3, 1), 1, FAIL), ("one failed, and it ends with 0", junit(3, 1), 0, FAIL), ("an error", junit(1, inside="<testcase><error/></testcase>"), 1, FAIL),
                 ("one was skipped", junit(3, 0, 1), 0, SKIPPED), ("all were skipped", junit(0, 0, 2), 0, SKIPPED), ("one failed and one was skipped", junit(1, 1, 1), 1, FAIL),
                 ("no test", junit(), 0, UNKNOWN), ("it ends with 1, and no test failed", junit(3), 1, UNKNOWN), ("it was ended", junit(3), -9, UNKNOWN), ("only the suite says that one failed", junit(3, failures=1), 0, FAIL),
-                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
+                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("all of it does", "<testsuites tests='2'><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one does, and another one says less", "<testsuites><testsuite tests='2'><testcase/></testsuite><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
                 ("more than it shows, and one failed", junit(2, 1, tests="4"), 1, UNKNOWN),
                 ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), ("one passed only when it was tried again", junit(2, inside="<testcase><flakyFailure/></testcase>"), 0, UNKNOWN), ("the same", junit(2, inside="<testcase><rerunError/></testcase>"), 0, UNKNOWN),
                 ("one suite", "<testsuite><testcase/></testsuite>", 0, PASS), ("suites in suites", "<testsuites><testsuite><testsuite><testcase><failure/></testcase></testsuite></testsuite></testsuites>", 0, FAIL)):
@@ -184,10 +186,12 @@ class Read(unittest.TestCase):
         good = png()
         self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(3)), PASS)
         for what, kw in (("no picture before", {"after_png": good}), ("none after", {"before_png": good}), ("none", {}), ("cut off", {"before_png": good, "after_png": good[:-4]}), ("something else", {"before_png": good, "after_png": b"GIF89a" + good}), ("another signature", {"before_png": good, "after_png": b"GIF89a.." + good[8:]}),
-                         ("no size", {"before_png": good, "after_png": png(0)}), ("empty", {"before_png": good, "after_png": b""}), ("a byte is another one", {"before_png": good, "after_png": good[:45] + b"x" + good[46:]}), ("something after its end", {"before_png": good, "after_png": good + b"x"}),
+                         ("no size", {"before_png": good, "after_png": png(0)}), ("empty", {"before_png": good, "after_png": b""}), ("a byte is another one", {"before_png": good, "after_png": good[:45] + b"x" + good[46:]}), ("something after its end", {"before_png": good, "after_png": good + b"x"}), ("another checksum", {"before_png": good, "after_png": good[:-1] + b"x"}), ("another first part", {"before_png": good, "after_png": png(first=b"IHDX")}), ("its data have no end", {"before_png": good, "after_png": png(less=4)}), ("a line that is written in no known way", {"before_png": good, "after_png": png(9, 9, line=b"\5")}),
+                         *((f"colours that there are not: {how}", {"before_png": good, "after_png": png(how=how)}) for how in ((3, 0, 0, 0, 0), (8, 1, 0, 0, 0), (8, 0, 1, 0, 0), (8, 0, 0, 1, 0), (8, 0, 0, 0, 1), (8, 3, 0, 0, 0))),
                          ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)})):
             with self.subTest(what):
                 self.assertEqual(self.of("pictures", 0, **kw), UNKNOWN)
+        self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(how=(8, 3, 0, 0, 0), more=chunk(b"PLTE", b"\0" * 3))), PASS)
         large = png(100, 100)
         self.assertEqual(self.of("pictures", 0, before_png=large, after_png=large), PASS)
         with unittest.mock.patch.object(checks, "LARGEST", 5000):  # a small file can have any number of bytes in it
@@ -513,7 +517,7 @@ class Copies(Verifying):
     """AC5: what is verified is the commit, and nothing that only this worktree has."""
 
     def test_only_what_is_in_the_commit(self):
-        with self.implemented(sh("unit", "test ! -e a.log && test ! -e .git && test $(cat code/a.txt) = changed && test -L link && test -x run.sh && test ! -e left; e=$?; touch left; echo spoiled > code/a.txt; exit $e"), sh("zz", "test ! -e left && test $(cat code/a.txt) = changed"),
+        with self.implemented(sh("unit", "test ! -e a.log && test ! -e .git && test $(ls -A .. | wc -l) -eq 2 && test $(cat code/a.txt) = changed && test -L link && test -x run.sh && test ! -e left; e=$?; touch left; echo spoiled > code/a.txt; exit $e"), sh("zz", "test ! -e left && test $(cat code/a.txt) = changed"),
                               work=(WORK, COMMIT, "echo x > a.log")) as (h, run_id, where), self.nothing_moves(where):
             self.assertEqual(self.said(self.verify(h, run_id))[:2], ("pass", {"unit": PASS, "zz": PASS}))
         self.assertFalse(self.mark.exists())  # no program that the operator's repository names
@@ -524,9 +528,9 @@ class Copies(Verifying):
             self.nothing_left(run_id)
 
     def test_a_commit_that_is_not_what_its_name_says(self):
-        """A worker writes the .git of its worktree. What is there under the name of a commit, of a directory or of a file has to be that."""
+        """A worker writes the .git of its worktree. What is there under the name of a commit, of a directory or of a file has to be that, to the byte: also where git takes two for the same."""
         other = "p=$(git rev-parse {of}); f=.git/objects/$(echo $p | cut -c1-2)/$(echo $p | cut -c3-); chmod u+w $f; n=$(git rev-parse {by}); cp -f .git/objects/$(echo $n | cut -c1-2)/$(echo $n | cut -c3-) $f"
-        for what, of, by in (("a file", "HEAD:code/new.txt", "HEAD:code/more.txt"), ("a directory", "HEAD:code", "HEAD~1:code"), ("a commit", "HEAD", "HEAD~1")):
+        for what, of, by in (("a file", "HEAD:code/new.txt", "HEAD:code/more.txt"), ("a file with other ends of its lines", "HEAD:code/new.txt", "$(printf 'new\\r\\n' | git hash-object -w --stdin --no-filters)"), ("a directory", "HEAD:code", "HEAD~1:code"), ("a commit", "HEAD", "HEAD~1")):
             with self.subTest(what), self.implemented(check(), work=(WORK, COMMIT, "echo more > code/more.txt", COMMIT)) as (h, run_id, where):
                 proof, ran = checkpoints.observed(h, h.run(run_id), self.env), self.tmp / "checks/ran"
                 self.git("rev-parse", "HEAD", cwd=where)
@@ -541,6 +545,8 @@ class Copies(Verifying):
     def test_it_is_as_git_checks_the_commit_out(self):
         """The rules for line ends are a part of the commit. Those that a worker wrote in its .git are none of it."""
         attributes = "printf '*.bat text eol=crlf\\n' > .gitattributes; printf 'one\\n' > code/x.bat; printf 'one\\n' > code/x.sh"
+        (self.tmp / "home/.config/git").mkdir(parents=True)
+        (self.tmp / "home/.config/git/attributes").write_text("*.sh text eol=crlf\n")  # nor those of the operator
         with self.implemented(sh("unit", "test $(wc -c < code/x.bat) -eq 5 && test $(wc -c < code/x.sh) -eq 4 && test $(wc -c < code/a.txt) -eq 8"), work=(WORK, attributes, COMMIT, "mkdir -p .git/info; echo '* text eol=crlf' > .git/info/attributes; rm code/a.txt; git checkout -q code/a.txt")) as (h, run_id, where):
             self.assertEqual((where / "code/a.txt").read_bytes(), b"changed\r\n")
             self.assertEqual(self.said(self.verify(h, run_id))[0], "pass")
@@ -548,21 +554,13 @@ class Copies(Verifying):
     def test_a_check_that_changes_the_settings_of_the_worktree(self):
         """Git would start what they name, and nobody would look after it. The repository of the test has files with that filter."""
         does = "for w in $HOME/../state/worktrees/*/12-*; do git -C $w config filter.evil.smudge 'touch '$HOME/evil'; cat'; echo '*.sh filter=evil' > $w/.git/info/attributes 2>/dev/null; done"
-        with self.implemented(sh("a", does), check()) as (h, run_id, _):
+        with self.implemented(sh("a", does), sh("unit", "touch $HOME/ran")) as (h, run_id, _):
             with self.assertRaisesRegex(worktrees.WorktreeError, "configuration is not the one"):
                 self.verify(h, run_id)
             v, = verification.of(h.store.db, run_id)
             self.assertEqual((v["end"]["status"], v["end"]["reason"]), ("inconclusive", "nobody saw it end"))
             self.nothing_left(run_id)
-        self.assertFalse((self.tmp / "checks/evil").exists() or self.mark.exists())
-
-    def test_a_commit_that_git_takes_for_another_one(self):
-        """Git looks at the digest of a commit in some places only. Its tree is the right one here."""
-        with self.implemented(check()) as (h, run_id, _):
-            run, real = h.run(run_id), worktrees._git
-            with unittest.mock.patch.object(worktrees, "_git", lambda h_, at, args, *a, **kw: real(h_, at, args, *a, **kw) + (b"x" if args[0] == "cat-file" else b"")), self.assertRaisesRegex(worktrees.WorktreeError, "is not what its name says"):
-                worktrees.copy(h, run, checkpoints.observed(h, run, self.env).git["head_sha"], self.env)
-            self.nothing_left(run_id)
+        self.assertFalse((self.tmp / "checks/evil").exists() or self.mark.exists() or (self.tmp / "checks/ran").exists())
 
     def test_a_link_in_the_place_of_a_copy(self):
         """What it leads to is of somebody else."""
@@ -580,17 +578,18 @@ class Copies(Verifying):
     def test_whoever_is_gone_while_a_copy_is_made(self):
         """All that was written for it is in one place, and the next one deletes that."""
         with self.implemented(check()) as (h, run_id, where):
-            real = worktrees._git
-            for last in ("update-index", "write-tree", "checkout-index"):
+            real, run = worktrees._git, h.run(run_id)
+            head = checkpoints.observed(h, run, self.env).git["head_sha"]
+            for last in ("-c", "read-tree", "checkout-index"):  # the first one gets the commit
                 def its(h_, at, args, *a, **kw):
                     if args[0] == last:
                         raise KeyboardInterrupt
                     return real(h_, at, args, *a, **kw)
                 with self.subTest(last):
                     with unittest.mock.patch.object(worktrees, "_git", its), self.assertRaises(KeyboardInterrupt):
-                        worktrees.copy(h, h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env).git["head_sha"], self.env)
+                        worktrees.copy(h, run, head, self.env)
                     self.assertEqual([p.name[:len(where.name) + 12] for p in where.parent.iterdir() if p != where], [f".{where.name}.verifying-"])
-                    worktrees.discard_all(h, h.run(run_id))
+                    worktrees.discard_all(h, run)
                     self.nothing_left(run_id)
 
     def test_a_link_in_the_place_of_its_directory(self):
@@ -603,13 +602,13 @@ class Copies(Verifying):
         """One file can have any number of names in a tree."""
         with self.implemented(check(), work=("mkdir big; head -c 3000000 /dev/zero > big/0; for i in 1 2 3 4 5 6 7 8 9; do cp big/0 big/$i; done", COMMIT)) as (h, run_id, _):
             run, head = h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env).git["head_sha"]
-            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 29_000_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
+            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 59_000_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
                 worktrees.copy(h, run, head, self.env)
             self.nothing_left(run_id)
-            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 31_000_000):
+            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 125_000_000):  # twice, because of the ends of lines; and four times of what is not committed
                 worktrees.discard(worktrees.copy(h, run, head, self.env))
                 (self.place(run_id) / ".github").mkdir()
-                (self.place(run_id) / ".github" / "more").write_bytes(bytes(1000))  # what is not committed is written twice: then there is no room, and that is known before
+                (self.place(run_id) / ".github" / "more").write_bytes(bytes(2_000_000))  # then there is no room, and that is known before
                 real, ran = worktrees._git, []
                 with unittest.mock.patch.object(worktrees, "_git", lambda h_, at, args, *a, **kw: (ran.append(args[0]), real(h_, at, args, *a, **kw))[1]), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
                     worktrees.copy(h, run, None, self.env)
@@ -762,8 +761,52 @@ class Stale(Verifying):
         """What passed is written down with all that it is made of, or it did not pass."""
         (self.tmp / "checks/new").write_bytes(png())
         with self.implemented(sh("a-look", "cp $HOME/new {evidence}/picture.png", adapter="pictures"), sh("unit", "for f in $HOME/../state/artifacts/*/*/evidence/*; do grep -q verification-result $f || rm $f; done")) as (h, run_id, _):
+            self.shows = {"AC1": ["unit", "a-look"], "AC2": ["unit"]}
             v = self.verify(h, run_id)
-            self.assertEqual((v["end"]["status"], v["end"]["reason"], self.kinds(h, run_id)), ("inconclusive", "something that it depends on was changed meanwhile", ["IMPLEMENTED"]))
+            self.assertEqual((self.said(v), self.kinds(h, run_id)), (("inconclusive", {"a-look": UNKNOWN, "unit": PASS}, {"AC1": UNKNOWN, "AC2": PASS}), ["IMPLEMENTED"]))  # nor does its criterion pass
+            self.assertEqual(v["end"]["checks"][0]["reason"], "something that it depends on was changed meanwhile")
+
+    def test_a_link_in_the_place_of_a_directory_for_evidence(self):
+        """What is somewhere else was not made by this check, and nothing is written there."""
+        there = self.tmp / "checks/there"
+        there.mkdir()
+        (there / "report.xml").write_text(junit(3))
+        with self.implemented(sh("unit", "rmdir {evidence} && ln -s $HOME/there {evidence}", adapter="tests")) as (h, run_id, _):
+            self.assertEqual(self.said(self.verify(h, run_id))[0], "inconclusive")
+        self.wrong = {"web": {"ticket": policy.digest(["another"])}}
+        with self.at("web") as h:
+            h.reconcile()
+            h.release(run_id, "abandoned")
+        kept = "for d in $HOME/../state/artifacts/*/*/evidence; do rm -rf $d; ln -s $HOME/there $d; done"
+        with self.implemented(sh("a", kept), check()) as (h, run_id, _):
+            with self.assertRaisesRegex(worktrees.WorktreeError, "not a directory that can be opened"):
+                self.verify(h, run_id)
+        self.assertEqual([p.name for p in there.iterdir()], ["report.xml"])
+
+    def test_a_host_that_gives_something_else_meanwhile(self):
+        """What is written down is what runs, and what was tried before is held against that."""
+        with self.implemented(sh("unit", "exit $N")) as (h, run_id, _):
+            fails, other = (self.host._replace(env={**self.host.env, "N": n}) for n in "10")
+            self.host = fails
+            self.assertEqual(self.said(self.verify(h, run_id))[0], "fail")
+            asked = iter([fails, other, other, other])
+            with unittest.mock.patch.object(verification, "runner", lambda: next(asked, other)), self.assertRaisesRegex(registry.Conflict, "is person"):
+                self.verify(h, run_id, 2)
+            self.assertEqual(self.sql("SELECT count(*) FROM verifications"), [(1,)])
+
+    def test_a_configuration_that_is_another_one_meanwhile(self):
+        """Then no other check of the old one begins."""
+        with self.implemented(sh("a", "true"), sh("unit", "touch $HOME/ran")) as (h, run_id, _):
+            real, ran = verification._session, []
+
+            def its(*a):
+                if ran:
+                    self.configure(sh("a", "true"))
+                ran.append(1)
+                return real(*a)
+            with unittest.mock.patch.object(verification, "_session", its), self.assertRaisesRegex(registry.RegistryError, "is not the one of the claim"):
+                self.verify(h, run_id)
+            self.assertEqual((verification.of(h.store.db, run_id)[0]["end"]["status"], (self.tmp / "checks/ran").exists()), ("inconclusive", False))
 
     def test_a_program_that_is_another_one_meanwhile(self):
         """What it was is there again in the end. What ran in between was something else, so it did not run."""
@@ -801,7 +844,7 @@ class Stale(Verifying):
                 "another manifest under its digest": lambda: ["UPDATE verifications SET manifest_json = replace(manifest_json, 'unit', 'other')"], "another digest": lambda: [f"UPDATE verifications SET manifest_hash = 'sha256:{'1' * 64}'"], "of another commit": lambda: manifest(lambda d: d.update(head_sha="1" * 40)),
                 "of other work": lambda: manifest(lambda d: d.update(fingerprint="sha256:" + "1" * 64)), "of another run": lambda: manifest(lambda d: d.update(run_id="run_" + "0" * 26)), "of an attempt that there was not": lambda: manifest(lambda d: d.update(attempt=2)), "of no commit": lambda: manifest(lambda d: d.update(head_sha=None)),
                 "it failed": lambda: ["UPDATE verification_ends SET status = 'fail'"], "a check that failed": lambda: result(lambda d: d["checks"][0].update(result=FAIL)), "a check less": lambda: result(lambda d: d["checks"].clear()), "a check of another kind": lambda: result(lambda d: d["checks"][0].update(adapter="tests")),
-                "a reason that nobody knows": lambda: result(lambda d: d.update(reason=SECRET)), "evidence somewhere else": lambda: result(lambda d: d["checks"][0]["evidence"][0].update(sha256="sha256:../../x")), "no JSON": lambda: ["UPDATE verification_ends SET result_json = '{'"],
+                "a reason that nobody knows": lambda: result(lambda d: d.update(reason=SECRET)), "a check with one": lambda: result(lambda d: d["checks"][0].update(reason=SECRET)), "evidence somewhere else": lambda: result(lambda d: d["checks"][0]["evidence"][0].update(sha256="sha256:../../x")), "no JSON": lambda: ["UPDATE verification_ends SET result_json = '{'"],
                 "it has no end": lambda: ["DELETE FROM verification_ends"], "it is gone": lambda: ["DELETE FROM verification_ends", "DELETE FROM verifications"], "another number": lambda: ["PRAGMA foreign_keys = OFF", "UPDATE verifications SET number = 2", "UPDATE verification_ends SET number = 2"],
                 "its checkpoint is gone": lambda: ["PRAGMA foreign_keys = OFF", "DELETE FROM events WHERE event_id = (SELECT max(event_id) FROM checkpoints)", "DELETE FROM checkpoints WHERE classification = 'VERIFIED'"],
                 "its checkpoint says less": lambda: [self.rewritten(lambda d: d["gates"].update(verification="not_run"), classification="VERIFIED")], "the first one says more": lambda: [self.rewritten(lambda d: d["gates"].update(verification="pending"))],
@@ -810,7 +853,7 @@ class Stale(Verifying):
             with self.subTest(what):
                 self.restore(whole)
                 self.tampered(*triggers, *how())
-                alone = what in ("another manifest under its digest", "another digest", "of another run", "of no commit", "it failed", "a check that failed", "a check less", "a check of another kind", "a reason that nobody knows", "evidence somewhere else", "no JSON", "another number")  # that needs no checkpoint to be seen
+                alone = what in ("another manifest under its digest", "another digest", "of another run", "of no commit", "it failed", "a check that failed", "a check less", "a check of another kind", "a reason that nobody knows", "a check with one", "evidence somewhere else", "no JSON", "another number")  # that needs no checkpoint to be seen
                 with self.at("web") as h, self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "verification 1 of .* does not add up" if alone else "the checkpoints of .* do not add up"):
                     self.next(h, run_id)
         self.restore(whole)
@@ -917,7 +960,7 @@ class Interrupted(Verifying):
             self.assertEqual(self.said(self.verify(h, run_id, 2))[0], "pass")
             self.assertEqual([p["status"] for p in self.told("gate.decision", run_id)], ["inconclusive", "pass"])
             kept = self.kept(h, run_id)
-            self.assertEqual([(ck["classification"], ck["gates"]["verification"]) for ck in kept], [("IMPLEMENTED", "not_run"), ("INTERRUPTED", "not_run"), ("INTERRUPTED", "inconclusive"), ("VERIFIED", "pass")])
+            self.assertEqual([(ck["classification"], ck["gates"]["verification"]) for ck in kept], [("IMPLEMENTED", "not_run"), ("INTERRUPTED", "not_run"), ("INTERRUPTED", "not_run"), ("VERIFIED", "pass")])
 
     def test_somebody_who_could_still_be_there(self):
         """That has to be proved, or a person looks. Until then nothing goes on, and the run is not closed."""
@@ -932,7 +975,8 @@ class Interrupted(Verifying):
             self.finish(self.pid_of_lost)
             with self.assertRaises(leases.Alive):
                 self.next(h, run_id)
-            self.assertEqual(h.confirm(run_id, "looked at the process table"), ["verification-1"])
+            session, = h.confirm(run_id, "looked at the process table")
+            self.assertRegex(session, "^verification-1-[0-9a-f]{16}$")  # so that this is said of no other one
             self.assertEqual(self.next(h, run_id)["next"], "verify")
 
     def lost(self, h, run_id):
@@ -1003,7 +1047,7 @@ class Interrupted(Verifying):
             self.assertEqual({k: self.next(h, run_id)[k] for k in ("phase", "next")}, {"phase": "BLOCKED", "next": "person"})
             self.assertEqual(self.phases(run_id)[-1][:2], ("VERIFYING", "BLOCKED"))
             kept = self.kept(h, run_id)[-1]
-            self.assertEqual((kept["classification"], kept["gates"]["verification"], kept["work"]["pending_criteria"]), ("BLOCKED", "pass", []))
+            self.assertEqual((kept["classification"], kept["gates"]["verification"], kept["work"]["pending_criteria"]), ("BLOCKED", "not_run", ["AC1", "AC2"]))  # nobody looked for it whether that still holds
 
 
 class Limits(Verifying):

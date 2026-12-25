@@ -64,7 +64,10 @@ def _tests(exit_, files):
             inside = {c.tag for c in case}
             again |= bool(inside & set(_AGAIN))
             of["failed" if inside & {"failure", "error"} else "skipped" if "skipped" in inside else "passed"] += 1
-        if max(int(root.get("tests", "0")), sum(int(s.get("tests", "0")) for s in root.iterfind("testsuite"))) > sum(of.values()):
+        there = {}
+        for e in reversed(list(root.iter())):  # what is in an element comes after it
+            there[e] = (e.tag == "testcase") + sum(there[c] for c in e)
+        if any(int(s.get("tests", "0")) > there[s] for s in suites):
             raise ValueError("it says that there were more tests than it shows")
     except (LookupError, ValueError, RecursionError, ElementTree.ParseError):
         return UNKNOWN, {}, "there is no report that can be read"
@@ -81,25 +84,30 @@ def _tests(exit_, files):
     return PASS, of, ""
 
 
+_DEPTHS = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)), 4: (2, (8, 16)), 6: (4, (8, 16))}  # {how a PNG has its colours: (numbers for each point, bits that each can have)}
+
+
 def _size(data) -> list | None:
-    """[width, height] of a PNG, only if it is whole: each part has its checksum, and the picture has as many bytes as its size needs."""
+    """[width, height] of a PNG, only if it is whole: each part has its checksum, and every line of the picture is there. None is taken that is made to appear bit by bit (interlaced): no program makes those of a screen."""
     try:
         if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
             return None
-        width, height, depth, colour, _, _, interlaced = struct.unpack(">IIBBBBB", data[16:29])
-        at, kind, inflate, there = 8, b"", zlib.decompressobj(), 0
-        while kind != b"IEND":
+        width, height, depth, colour, *methods = struct.unpack(">IIBBBBB", data[16:29])
+        numbers, depths = _DEPTHS[colour]
+        line, kinds, at, inflate, there = 1 + (width * depth * numbers + 7) // 8, [], 8, zlib.decompressobj(), 0
+        while b"IEND" not in kinds:
             size, kind = struct.unpack(">I4s", data[at:at + 8])
             body, at = data[at + 8:at + 8 + size], at + 12 + size
+            kinds.append(kind)
             if data[at - 4:at] != struct.pack(">I", zlib.crc32(kind + body)):
                 return None
-            while kind == b"IDAT" and body:  # a little at a time: a small picture can have any number of bytes in it
-                there += len(inflate.decompress(body, 1 << 20))
-                body = inflate.unconsumed_tail
-                if there > LARGEST:
+            while kind == b"IDAT" and body:  # a little at a time: a small file can have any number of bytes in it
+                part, body = inflate.decompress(body, 1 << 20), inflate.unconsumed_tail
+                if there + len(part) > LARGEST or max(part[-there % line::line], default=0) > 4:  # how each line is written
                     return None
-        needs = height * (1 + (width * depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour] + 7) // 8)
-        return [width, height] if min(width, height) > 0 and at == len(data) and inflate.eof and (there == needs or interlaced == 1 and there > 0) else None
+                there += len(part)
+        good = min(width, height) > 0 and depth in depths and methods == [0, 0, 0] and (colour != 3 or b"PLTE" in kinds) and at == len(data) and inflate.eof and there == height * line
+        return [width, height] if good else None
     except (LookupError, struct.error, zlib.error):
         return None
 
