@@ -376,12 +376,6 @@ def changed_after(h, run, moment) -> bool:
         raise _unexamined(e, where) from None
 
 
-def still(h, run, moment):
-    """Refuse when anything was changed since somebody began to look: what they saw is not what is there."""
-    if changed_after(h, run, moment):
-        raise Unavailable("its work was changed while it was looked at: ask again")
-
-
 def ready(h, run) -> bool:
     return _last(h, run)[0] == "ready"
 

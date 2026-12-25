@@ -148,7 +148,7 @@ def phase_of(db, run_id) -> str | None:
 def moved(store, run, to, reason, fact=None):
     """A run is in another phase now, or in the same one anew. Without a `fact` of its own it is what was found when somebody looked. Refused if it is none of TRANSITIONS, and if the run is closed or blocked: that is an end.
 
-    Whoever says CHANGED or RESTORED has proved it: the work was looked at, and that is what is there in this transaction.
+    Whoever says CHANGED or RESTORED has proved it: the work was looked at right before.
     """
     db, fact = store.db, fact or f"found-{following(store.db)}"
     there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (key(run["project_id"], run["run_id"], "phase.transition", fact),)).fetchone()

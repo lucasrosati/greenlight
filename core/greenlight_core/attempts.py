@@ -197,7 +197,6 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
     with worktrees.opened(h, run_id, env) as where:  # after whatever takes time
         _not_again(h, run, env)
         commit = checkpoints.going_on(h, run_id, env)  # right before it: a session is an effect
-        moment = time.time_ns()
         if number > 1:
             _not_again(h, run, env)  # that took its time, and somebody can have put the work back
         _space(h, worker)  # all of that took its time
@@ -208,7 +207,6 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
             last = journal.phase_of(h.store.db, run_id)
             if last == "IMPLEMENTED":  # _not_again() saw that its work was changed, and nobody had asked what comes next
-                worktrees.still(h, run, moment)
                 journal.moved(h.store, run, "IMPLEMENTING", journal.CHANGED)
             elif last == "CLAIMED":  # its worktree is open here, and the event that said so is damaged
                 journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")

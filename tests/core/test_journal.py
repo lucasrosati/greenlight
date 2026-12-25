@@ -569,19 +569,19 @@ class Phases(Story):
                 self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")  # and not when they are good again
 
     @contextlib.contextmanager
-    def meanwhile(self, change, time=1):
-        """Something changes right after the work was looked at for the first, second… time."""
+    def meanwhile(self, change):
+        """Something changes right after the work was looked at for the first time."""
         real, times = checkpoints.observed, []
 
         def observed(*a):
             seen = real(*a)
             times.append(1)
-            if len(times) == time:
+            if len(times) == 1:
                 change()
             return seen
         with unittest.mock.patch.object(checkpoints, "observed", observed):
             yield
-        self.assertGreaterEqual(len(times), time)
+        self.assertGreater(len(times), 0)
 
     def test_what_changes_while_it_is_looked_at_is_not_written_down(self):
         """Neither that the work was put back, nor that it was changed: what is there is something else by then, and whoever asks again gets the answer."""
@@ -595,11 +595,22 @@ class Phases(Story):
         with self.working() as (h, run_id, where):
             self.implement(h, run_id)
             work, first = (where / "code/a.txt").read_text(), self.last()
-            for ask, time in ((lambda: self.next(h, run_id), 1), (lambda: self.implement(h, run_id, number=2), 2)):
+            for ask, refusal in ((lambda: self.next(h, run_id), worktrees.Unavailable), (lambda: self.implement(h, run_id, number=2), registry.Conflict)):
                 (where / "code/a.txt").write_text("by hand\n")
-                with self.meanwhile(lambda: (where / "code/a.txt").write_text(work), time), self.assertRaises(worktrees.Unavailable):
+                with self.meanwhile(lambda: (where / "code/a.txt").write_text(work)), self.assertRaises(refusal):
                     ask()
                 self.assertEqual((self.next(h, run_id)["phase"], len(attempts.of(h.store.db, run_id)), self.phases(after=first)), ("IMPLEMENTED", 1, []))
+
+    def test_what_git_ignores_keeps_no_run_from_going_on(self):
+        """A directory that nobody can read, for example a cache. It is in no checkpoint."""
+        with self.working() as (h, run_id, where):
+            self.implement(h, run_id, WORK, "echo cache/ > .gitignore")
+            (where / "cache").mkdir()
+            (where / "cache").chmod(0)
+            self.addCleanup(lambda: (where / "cache").chmod(0o700))
+            self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
+            (where / "code/a.txt").write_text("by hand\n")
+            self.assertEqual(self.next(h, run_id)["next"], "implement")
 
     def test_a_phase_keeps_no_attempt_from_its_end(self):
         """The session was over when its process died, and then the run was blocked, or what the Journal says of it was damaged. How it ended is written down all the same, or nobody could ever let go of the repository."""
