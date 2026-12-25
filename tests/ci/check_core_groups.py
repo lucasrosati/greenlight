@@ -13,7 +13,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-REVIEWED = "913a6bfb4187b88858835a1b9b733325d09d035f15731b5cd863fc444342eec5"  # of the workflow without its lists
+REVIEWED = "8385d1ae3e7372d138e4cb9331e9547f0c2207944a5d2b27f7c02ec10ec6a2fb"  # of the workflow without its lists
 LISTS = re.compile(r"^( +- group: (\d+)\n +modules:)(.*)$", re.M)
 
 

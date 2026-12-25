@@ -84,7 +84,7 @@ jobs:
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (bash 3.2)
         run: bash tests/harness/findings-xfail.sh
-  # The whole core suite on each system, in three groups that take about the same time on macOS, the slower one (docs/testing.md).
+  # The whole core suite on each system, in four groups that take about the same time on macOS, the slower one (docs/testing.md).
   # `lint` fails if a test is in no group or in two.
   core:
     name: core-${{ matrix.system }} (${{ matrix.group }})
@@ -94,14 +94,16 @@ jobs:
       fail-fast: false
       matrix:
         system: [ubuntu, macos]
-        group: [1, 2, 3]
+        group: [1, 2, 3, 4]
         include:
           - group: 1
-            modules: test_bootstrap_cli test_canon test_config_cli test_discover test_groups test_paths test_policy test_providers test_schema test_tickets
+            modules: test_integrity test_providers
           - group: 2
-            modules: test_checkpoints test_doctor test_onboarding test_registry_cli
+            modules: test_checkpoints test_doctor test_executables test_groups test_lifecycle test_policy test_registry_cli test_schema
           - group: 3
-            modules: test_approval_model test_executables test_integrity test_isolation test_leases test_lifecycle test_policy_verification test_worktrees
+            modules: test_approval_model test_canon test_discover test_isolation test_onboarding
+          - group: 4
+            modules: test_bootstrap_cli test_config_cli test_leases test_paths test_policy_verification test_tickets test_worktrees
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
