@@ -163,11 +163,14 @@ class Sessions(Repositories):
         self.addCleanup(self.nobody_left)
 
     def nobody_left(self):
-        """Of a test that failed. Only what is proved to be of one of its sessions, by when it started: a number alone can be of somebody else by now."""
+        """Of a test that failed. Only what is proved to be of one of its sessions, by when it started: a number alone can be of somebody else by now. Returns {pid: who it is} of those it tried to give a signal: that is not their end yet."""
+        left = {}
         for known in self.db.parent.glob("artifacts/*/*/*.processes"):
             with contextlib.suppress(OSError, LookupError, ValueError, AttributeError, TypeError):
                 for pid, started in supervisor.left(supervisor.read(known.read_text())).items():
+                    left[pid] = started
                     supervisor.end(pid, started, signal.SIGKILL)
+        return left
 
     def shipped(self):
         doc = policy.read(VALIDATOR, cli.POLICY, "generic", 1)
@@ -203,8 +206,10 @@ class Sessions(Repositories):
         self.fail(f"no {name}")
 
     @staticmethod
-    def alive(pid):
-        return pid in supervisor.table()
+    def alive(pid, who=None):
+        """Whether anybody has this number, or only `who`. One of which nothing is said is there."""
+        now = supervisor.table()
+        return pid in now and (who is None or now[pid][2] in (who, None))
 
     def finish(self, pid):
         """End a process that the test itself had started, and wait until it is gone."""
@@ -239,9 +244,9 @@ class Sessions(Repositories):
         with unittest.mock.patch.object(supervisor, "command", lambda: code), unittest.mock.patch.object(supervisor, "GRACE", grace), unittest.mock.patch.object(supervisor, "PATIENCE", patience):
             yield
 
-    def gone(self, pid, wait=10):
+    def gone(self, pid, wait=10, who=None):
         until = time.monotonic() + wait
-        while self.alive(pid):
+        while self.alive(pid, who):
             self.assertLess(time.monotonic(), until, f"{pid} is alive")
             time.sleep(0.05)
 
@@ -359,13 +364,16 @@ class Attempt(Sessions):
             self.nowhere(a)
             h.release(run_id, "abandoned")
         self.new_approval()
+        stays = """exec "$PY" -I -S -c 'import os, time; print(os.getpid(), file=open(os.environ["HOME"] + "/pid", "w"), flush=True); time.sleep(60)'"""  # its number is there after its last change of program: on macOS a signal can miss it before that
         for killed in (("core",), ("supervisor", "core")):
-            run_id = Children.run_until_killed(self, f"echo {self.SECRET}; echo {self.SECRET} >&2; {Children.WORK}", *killed)
+            run_id = Children.run_until_killed(self, f"echo {self.SECRET}; echo {self.SECRET} >&2; echo mine > code/a.txt; {stays}", *killed)
             self.nowhere()  # also while it is at work, and for whoever comes after a crash
-            while len(killed) == 1 and self.alive(self.watcher):
-                time.sleep(0.05)
+            self.gone(self.watcher, supervisor.GRACE + supervisor.PATIENCE + 10, self.who[self.watcher])  # until then it has the lease, also when it was killed
             self.nowhere()
-            self.nobody_left()
+            left = self.nobody_left()
+            self.assertTrue("supervisor" in killed or not left, "whoever supervises them ends them before it goes")
+            for pid, who in left.items():
+                self.gone(pid, who=who)  # each got one signal. `confirm` is asked once, and refuses while one of them is there
             (self.worker_home / "pid").unlink()
             self.gone_on(run_id)
             self.new_approval()
@@ -1068,7 +1076,7 @@ supervisor.follow = follow
         os.close(r)
         self.addCleanup(self.end, core)
         self.pid()
-        watcher, session = next((p, row[1]) for p, row in supervisor.table().items() if row[0] == core)
+        watcher, session, self.who[watcher] = next((p, row[1], row[2]) for p, row in supervisor.table().items() if row[0] == core)
         self.assertEqual(session, watcher)  # Control-C in the terminal of Greenlight does not reach it
         for who in kill:
             os.kill({"core": core, "supervisor": watcher}[who], signal.SIGKILL)
