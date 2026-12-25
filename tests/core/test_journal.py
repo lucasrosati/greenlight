@@ -90,6 +90,9 @@ class Append(Events):
                 journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready", "found-5")
             with self.nothing(), self.assertRaises(registry.Conflict), h.store.tx():
                 journal.moved(h.store, run, "BLOCKED", "an approval of the claim could not be used", "found-5")
+            h.release(run_id, "abandoned")
+            with self.nothing(), h.store.tx():  # also after its end: nothing is added
+                journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready", "found-5")
 
     def test_what_a_session_used_is_one_thing(self):
         """AC9: a number is known with its source, or not known and not there. Nothing between."""
@@ -632,6 +635,9 @@ class Phases(Story):
                         self.sql("UPDATE events SET record_json = '{' WHERE run_id = ? AND type = 'phase.transition' AND record_json LIKE ?", run_id, f"%{damaged}%")
                     self.assertEqual(journal.phase_of(h.store.db, run_id), {"IMPLEMENTING": "CLAIMED", "BLOCKED": "IMPLEMENTING", None: "BLOCKED"}[damaged])
                     self.assertEqual(attempts.settle(h, run_id, self.env)["end"]["outcome"], "done")
+                    ck = self.kept(h, run_id)[-1]
+                    self.assertEqual((ck["classification"], ck["phase"], ck["next_action"], ck["blockers"]), ("IMPLEMENTED", "IMPLEMENTED", "verify the work of attempt 1", []) if what == "damaged" else
+                                     ("IMPLEMENTED", "BLOCKED", "a person has to abandon the run: it does not go on", ["an approval of the claim could not be used"]))
                     self.assertEqual(self.next(h, run_id)["next"], "verify" if what == "damaged" else "person")
                     found = [e["event"] and e["event"]["payload"] for e in journal.read(h.store.db, VALIDATOR, after=first) if not e["event"] or e["event"]["type"] == "phase.transition"]
                     self.assertEqual([p and (p["from"], p["to"], p["reason"]) for p in found], after)

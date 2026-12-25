@@ -107,7 +107,7 @@ def write(h, run, made, classification, fact, phase, proof):
           "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": proof.git,
           "work": {"done": _done(made), "pending_criteria": criteria,
                    "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None]},
-          "gates": NOT_RUN, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if classification == "BLOCKED" else [], "next_action": WRITTEN[classification].format(number),
+          "gates": NOT_RUN, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if phase == "BLOCKED" else [], "next_action": WRITTEN["BLOCKED" if phase == "BLOCKED" else classification].format(number),
           "lease": {k: run["lease"] and run["lease"][its] for k, its in (("holder_pid", "pid"), ("expires_at", "expires_at"))}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
     h.store.validator.check("checkpoint", ck)
     journal.append(h.store, "checkpoint.written", _told(ck), run["project_id"], f"{classification}-{fact}", run, phase, now)

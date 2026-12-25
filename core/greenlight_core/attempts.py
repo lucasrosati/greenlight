@@ -254,9 +254,10 @@ def settle(h, run_id, env) -> dict | None:
         now, number = of(h.store.db, run_id), made[-1]["number"]
         journal.append(h.store, "usage.observed", {"attempt": number, "outcome": outcome, "duration_ms": result["duration_ms"], **result["usage"]}, h.project_id, f"attempt-{number}", run)
         if checkpoints.implements(now[-1]):
+            run = h.run(run_id)
             if run["state"] != "blocked" and journal.phase_of(h.store.db, run_id) == "IMPLEMENTING":  # an end stays one, and a phase that the Journal does not know keeps nobody from saying how it ended
                 journal.moved(h.store, run, "IMPLEMENTED", f"attempt {number} implemented it", f"implemented-{number}")
-            checkpoints.write(h, h.run(run_id), now, "IMPLEMENTED", now[-1]["number"], "IMPLEMENTED", proof)
+            checkpoints.write(h, run, now, "IMPLEMENTED", number, "BLOCKED" if run["state"] == "blocked" else "IMPLEMENTED", proof)
     return of(h.store.db, run_id)[-1]
 
 

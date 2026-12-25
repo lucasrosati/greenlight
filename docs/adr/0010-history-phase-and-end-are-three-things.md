@@ -28,8 +28,8 @@ so its Journal had transitions that go back, one from `IMPLEMENTED` straight to 
 
 - `schemas/v1` does not change: `phase.transition/1` has `from`, `to` and `reason`, and that is enough. The reason is one of a few sentences, and each transition allows its own.
 - A new revision of the spec ends every approval that names the old one. There are none.
-- The end of an attempt is written down whatever its run became meanwhile: if the run was blocked first, without a transition. A phase never keeps the ledger from saying what happened.
-- Nothing locks a worktree against other programs. What was seen can be out of date a moment later, before or after it is recorded, so no phase is a proof for the next step, and each looks again.
+- The end of an attempt is written down whatever its run became meanwhile: if the run was blocked first, without a transition, and with a checkpoint that says that a person has to abandon it. A phase never keeps the ledger from saying what happened.
+- Nothing locks a worktree against other programs, or an approval against being revoked. What was found can be out of date a moment later, before or after it is recorded, so no phase is a proof for the next step, and each asks and looks again.
 - A phase says nothing about the attempts that are left, and a checkpoint of work that was restored is no verification.
 - A phase that is built later (verification, review, a pull request) adds its rows to the table with its ticket. What takes it back has to be evidence of its own that was invalidated, for example another head commit.
 - What a run does next is decided from the ledger, the worktree and the checkpoint, as before. The Journal is asked only for the last phase, to say where a transition begins, and to refuse one that cannot be.

@@ -81,7 +81,7 @@ All checkpoints of a run are read together, and used only if everything adds up:
 - **Nothing is done twice.** While the work is as its checkpoint says, another attempt is refused, also if it is asked for directly.
 - **A stale checkpoint proves nothing.** If anybody changed the work after it was written down, the implementation is that step again, as §9.4 says. What they changed stays, and the next attempt finds it there.
 - **What a phase may do is a closed table** in the spec ([History, phase and end](spec/v1.md#history-phase-and-end)). It goes back only because the work was changed, and that is written down before anything else. Out of `FAILED` there is one way back, with an open claim, the work exactly as it was and the approvals of the claim,
-  which are asked for once more, and then the work is looked at once more. If it changed meanwhile, no phase is recorded and whoever asked asks again; what is changed later is for the next step, which looks again. It gives no attempt and no budget back. A run that is closed or blocked does not come back, whatever its worktree is.
+  which are asked for once more, and then the work is looked at once more. If that gives another answer, no phase is recorded and whoever asked asks again; what changes later is for the next step, which asks and looks again. It gives no attempt and no budget back. A run that is closed or blocked does not come back, whatever its worktree is.
 - There are no effects outside of the host yet (branches, pull requests, comments). The first ticket that has one writes its intent and its confirmation in the Journal, and `effects` is empty until then.
 
 ## Limits
