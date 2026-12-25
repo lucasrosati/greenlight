@@ -26,13 +26,13 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 
 `attempt(run_id, number, prompt)` is one session, from start to end. The caller says which number it is and repeats it when it does not know whether it was made: the same one is not made twice. In this order:
 
-1. The run has its lease here and now, and the configuration is the one of the claim. The provider has a worker, and what is left of the attempts and of the budget allows one more.
+1. The run has its lease here and now, and the configuration is the one of the claim. The provider has a worker, and what is left of the attempts and of the budget allows one more. If the run was interrupted before and nobody wrote that down, that is done now.
 2. There is room: on the disks, and by `LOAD_CHECK`.
-3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at.
-4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)).
-5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed.
+3. The worktree is provably the one of the run. Its directory stays open from here on, so the session is in the one that was looked at. What is in it can be said by a checkpoint, and if the attempt before it implemented the ticket and the work is as it was left, there is no other one ([checkpoints.md](checkpoints.md#how-a-run-goes-on)).
+4. `go_on` asks for the approvals of the claim again: a session is an effect ([leases.md](leases.md#approvals-during-a-run)). That takes its time, so after the first attempt the work is looked at once more: if somebody put it back as it was left, there is no other one either.
+5. The disks are asked for room once more, because all of that took its time. The attempt is recorded, with what it is allowed, in a transaction that first looks once more: at the project and what this host has seen of the ledger, which cannot change until it is over, and at the files of the policy and the overrides, which are read again. If anything is not as it was when the approvals were found, or the configuration is not the one of the claim, nothing starts, and it has to be asked for again.
 6. The session runs. Every 30 seconds the lease gets its heartbeat.
-7. When it is proved that nothing is left of what it started, its end is recorded.
+7. When it is proved that nothing is left of what it started, its end is recorded. If it implemented the ticket, its checkpoint is written in the same transaction.
 
 ## Limits of a session
 

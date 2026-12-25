@@ -384,6 +384,7 @@ def supervise(job):
     began = looked = time.monotonic()
     why, since, status, told, over = None, began, None, set(), False
     childless = asked = unwritten = sure = False
+    gone = None
     look, empty = began, 0
     disks = [(fd, statefiles.free(fd)) for fd in places]  # at the last moment
     if any(free < job["spare"] + job["disk"] for _, free in disks):
@@ -439,10 +440,11 @@ def supervise(job):
                         status = ended[1]
             except ChildProcessError:  # on Linux, where it adopts them, that is the proof that nobody is left: a look at the table can miss who is just being started
                 childless = True
-            moment = time.monotonic()
+            moment, seen = time.monotonic(), time.time_ns()  # after both looks, and not before: until then somebody of it could write
             if now is not None or own and childless:
                 known, looked = follow(known, now or {}, own, ever), moment
                 empty = 0 if known["pids"] or doubtful(known, now or {}, strangers) else empty + 1
+                gone = None if not (childless and empty) else gone or seen  # the first of the looks that prove it: what is changed from here on is of somebody else
             if known != written:
                 try:
                     written = write_down()
@@ -457,9 +459,9 @@ def supervise(job):
             if why:
                 if moment - since >= job["grace"] + job["patience"]:
                     break
-                gone = full()  # what stayed behind goes on writing
-                why = "disk-full" if gone and why == "exited" else why
-                last = over or gone or moment - since >= job["grace"]  # it would fill the disk meanwhile
+                filled = full()  # what stayed behind goes on writing
+                why = "disk-full" if filled and why == "exited" else why
+                last = over or filled or moment - since >= job["grace"]  # it would fill the disk meanwhile
                 for pid, its in known["pids"].items():
                     if (last or pid not in told) and end(pid, its, signal.SIGKILL if last else signal.SIGTERM):
                         told.add(pid)
@@ -475,7 +477,7 @@ def supervise(job):
     known["over"] = sure
     with contextlib.suppress(OSError):  # then nobody says that it was proved
         write_down()
-    write(f"{files}.end", {"why": why, "exit": None if status is None else os.waitstatus_to_exitcode(status), "duration_ms": int((since - began) * 1000), "stopped": len(told - {provider}), "printed": printed, "said": _said(job, answer)})
+    write(f"{files}.end", {"why": why, "gone": gone if sure else None, "exit": None if status is None else os.waitstatus_to_exitcode(status), "duration_ms": int((since - began) * 1000), "stopped": len(told - {provider}), "printed": printed, "said": _said(job, answer)})
 
 
 def main():

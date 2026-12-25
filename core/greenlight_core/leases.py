@@ -352,6 +352,7 @@ class Holder:
                            (run_id, self.project_id, rec["repo"]["node_id"], issue, rec["revision"], answer["commit"], answer["ticket"]["specification"]["hash"], rec["config"]["effective_config_hash"],
                             rec["policy"]["policy_hash"], its["project"], its["ticket"], answer["ledger"]["node_id"], answer["ledger"]["commit"], registry._actor(), now))
                 db.execute("INSERT INTO leases VALUES (?, ?, ?, 1, ?, ?, ?, ?)", (run_id, self.project_id, rec["repo"]["node_id"], self.token, os.getpid(), now, until))
+                db.executemany("INSERT INTO claim_criteria VALUES (NULL, ?, ?, ?)", [(run_id, self.project_id, c) for c in answer["ticket"]["acceptance_criteria"]["ids"]])
                 self._event(run_id, "claimed")
             return "claimed", self._run(run_id)
 
@@ -389,7 +390,16 @@ class Holder:
                 if resumed:
                     self._event(run_id, "resumed")
                 self._renew(run_id, now, until)
+            self._found = rec, reread, answer, mark
             return answer["ledger"]["commit"]
+
+    @contextlib.contextmanager
+    def as_found(self):
+        """A transaction in which all is as the last go_on() found it, for what has to be looked at in between and takes its time."""
+        rec, reread, answer, mark = self._found
+        with self._still(rec, reread):
+            self._nothing_new(answer, mark)
+            yield
 
     @staticmethod
     def _refusal(run, answer) -> list[str]:

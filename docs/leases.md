@@ -4,7 +4,7 @@ Who may work on a ticket now, what became of every claim, and what to do after a
 ["During a run"](spec/v1.md#approval-of-a-project), [resuming](spec/v1.md#94-resume-and-cognitive-checkpoints) and [leases](spec/v1.md#10-leases-and-scheduling-v1).
 
 **Nothing uses it yet.** It is a part of the core (`leases.py`) that no command calls. Nothing is eligible until the owner sets approvals up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), so nothing
-can be claimed. Where a run works and who does the work are in [worktrees.md](worktrees.md) and [providers.md](providers.md) (B3); its effects are a later phase. It was built and tested with synthetic projects, Issues, keys and processes.
+can be claimed. Where a run works and who does the work are in [worktrees.md](worktrees.md) and [providers.md](providers.md) (B3), and what is written down of it in [checkpoints.md](checkpoints.md) (B4); its effects outside of the host are a later phase. It was built and tested with synthetic projects, Issues, keys and processes.
 
 ## A lease
 
@@ -63,6 +63,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 answer, such as GitHub not being reachable. That is the rule of the spec for a run. If the approval only could not be used, nothing is said about it: a new claim can use it when that is over.
 
 - An answer that blocks counts also if the project or its files changed while it was made. An answer that lets the run go on does not, nor if a run of another project saw another commit of the ledger meanwhile: the run stays as it was, and it has to be asked again. So it has while another operation holds the project: nobody was asked.
+- What takes its time between that answer and the effect makes it old. So the effect is recorded in a transaction (`as_found`) that looks once more at the same things: the project's record, the policy and the overrides, and what this host has seen of the ledger.
 - If an answer that blocks cannot be recorded, this process does not go on, whatever it is told later. If the process ends before it is recorded, nobody knows that answer: no effect was started after it, and whoever goes on with the run asks again.
 
 **What the host remembers** ([spec §5](spec/v1.md#approval-of-a-project)), also for `tickets check`, which only reads it:
@@ -76,7 +77,7 @@ A closed Issue does not stop a run (its own pull request closes it), and a reope
 ## After an interruption
 
 1. **Reconcile.** `reconcile(store)` goes through every lease of the host. One whose process is at work is left alone. So is one of which something that it started is alive, and it is named, or of which nothing proves that all has ended: then a person has to look, and to confirm it. The others become `interrupted`. One that cannot be looked at stops no other.
-2. **Go on or give up.** For each interrupted run, `go_on` asks for the same approvals and takes the place on the host, or `release` abandons it. Nothing chooses between them by itself.
+2. **Go on or give up.** For each interrupted run, `go_on` asks for the same approvals and takes the place on the host, or `release` abandons it. Nothing chooses between them by itself. What a run that goes on does next is in [checkpoints.md](checkpoints.md#how-a-run-goes-on).
 
 A process killed at any write leaves the state before that write or the one after it, never half of it.
 

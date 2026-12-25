@@ -71,6 +71,7 @@ belongs to the test; every order of up to five events; and the whole way from th
 `test_worktrees.py` covers [worktrees.md](worktrees.md) with real repositories, whose operator has hooks and settings that leave a mark if they are used: what is made, who may, everything that makes a worktree stay, and a kill at the steps of making and of removing one.
 `test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
 parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
+`test_checkpoints.py` covers [checkpoints.md](checkpoints.md) with the same repositories and provider: every field of a checkpoint, every kind of change in a worktree, some thirty ways in which what is recorded can contradict itself, each step that can come next, and the core killed or without a disk before and after each write while a run is resumed.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
@@ -173,15 +174,15 @@ core-macos (3)
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone. Those of the files are medians on macOS, of the nine complete runs until `026e975`. Those of the groups are of the first seven complete runs with these groups: the median, and the longest.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone, and of two complete runs of #50, the mean of both. The sum of each group is what these times give; the groups were made anew then.
 
-| Group | Files in `tests/core/` | Tests | macOS | Ubuntu |
-|---|---|---|---|---|
-| 1 | `test_providers` (295 s), `test_leases` (52), `test_bootstrap_cli` (36), `test_registry_cli` (36), and `test_canon`, `test_discover`, `test_groups`, `test_paths`, `test_policy`, `test_schema` (12 together) | 418 | 366 s, 409 s | 132 s, 138 s |
-| 2 | `test_onboarding` (202 s), `test_tickets` (94), `test_config_cli` (63), `test_doctor` (59) | 265 | 411 s, 488 s | 151 s, 183 s |
-| 3 | `test_approval_model` (98 s), `test_isolation` (84), `test_policy_verification` (83), `test_integrity` (55), `test_worktrees` (48), `test_executables` (42), `test_lifecycle` (7) | 265 | 448 s, 495 s | 151 s, 175 s |
+| Group | Files in `tests/core/` | Tests | macOS |
+|---|---|---|---|
+| 1 | `test_providers` (320 s), `test_tickets` (94), `test_config_cli` (56), `test_bootstrap_cli` (32), `test_groups` (14), and `test_canon`, `test_discover`, `test_paths`, `test_policy`, `test_schema` (3 together) | 406 | about 519 s |
+| 2 | `test_checkpoints` (215 s), `test_onboarding` (193), `test_doctor` (56), `test_registry_cli` (33) | 262 | about 497 s |
+| 3 | `test_approval_model` (113 s), `test_isolation` (92), `test_policy_verification` (76), `test_integrity` (62), `test_worktrees` (61), `test_leases` (50), `test_executables` (49), `test_lifecycle` (8) | 325 | about 511 s |
 
-Before #48 the macOS groups took 656, 288 and 347 s (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
+Before #48 one of the three groups took 656 s on macOS (758 s at the longest, of 900), and `lint` 355 to 542 s of 600. The same tree can take a third longer from one run to the next, because the machines differ.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),

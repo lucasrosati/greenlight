@@ -98,7 +98,7 @@ class Host(unittest.TestCase):
                     states[what] = now
             self.during()
             return rec, {"eligible": set(states.values()) == {"met"}, "commit": self.heads[1], "ledger": {"node_id": self.ledger, "commit": self.heads[0]}, "approvals": approvals, "ended": dict(self.over), "seen": {b: [self.ledger if b == "ledger" else f"R_{alias}", self.heads[b != "ledger"]] for b in self.proved},
-                         "ticket": {"specification": {"hash": policy.digest(["text", alias, issue])}},
+                         "ticket": {"specification": {"hash": policy.digest(["text", alias, issue])}, "acceptance_criteria": {"ids": ["AC1", "AC2"]}},
                          "requirements": [{"requirement": r, "state": s, "reasons": [] if s == "met" else [f"synthetic {s}"]} for r, s in states.items()]}, lambda: self.reread
         return ask
 
