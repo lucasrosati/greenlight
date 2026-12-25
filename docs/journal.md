@@ -43,5 +43,5 @@ An attempt that begins is a `phase.transition` to `IMPLEMENTING`, also from `IMP
 
 ## Limits
 
-- Whoever can write in the database can also take the triggers away. That is what [ADR-0009](adr/0009-controller-and-workers-are-separate-identities.md) and #47 are for.
+- A damaged event is noticed if the core could not have written it like that: another ticket, another repository, an unknown word, numbers that do not belong together. One that somebody changed into another possible event is not. Whoever can write in the database can also take the triggers away. That is what [ADR-0009](adr/0009-controller-and-workers-are-separate-identities.md) and #47 are for.
 - Nothing is ever deleted, and there is no retention yet. A run has some ten to twenty events of less than 1 KB each.

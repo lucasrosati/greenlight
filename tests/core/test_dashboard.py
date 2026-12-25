@@ -16,7 +16,7 @@ import time
 import unittest
 import zlib
 
-from greenlight_core import cli, dashboard, ids, journal, leases, policy, registry, statefiles, views
+from greenlight_core import cli, dashboard, ids, journal, leases, policy, providers, registry, statefiles, views
 from support import CLI, PYTHON, ROOT
 from test_checkpoints import WORK, Runs
 from test_integrity import VALIDATOR
@@ -139,6 +139,8 @@ class Shown(Runs, Looks):
                              "the end of a session is no JSON": f"UPDATE attempt_ends SET result_json = '{{canary' WHERE run_id = '{run_id}'", "it is something else": f"UPDATE attempt_ends SET result_json = '[\"canary\"]' WHERE run_id = '{run_id}'",
                              "what it used is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '2220', '\"canary\"') WHERE run_id = '{run_id}'", "how it ended is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"exit\": 0', '\"exit\": \"canary\"') WHERE run_id = '{run_id}'",
                              "one number of two is missing": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"input_tokens\": 2220', '\"input_tokens\": null') WHERE run_id = '{run_id}'", "unknown, and there are numbers": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"quality\": \"observed\"', '\"quality\": \"unknown\"') WHERE run_id = '{run_id}'",
+                             "what it used is of another provider": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage', json('{json.dumps(providers.usage('codex', None, (1, 2)))}')) WHERE run_id = '{run_id}'",
+                             "it cost more than there is": f"UPDATE attempt_ends SET result_json = replace(result_json, '0.254', '1e308') WHERE run_id = '{run_id}'", "more is said of what it used": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage.outcome', 'done', '$.outcome', '/home/canary') WHERE run_id = '{run_id}'",
                              "a time": f"UPDATE attempts SET started_at = 'canary' WHERE run_id = '{run_id}'", "a commit": f"UPDATE claims SET base_commit = '/home/canary' WHERE run_id = '{run_id}'", "a criterion": f"UPDATE claim_criteria SET criterion = 'canary' || seq WHERE run_id = '{run_id}'",
                              "what it was allowed": "UPDATE project_revisions SET record_json = replace(record_json, '\"max_attempts\": 3', '\"max_attempts\": \"canary\"')" + f" WHERE project_id = '{self.ids['api']}' AND revision = (SELECT revision FROM claims WHERE run_id = '{run_id}')",
                              "its row is gone": "DELETE FROM projects WHERE alias = 'api'"}.items():
@@ -156,6 +158,14 @@ class Shown(Runs, Looks):
                 self.assertEqual(self.ask("/api/usage")["damaged"], 1)
                 self.assertEqual(self.ask(f"/api/runs/{other}")["sessions"][0]["outcome"], "done")
                 self.assertNotIn("canary", repr([self.ask(w) for w in views.ANSWERS]))
+
+    def test_how_it_ended_is_what_the_ledger_says(self):
+        """Not what somebody wrote among the rest of its result."""
+        run_id = self.crashed()
+        self.tampered("UPDATE attempt_ends SET result_json = json_set(result_json, '$.outcome', '/home/canary', '$.recorded_at', 'canary')")
+        r = self.ask(f"/api/runs/{run_id}")
+        self.assertEqual((r["sessions"][0]["outcome"], r["sessions"][0]["recorded_at"]), ("done", stamp(START)))
+        self.assertNotIn("canary", json.dumps(r))
 
     def test_checkpoints_that_do_not_add_up(self):
         run_id = self.crashed()
@@ -204,8 +214,9 @@ class Shown(Runs, Looks):
         self.assertEqual({e["event"]["type"] for e in self.ask("/api/events", type=["registry.registered", "run.started"])["events"]}, {"registry.registered"})
         for where in ("/api/nothing", "/api/runs/", "/api/runs/x", "/api/runs/../x", f"/api/runs/{run_id}/x"):
             self.assertIsNone(views.answer(self.db, VALIDATOR, where, []))
-        with self.assertRaises(views.Unknown):
+        with self.assertRaises(views.Unknown) as e:
             self.ask(f"/api/runs/{run_id}")
+        self.assertEqual(e.exception.head["journal"], self.ask()["journal"])  # whose nothing it is
 
     def test_data_that_was_made_up(self):
         """AC10: every answer says it, from the mark in the database and nothing else."""
@@ -373,6 +384,19 @@ class Door(Served):
                 self.assertNotIn(b"canary", body)
         self.assertEqual(self.http("/" + "a" * 70000)[0], 414)
         self.assertEqual(self.http("/app.js?v=1")[0], 200)
+
+    def test_what_goes_wrong_here(self):
+        """Whoever asked is told, and nothing of it. The next one is answered."""
+        self.serve()
+        self.sql("ALTER TABLE claims RENAME TO away")
+        status, _, body = self.http()
+        self.assertEqual((status, list(json.loads(body))), (503, ["error"]))
+        self.assertNotIn(b"claims", body)
+        self.sql("ALTER TABLE away RENAME TO claims")
+        self.assertEqual(self.http()[0], 200)
+        run_id = ids.new_run_id()
+        status, _, body = self.http(f"/api/runs/{run_id}")
+        self.assertEqual((status, {**json.loads(body), "now": None}), (404, {**views.head(None), **{k: self.ask()[k] for k in ("journal", "last_event_id")}, "now": None, "error": "no such run"}))
 
     def test_a_request_that_is_none(self):
         self.serve()
@@ -580,7 +604,7 @@ class Stream(Served):
         """It would go on in the middle of something else, and show it next to what is there already."""
         self.serve()
         which, last = self.ask()["journal"], self.ask()["last_event_id"]
-        for q, reset in (({"after": 2, "journal": which}, False), ({"after": 2, "journal": "0" * 32}, True), ({"after": last + 1, "journal": which}, None), ({"last": 999, "journal": which}, True), ({"last": 2}, True), ({"after": 2}, True), ({"last": 1, "after": 999, "journal": which}, False), ({"after": 0}, False)):
+        for q, reset in (({"after": 2, "journal": which}, False), ({"after": 2, "journal": "0" * 32}, True), ({"after": last + 1, "journal": which}, None), ({"last": 999, "journal": which}, True), ({"last": 2}, True), ({"after": 2}, True), ({"last": 0}, True), ({"last": 0, "journal": which}, False), ({"last": 1, "after": 999, "journal": which}, False), ({"after": 0}, False)):
             with self.subTest(q):
                 if reset is None:  # the first that there is not
                     q, reset = {**q, "after": last + 1}, True

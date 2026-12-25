@@ -123,8 +123,8 @@ async function ask(where, q = {}) {
   const text = new URLSearchParams();
   for (const [name, value] of Object.entries(q)) for (const v of [value].flat()) if (v !== null && v !== undefined && v !== "") text.append(name, v);
   const r = await fetch(`/api/${where}${text.size ? `?${text}` : ""}`), doc = await r.json();
+  if (known !== undefined && doc.journal !== undefined && doc.journal !== known) anew();  // two answers of two registries never make one page
   if (!r.ok) throw Object.assign(new Error(doc.error), { status: r.status });
-  if (known !== undefined && doc.journal !== known) anew();  // two answers of two registries never make one page
   skew = Date.parse(doc.now) - Date.now();
   return doc;
 }

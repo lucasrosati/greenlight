@@ -8,6 +8,8 @@ So no reason of the ledger, no path, no name of a user and nothing that a person
 """
 from __future__ import annotations
 
+import collections
+import contextlib
 import re
 
 from . import ids, providers, registry, strictjson
@@ -15,7 +17,6 @@ from . import ids, providers, registry, strictjson
 PHASES = ("DRAFT", "READY", "CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "REVIEWING", "PR_OPEN", "CI_PENDING", "GATE_PENDING", "HUMAN_REVIEW", "MERGE_ELIGIBLE", "MERGED", "RETRO", "DONE", "BLOCKED", "FAILED")
 LIFECYCLES = ("DISCOVERED", "ONBOARDING", "REGISTERED", "READY", "BLOCKED", "PAUSED", "ARCHIVED")
 ONBOARDING = ("none", "planned", "applied", "verified")
-QUALITIES = ("observed", "estimated", "unknown")
 PROVIDERS = ("claude", "codex")
 OUTCOMES = ("done", "failed", "timed-out", "over-budget", "interrupted")
 
@@ -25,7 +26,7 @@ def _words(*known):
 
 
 HASH, COMMIT, TIME = (re.compile(p) for p in (r"sha256:[0-9a-f]{64}", r"[0-9a-f]{40}(?:[0-9a-f]{24})?", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"))
-_COUNT, _MONEY, _TRUTH, _MODEL = object(), object(), object(), object()
+_COUNT, _TRUTH, _USED = object(), object(), object()  # _USED: judged together, as a provider can say it
 _REVISION = "registry.revision/1", {"revision": _COUNT, "lifecycle": _words(*LIFECYCLES), "onboarding": _words(*ONBOARDING), "configuration": (HASH, None)}
 # {type: (its payload contract, {key: what its value can be})}. A type that is not here has no contract yet, and is not written (spec §8)
 PAYLOADS = {
@@ -38,11 +39,11 @@ PAYLOADS = {
     "lease.acquired": ("lease.acquired/1", {"expires_at": TIME, "resumed": _TRUTH}),
     "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
     "lease.released": ("lease.released/1", {}),
-    "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "provider": _words(*PROVIDERS), "outcome": _words(*OUTCOMES), "duration_ms": (_COUNT, None), "model": (_MODEL, None), "quality": _words(*QUALITIES), "input_tokens": (_COUNT, None),
-                                            "output_tokens": (_COUNT, None), "source": (_words(*(s for s, _ in providers._SOURCES.values())), None), "cost_quality": _words(*QUALITIES), "cost_usd": (_MONEY, None), "cost_source": (_words(*(c for _, c in providers._SOURCES.values() if c)), None)}),
+    "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "provider": _words(*PROVIDERS), "outcome": _words(*OUTCOMES), "duration_ms": (_COUNT, None),
+                                            **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}),
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-_REPO = re.compile(r"github\.com/[a-z0-9-]+/[a-z0-9._-]+|local/[a-z0-9-]+")  # as in schemas/v1/common.schema.json
+_REPO = re.compile(r"(?:github\.com/[a-z0-9-]+/[a-z0-9._-]+|local/[a-z0-9-]+)(?<!\.git)")  # as in schemas/v1/common.schema.json
 _FACT = re.compile(r"(?:(?:revision|attempt|implemented|found|IMPLEMENTED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
@@ -54,9 +55,7 @@ def _fits(value, rule) -> bool:
         return isinstance(value, bool)
     if rule is _COUNT:
         return strictjson.fits(value, int) and 0 <= value < 2 ** 53
-    if rule is _MONEY:
-        return strictjson.fits(value, (int, float)) and value >= 0
-    return isinstance(value, str) and (providers._models(value) is not None if rule is _MODEL else rule.fullmatch(value) is not None)
+    return rule is _USED or isinstance(value, str) and rule.fullmatch(value) is not None
 
 
 def _wrong(kind, schema, payload) -> str | None:
@@ -92,18 +91,15 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
 
 
 def _repo(db, project_id) -> str:
-    """What the repository of a project is called. That never changes, so each of its records says it, and one that can be read is enough: an event can also be written of a project that is damaged."""
-    for text, in db.execute("SELECT record_json FROM project_revisions WHERE project_id = ? ORDER BY revision", (project_id,)):
-        try:
-            repo = strictjson.loads(text)["repo"]["canonical_remote"]
-            if _REPO.fullmatch(repo):
-                return repo
-        except (LookupError, TypeError, ValueError):
-            continue
-    row = db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,)).fetchone()
-    if row and isinstance(row[0], str) and _REPO.fullmatch(row[0]):
-        return row[0]
-    raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
+    """What the repository of a project is called. That never changes, so its row and its first and last revision all say it. What most of them say counts: an event can also be written of a project that is damaged in one place."""
+    said = [name for name, in db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,))]
+    for text, in db.execute("SELECT record_json FROM project_revisions WHERE project_id = ?1 AND revision IN (SELECT min(revision) FROM project_revisions WHERE project_id = ?1 UNION SELECT max(revision) FROM project_revisions WHERE project_id = ?1)", (project_id,)):
+        with contextlib.suppress(LookupError, TypeError, ValueError):
+            said.append(strictjson.loads(text)["repo"]["canonical_remote"])
+    names = collections.Counter(name for name in said if isinstance(name, str) and _REPO.fullmatch(name)).most_common(1)
+    if not names:
+        raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
+    return names[0][0]
 
 
 def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None) -> dict:
@@ -170,15 +166,17 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
-    out, repos = [], {}
+    out, repos, tickets = [], {}, {None: None}
     for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
         n, project, its_key, kind, its_run, at, text = row
         try:
             e = strictjson.loads(text)
             fact = its_key.removeprefix(key(project, its_run, kind, ""))
             repo = repos[project] if project in repos else repos.setdefault(project, _repo(db, project))
+            if its_run not in tickets:
+                tickets[its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
             whole = not validator.errors("event", e) and not _wrong(kind, e["payload_schema"], e["payload"]) and _FACT.fullmatch(fact) \
-                and e == event(kind, e["payload"], n, at, project, repo, fact, its_run and {"run_id": its_run, **e["ticket"]}, e["phase"])
+                and e == event(kind, e["payload"], n, at, project, repo, fact, tickets[its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])
         except (LookupError, TypeError, ValueError, AttributeError):
             whole = False
         out.append({"event_id": n, "project_id": project, "event": e} if whole else {"event_id": n, "project_id": None, "event": None})

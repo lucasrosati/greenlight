@@ -14,7 +14,7 @@ import decimal
 import re
 import sqlite3
 
-from . import VERSION, attempts, checkpoints, ids, journal, leases, registry, strictjson
+from . import VERSION, attempts, checkpoints, ids, journal, leases, providers, registry, strictjson
 
 STATES = ("active", "interrupted", "blocked", "finished", "abandoned")
 _DAYS = 366  # the most days that a chart gets
@@ -25,7 +25,11 @@ class Bad(ValueError):
 
 
 class Unknown(ValueError):
-    """There is no such run (404)."""
+    """There is no such run (404). `head` says in which registry."""
+
+    def __init__(self, head):
+        super().__init__("no such run")
+        self.head = head
 
 
 # ------------------------------------------------------------------------------------------ what can be asked
@@ -87,7 +91,7 @@ def _sound(run, criteria) -> bool:
         and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]))) \
         and all(who in journal.PROVIDERS and scope in ("attempt", "run", "ticket") and what in attempts._MEASURES and strictjson.fits(n, int) for who, scopes in limits.get("budget", {}).items() for scope, amounts in scopes.items() for what, n in amounts.items()) \
         and all(strictjson.fits(end, _END) and journal.TIME.fullmatch(end["recorded_at"]) and (end["work"] is None or strictjson.fits(end["work"], _WORK))
-                and not journal._wrong("usage.observed", "usage.observed/1", {"attempt": a["number"], "outcome": end["outcome"], "duration_ms": end["duration_ms"], **end["usage"]}) and end["usage"]["provider"] == a["provider"] for a in run["made"] if (end := a["end"]))
+                and providers.sound(a["provider"], end["usage"]) for a in run["made"] if (end := a["end"]))
 
 
 class _Project:
@@ -211,7 +215,7 @@ def runs(store, q) -> dict:
 def run(store, run_id) -> dict:
     row = store and store.db.execute("SELECT project_id FROM claims WHERE run_id = ?", (run_id,)).fetchone()
     if not row:
-        raise Unknown("no such run")
+        raise Unknown(head(store))
     p = _Project(store, row[0])
     if not p.runs:
         return {**p.whose(), "run_id": run_id, "damaged": True}

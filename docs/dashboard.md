@@ -58,7 +58,7 @@ Filters for the project, the state, the provider and the period are in the addre
 
 ## For another program
 
-`GET`, JSON, on the same address. Every answer has `origin`, `journal`, `last_event_id`, `now` and `version`. An error (`400` for a parameter that is not known, `404`, `503` while the registry cannot be read) has only `error`.
+`GET`, JSON, on the same address. Every answer has `origin`, `journal`, `last_event_id`, `now` and `version`. An error has `error`: `400` for a parameter that is not known, `503` while the registry cannot be read, and `404`, which has the rest too if it is a run that is not there.
 
 | | Parameters |
 |---|---|

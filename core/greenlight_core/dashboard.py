@@ -101,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except views.Bad as e:
             return self._json(400, {"error": str(e)})
         except views.Unknown as e:
-            return self._json(404, {"error": str(e)})
+            return self._json(404, {**e.head, "error": str(e)})
         except (registry.RegistryError, statefiles.StateError, schema.SchemaError, sqlite3.Error, OSError) as e:
             if isinstance(e, (ConnectionError, TimeoutError)):
                 raise
@@ -134,7 +134,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cursor, which = int(last) if last is not None else q.get("after"), q.get("journal")
             with views.looking(self.server.db, self.server.validator) as store:
                 now = views.head(store)
-                reset = which is not None and which != now["journal"] or bool(cursor) and (which is None or not store or not journal.there_is(store.db, cursor))  # from 0 on is from the beginning of any
+                named = which == now["journal"] if which is not None else last is None and not cursor  # `after=0` is from the beginning, of whichever it is
+                reset = not named or bool(cursor) and not (store and journal.there_is(store.db, cursor))
             cursor = now["last_event_id"] if reset or cursor is None else cursor
             self.close_connection = True
             self.send_response(200)

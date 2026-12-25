@@ -137,8 +137,7 @@ class Append(Events):
         self.assertEqual(set(types) - set(journal.PAYLOADS), {"lease.renewed", "effect.intent", "effect.confirmed", "effect.failed", "resource.observed", "gate.decision", "runner.heartbeat"})  # docs/journal.md says why
         self.assertLessEqual(set(journal.PAYLOADS), set(types))
         common = VALIDATOR.schemas["common"]["$defs"]
-        for words, theirs in ((journal.PHASES, common["ticket_state"]["enum"]), (journal.LIFECYCLES, common["project_lifecycle"]["enum"]), (journal.ONBOARDING, VALIDATOR.schemas["project"]["properties"]["onboarding"]["properties"]["state"]["enum"]),
-                              (journal.QUALITIES, common["usage_quality"]["enum"])):
+        for words, theirs in ((journal.PHASES, common["ticket_state"]["enum"]), (journal.LIFECYCLES, common["project_lifecycle"]["enum"]), (journal.ONBOARDING, VALIDATOR.schemas["project"]["properties"]["onboarding"]["properties"]["state"]["enum"])):
             self.assertEqual(sorted(words), sorted(theirs))
         self.assertEqual({p for p in providers.ADAPTERS}, set(journal.PROVIDERS))
         with self.store() as s:  # what an adapter can say of its usage, the Journal can too
@@ -364,13 +363,15 @@ class Told(Runs, Events):
     def test_a_damaged_project_keeps_nobody_out(self):
         """What it is called is read from its history, which nobody changes: its lease has to be let go of whatever became of its record."""
         run_id = self.claimed("api")
-        self.sql("UPDATE projects SET record_json = '{', canonical_remote = '!' WHERE alias = 'api'")
+        self.sql("UPDATE projects SET record_json = '{', canonical_remote = 'github.com/synthetic/canary' WHERE alias = 'api'")
         self.assertEqual(self.reconcile()["api"], "interrupted")
         self.assertEqual([(k, r) for k, r in self.sql("SELECT type, run_id FROM events ORDER BY event_id DESC LIMIT 1")], [("lease.expired", run_id)])
+        self.assertNotIn("canary", repr(self.sql("SELECT * FROM events")))
 
     def test_a_damaged_history_keeps_nobody_out(self):
         """Nor if it is the history that is damaged, and the record is not."""
-        for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "another name in it": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
+        for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "a path in it": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE revision = 1",
+                             "a name that no contract allows": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/api.git') WHERE revision = 1", "another name": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
             with self.subTest(what):
                 run_id = self.claimed("api")
                 self.sql("DROP TRIGGER project_revisions_no_update")
@@ -422,6 +423,7 @@ class Read(Events):
         doc = json.loads(text)
         for what, row in {"no JSON": {"record_json": "{canary"}, "a field more": {"record_json": json.dumps({**doc, "canary": 1})}, "another payload": {"record_json": json.dumps({**doc, "payload": {"base_commit": "canary"}})}, "another payload contract": {"record_json": json.dumps({**doc, "payload_schema": "canary/1"})},
                           "another id": {"record_json": json.dumps({**doc, "event_id": n + 1})}, "another project": {"project_id": self.ids["web"]}, "another run": {"run_id": None}, "another type": {"type": "run.finished"}, "another time": {"recorded_at": stamp(START + 1)}, "another key": {"idempotency_key": "canary"},
+                          "another ticket": {"record_json": json.dumps({**doc, "ticket": {**doc["ticket"], "issue": 13}})}, "another text of it": {"record_json": json.dumps({**doc, "ticket": {**doc["ticket"], "spec_hash": "sha256:" + "9" * 64}})}, "no ticket": {"record_json": json.dumps({**doc, "ticket": None})},
                           "whose name is in it": {"record_json": json.dumps({**doc, "source": {"source": "core", "actor": "canary"}})}, "somebody else's repository": {"record_json": json.dumps({**doc, "repo": "github.com/canary/canary"})}, "a project that is a text": {"project_id": "canary"}, "another moment": {"record_json": json.dumps({**doc, "occurred_at": stamp(START + 9)})},
                           "a fact that is a text": {"idempotency_key": (other := f"{self.ids['api']}:{run_id}:run.started:/home/canary"), "record_json": json.dumps({**doc, "idempotency_key": other})},
                           "a key of another project": {"idempotency_key": (key := f"{self.ids['web']}:{run_id}:run.started:1"), "record_json": json.dumps({**doc, "idempotency_key": key})}}.items():
@@ -435,6 +437,13 @@ class Read(Events):
                 self.assertNotIn("canary", repr(found))
                 self.sql(f"UPDATE events SET idempotency_key = ?, type = ?, project_id = ?, run_id = ?, record_json = ?, recorded_at = ? WHERE event_id = {n}", *whole[1:])
                 self.assertEqual([e for e in journal.read(s.db, VALIDATOR, limit=1000) if e["event"] is None], [])
+
+    def test_a_transition_to_another_phase_than_it_says(self):
+        run_id = self.claimed("api")
+        self.sql("DROP TRIGGER events_no_update")
+        self.sql("UPDATE events SET record_json = replace(record_json, '\"phase\": \"CLAIMED\"', '\"phase\": \"MERGED\"') WHERE type = 'phase.transition'")
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual([e["event"] for e in journal.read(c, VALIDATOR, run_id=run_id) if not e["event"]], [None])
 
     def test_each_journal_has_a_name(self):
         """So that nobody goes on with the cursor of another one."""
