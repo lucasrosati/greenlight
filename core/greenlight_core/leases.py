@@ -280,7 +280,7 @@ class Holder:
             journal.moved(self.store, run, "CLAIMED", "it was claimed", seq)
         elif status == "interrupted":
             self._tell("lease.expired", told, run, seq)
-        elif status == "blocked":
+        elif status == "blocked" and journal.phase_of(db, run_id) != "BLOCKED":  # it can say so already only if an event is damaged, and that keeps no repository
             journal.moved(self.store, run, "BLOCKED", "an approval of the claim could not be used", seq)
         elif status in CLOSED:
             self._tell("lease.released", {}, run, seq)

@@ -11,7 +11,7 @@ import unittest
 import unittest.mock
 import zlib
 
-from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, worktrees
+from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, strictjson, worktrees
 from support import ROOT
 from test_checkpoints import WORK, Runs
 from test_integrity import VALIDATOR
@@ -672,6 +672,23 @@ class Phases(Story):
                     self.assertEqual([p and (p["from"], p["to"], p["reason"]) for p in found], after)
                     self.assertEqual(h.release(run_id, "abandoned")[0], "released")
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
+    def test_a_phase_keeps_no_repository(self):
+        """An event was changed into another one that there could be, and the ledger does not say so. The run is blocked and abandoned as always."""
+        for to, reason in (("BLOCKED", "an approval of the claim could not be used"), ("FAILED", self.LEFT)):
+            with self.subTest(to), self.working() as (h, run_id, _):
+                self.sql("DROP TRIGGER events_no_update")
+                (n, text), = self.sql("SELECT event_id, record_json FROM events WHERE run_id = ? AND record_json LIKE '%its worktree is ready%'", run_id)
+                e = strictjson.loads(text)
+                e.update(phase=to, severity="error", payload={"from": "CLAIMED" if to == "BLOCKED" else "IMPLEMENTING", "to": to, "reason": reason})
+                self.sql("UPDATE events SET record_json = ? WHERE event_id = ?", strictjson.dumps(e), n)
+                self.assertEqual(journal.phase_of(h.store.db, run_id), to)
+                self.wrong = {"web": {"ticket": ("failed", None)}}
+                with self.assertRaises(leases.Blocked):
+                    h.go_on(run_id)
+                self.assertEqual(h.run(run_id)["state"], "blocked")
+                self.assertEqual(h.release(run_id, "abandoned")[0], "released")
+            self.wrong = {"web": {"ticket": policy.digest(["another", to])}}
 
     def test_only_who_has_proved_it_says_so(self):
         """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
