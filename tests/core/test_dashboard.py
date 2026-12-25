@@ -131,10 +131,15 @@ class Shown(Runs, Looks):
 
     def test_a_sum_that_no_number_can_say(self):
         """A provider can say any number. Two of them can be more than JSON has a number for: the sum is not known then, and the rest is answered."""
+        self.limit(budget={"claude": {"run": {"cents": 100}}})
         with self.working() as (h, run_id, _):
+            self.do(h, run_id, 1, self.says(claude(total_cost_usd=1.7e308)))
+        self.assertEqual([tuple(b.values()) for b in self.ask(f"/api/runs/{run_id}")["budgets"]], [("run", "cents", 100, None, 0, 0)])  # nor in cents
+        self.reconcile()
+        with self.working("api") as (h, run_id, _):
             for n in (1, 2):
                 self.do(h, run_id, n, self.says(claude(total_cost_usd=1.7e308)))
-        total = self.ask("/api/usage")["total"]
+        total = self.ask("/api/usage", project=self.ids["api"])["total"]
         self.assertEqual((total["cost_usd"], total["cost_unknown"], total["cost_quality"], total["input_tokens"]), (None, 2, "unknown", 4440))
         self.assertEqual([s["usage"]["cost_usd"] for s in self.ask(f"/api/runs/{run_id}")["sessions"]], [1.7e308] * 2)
 
@@ -409,6 +414,17 @@ class Door(Served):
         run_id = ids.new_run_id()
         status, _, body = self.http(f"/api/runs/{run_id}")
         self.assertEqual((status, {**json.loads(body), "now": None}), (404, {**views.head(None), **{k: self.ask()[k] for k in ("journal", "last_event_id")}, "now": None, "error": "no such run"}))
+
+    def test_a_journal_without_a_name(self):
+        """While it runs, too: it is told to come back, and not to begin anew again and again."""
+        self.serve()
+        self.sql("UPDATE meta SET value = CAST(X'FF' AS TEXT) WHERE key = 'journal_id'")
+        for where in ("/api/summary", "/api/stream", "/api/stream?after=3"):
+            status, h, body = self.http(where)
+            self.assertEqual((status, h["Retry-After"], list(json.loads(body))), (503, "2", ["error"]))
+        with self.store():  # any command that writes gives it a new one
+            pass
+        self.assertEqual(self.http()[0], 200)
 
     def test_a_request_that_is_none(self):
         self.serve()

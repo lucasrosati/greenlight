@@ -146,7 +146,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             quiet, pause = time.monotonic(), 0
             while self._listens(pause):
                 with views.looking(self.server.db, self.server.validator) as store:
-                    if (store and journal.name(store.db)) != now["journal"]:
+                    if views.head(store)["journal"] != now["journal"]:
                         return  # another journal is in its place: the browser comes back, and is told
                     found = journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project")) if store else []
                 for e in found:
@@ -220,9 +220,8 @@ def start(home, validator, ui, port, say):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stop_file)  # it was for one that is gone
         db = home / "greenlight.db"
-        with views.looking(db, validator) as store:
-            if store and journal.name(store.db) is None:  # it would get its new tables from any command that opens it to write. This one never does
-                raise registry.RegistryError("this registry was last used by an earlier version of Greenlight: `greenlight projects list` brings it up to date, and then the dashboard can read it")
+        with views.looking(db, validator):  # refused here if it cannot be read
+            pass
         try:
             server = Server(port, db, validator, ui)
         except OSError as e:

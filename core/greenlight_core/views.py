@@ -77,7 +77,7 @@ def _budgets(limits, provider, run, made, of_ticket) -> list[dict]:
             known = [attempts._MEASURES[measure](a["end"]["usage"]) if a["end"] else None for a in counted]
             reserved = [a[measure] for a, n in zip(counted, known) if n is None]
             used = [n for n in known if n is not None]
-            out.append({"scope": scope, "measure": measure, "limit": most, "used": sum(used) if used or not counted else None, "reserved": None if None in reserved else sum(reserved), "unknown": len(reserved)})
+            out.append({"scope": scope, "measure": measure, "limit": most, "used": sum(used) if (used or not counted) and sum(used) < 2 ** 53 else None, "reserved": None if None in reserved else sum(reserved), "unknown": len(reserved)})
     return out
 
 
@@ -277,6 +277,8 @@ def looking(path, validator):
     with contextlib.closing(store):
         store.db.execute("BEGIN")
         try:
+            if journal.name(store.db) is None:  # it gets its new tables, and a name, from any command that opens it to write. This one never does
+                raise registry.RegistryError("this registry was last used by an earlier version of Greenlight: `greenlight projects list` brings it up to date, and then the dashboard can read it")
             yield store
         finally:
             with contextlib.suppress(sqlite3.Error):

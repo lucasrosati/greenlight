@@ -171,7 +171,7 @@ function columns(days, what) {
   const says = (day) => { const u = by.get(day); return `${name(day)}\n${!u ? "no session" : [value(u) === null ? null : words(value(u)), without(u) ? `${count(without(u), "session")} unknown` : null, u.open ? `${u.open} not ended` : null].filter(Boolean).join("\n") || "nothing known"}`; };
   return h("div", { class: `days ${what === "tokens" ? "tokens" : "money"}` },
     h("div", { class: "plot" }, h("span", { class: "most" }, most ? words(most) : "nothing known"),
-      every.map((day) => { const u = by.get(day), v = u && value(u); return tip(h("button", { type: "button", class: `col${v ? "" : " none"}${u && without(u) ? " missing" : ""}`, "aria-label": says(day).replaceAll("\n", ", "), "--h": v && most ? Math.max(1.5, (100 * v) / most) : 0 }, h("i")), says(day)); })),
+      every.map((day) => { const u = by.get(day), v = u && value(u); return tip(h("button", { type: "button", class: `col${v ? "" : " none"}${u && without(u) ? " missing" : ""}`, "aria-label": says(day).replaceAll("\n", ", "), "--h": v && most ? Math.max(1.5, 100 * (v / most)) : 0 }, h("i")), says(day)); })),
     h("p", { class: "ends" }, h("span", null, name(every[0])), h("span", null, name(every[every.length - 1]))),
     days.some(without) ? h("p", { class: "muted" }, "A dotted box is a session that did not say what it used.") : null,
     h("details", { "data-k": `days-${what}` }, h("summary", null, "The numbers"), table(`${what} by day`, [["Day", (d) => name(d.day)], ["Sessions", (d) => plain.format(d.sessions), true], [what === "tokens" ? "Tokens" : "Cost", (d) => amount(d, what, true), true]], [...days].reverse())));
@@ -195,7 +195,7 @@ const pages = {
       figure("Runs", plain.format(d.runs.total), Object.keys(STATES).filter((k) => runs[k]).map((k) => `${runs[k]} ${STATES[k][1].toLowerCase()}`).join(", ") || "none in this period"),
       figure("Sessions of providers", plain.format(d.usage.sessions), d.usage.open ? `${d.usage.open} not ended` : "all ended"),
       figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), d.usage.input_tokens === null ? "input and output" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out${missing(d.usage.tokens_unknown)}`),
-      figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no provider said a cost" : `an estimate, not a bill${missing(d.usage.cost_unknown)}`)));
+      figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no cost is known" : `an estimate, not a bill${missing(d.usage.cost_unknown)}`)));
     page.push(h("div", { class: "pair" },
       panel("Waits for somebody", null, d.attention.length ? h("ul", { class: "list" }, d.attention.map((a) => {
         if (a.what === "damaged") return h("li", null, state("cross", "Damaged"), projectLink(a), h("span", { class: "muted" }, "Its records do not add up, so nothing else is shown of it."));
@@ -268,7 +268,7 @@ const pages = {
     const by = (label, rows, name) => panel(label, null, rows.length ? table(label, [["", name], ["Sessions", (x) => plain.format(x.sessions), true], ["Tokens in", (x) => part(x, "input_tokens"), true], ["Tokens out", (x) => part(x, "output_tokens"), true], ["Cost", (x) => amount(x, "cost"), true]], rows) : h("p", { class: "muted" }, "None in this period."));
     return [d, [head("Usage", "What the sessions of the providers said that they used."), filters("project", "provider", "period"),
       h("dl", { class: "figures" }, figure("Sessions", plain.format(t.sessions), t.open ? `${t.open} not ended` : "all ended"), figure("Tokens in", t.input_tokens === null ? amount(t, "tokens") : short.format(t.input_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""), figure("Tokens out", t.output_tokens === null ? amount(t, "tokens") : short.format(t.output_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""),
-        figure("Cost", amount({ ...t, cost_unknown: t.cost_usd === null ? t.cost_unknown : 0 }, "cost"), t.cost_usd === null ? "no provider said a cost" : `estimated${missing(t.cost_unknown)}`)),
+        figure("Cost", amount({ ...t, cost_unknown: t.cost_usd === null ? t.cost_unknown : 0 }, "cost"), t.cost_usd === null ? "no cost is known" : `estimated${missing(t.cost_unknown)}`)),
       panel("How to read this", null, h("dl", { class: "facts" }, fact(quality("observed"), "The provider counted it and said so."), fact(quality("estimated"), "The provider worked it out from its API prices. It is no bill, and says nothing of a subscription."), fact(quality("unknown"), "It was not said. It is not 0, and a sum says how many sessions are missing in it."))),
       d.damaged ? h("p", { class: "bad" }, `${count(d.damaged, "project")} cannot be counted: the records do not add up.`) : null,
       h("div", { class: "pair" }, panel("Tokens by day", null, columns(d.days, "tokens")), panel("Estimated cost by day", null, columns(d.days, "cost"))),
