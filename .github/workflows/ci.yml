@@ -117,3 +117,33 @@ jobs:
         run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
       - name: core tests, one group (temporary HOME, fail-closed gh shim, no network)
         run: PYTHONPATH=core:tests/core "$PY" -W error::ResourceWarning tests/ci/run_core_group.py ${{ matrix.modules }} && test -f "$RUNNER_TEMP/finished" || { echo "a test failed, or ended the program"; exit 1; }
+  # The pages of the dashboard in Chromium, on the synthetic demo. The one job that installs something: what it is, and what holds it, is in docs/testing.md, "What comes from outside".
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: no credentials persisted in the checkout (fail-closed)
+        run: bash scripts/check-no-persisted-credentials.sh
+      - name: Python >= 3.11 for the core
+        run: echo "PY=$(bash scripts/find-python.sh)" >> "$GITHUB_ENV"
+      - name: Playwright, as the lock file has it (no script of a package runs)
+        working-directory: dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: the Chromium that this version names, and no other bytes than the ones that were looked at
+        working-directory: dashboard
+        shell: bash # with `pipefail`
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          npx --no playwright install --only-shell --no-progress chromium
+          cd "$PLAYWRIGHT_BROWSERS_PATH"
+          find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | tee /dev/stderr | grep -x 'dfad9df225089eaba8d0015f40ff44e2dc0290e6f9182ff54cf4f58b5c5f7b60  -'
+      - name: browser tests (one worker, synthetic demo)
+        working-directory: dashboard
+        run: PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/browser-tests.json" npx --no playwright test --workers=1 --retries=0 --forbid-only --reporter=list,json
+      # Playwright says that all is well when a test is skipped, or was not found
+      - name: every browser test that is written ran once and passed
+        run: '"$PY" tests/ci/check_browser_tests.py "$RUNNER_TEMP/browser-tests.json"'

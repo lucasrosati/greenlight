@@ -1,5 +1,6 @@
 """The suite itself: CI runs it in groups on each system (`core` in ci.yml), which together are the whole of it, and it cannot harm the computer it runs on (docs/testing.md)."""
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -28,7 +29,7 @@ def program(name):
     return module
 
 
-check_core_groups, run_core_group = program("check_core_groups"), program("run_core_group")
+check_core_groups, run_core_group, check_browser_tests = map(program, ("check_core_groups", "run_core_group", "check_browser_tests"))
 
 
 class Groups(unittest.TestCase):
@@ -71,6 +72,9 @@ class Groups(unittest.TestCase):
                 ("a condition that moved to the guard", self.change(probe, "      - name: launcher shell is bash 3.2\n").replace(guard, guard + "        if: matrix.system == 'macos'\n")),
                 ("a job with another name", self.change("name: core-${{ matrix.system }}", "name: suite-${{ matrix.system }}")),
                 ("the suite once more", self.change("  lint:\n", "  again:\n    steps:\n      - run: |\n          python3 -m \\\n            unittest test_schema\n  lint:\n")),
+                ("a browser test that may be tried again", self.change("--retries=0", "--retries=2")),
+                ("a failure that does not count", self.change("  dashboard:\n", "  dashboard:\n    continue-on-error: true\n")),
+                ("other bytes", self.change("grep -x '", "grep '")),
                 ("only a space", CI + " ")):
             with self.subTest(what):
                 self.assertIn("the workflow is not the one", "\n".join(check_core_groups.problems(text)))
@@ -142,12 +146,12 @@ class Groups(unittest.TestCase):
             self.assertEqual((p.returncode, p.stderr), (int(bool(said)), said))
 
     def test_each_job_is_about_one_thing(self):
-        self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core"})
-        where = {what: {name for name, text in JOBS.items() if re.search(rf"^ +(?:- )?run: (?!shellcheck).*{re.escape(what)}", text, re.M)} for what in ("run_core_group.py", "legacy-e2e.sh", "findings-xfail.sh", "checks-unit.sh")}
-        self.assertEqual(where, {"run_core_group.py": {"core"}, "legacy-e2e.sh": {"harness-ubuntu", "harness-macos"}, "findings-xfail.sh": {"harness-ubuntu", "harness-macos"}, "checks-unit.sh": {"harness-ubuntu"}})
+        self.assertEqual(set(JOBS), {"contracts", "lint", "harness-ubuntu", "harness-macos", "core", "dashboard"})
+        where = {what: {name for name, text in JOBS.items() if re.search(rf"^ +(?:- )?run: (?!shellcheck).*{re.escape(what)}", text, re.M)} for what in ("run_core_group.py", "legacy-e2e.sh", "findings-xfail.sh", "checks-unit.sh", "playwright test", "check_browser_tests.py")}
+        self.assertEqual(where, {"run_core_group.py": {"core"}, "legacy-e2e.sh": {"harness-ubuntu", "harness-macos"}, "findings-xfail.sh": {"harness-ubuntu", "harness-macos"}, "checks-unit.sh": {"harness-ubuntu"}, "playwright test": {"dashboard"}, "check_browser_tests.py": {"dashboard"}})
 
     def test_ci_only_reads(self):
-        """A read-only token that no job widens, none left in the checkout, and nobody else's code but the one action, by its commit."""
+        """A read-only token that no job widens, none left in the checkout, and no action but the one, by its commit."""
         self.assertEqual(re.findall(r"^( *)permissions:\n((?:\1 +\S.*\n)+)", CI, re.M), [("", "  contents: read\n")])
         self.assertEqual(CI.count("permissions:"), 1)
         for word in ("secrets.", "pull_request_target", "github.token", "GITHUB_TOKEN", "id-token", ": write", "write-all", "self-hosted"):
@@ -159,13 +163,75 @@ class Groups(unittest.TestCase):
                                        r"      - name: no credentials persisted in the checkout \(fail-closed\)\n        run: bash scripts/check-no-persisted-credentials.sh\n")
                 self.assertEqual((text.count("uses:"), len(re.findall(r"^    timeout-minutes: \d+$", text, re.M))), (1, 1))
 
+    def test_what_ci_installs(self):
+        """Only for the browser tests: one package with its two parts, each by its digest, and the browser that they name. None of it runs a script of its own, and nothing is fetched because it is missing."""
+        asks = r"\b(?:npm|npx|yarn|pnpm|corepack|pip3?|pipx|apt|apt-get|snap|brew|curl|wget|sudo|docker)\b.*"
+        self.assertEqual(re.findall(asks, CI), re.findall(asks, JOBS["dashboard"]))
+        self.assertEqual([" ".join(line.split()[:4]) for line in re.findall(asks, CI)], ["npm ci --ignore-scripts --no-audit", "npx --no playwright install", "npx --no playwright test"])
+        self.assertRegex(JOBS["dashboard"], r"sha256sum \| tee /dev/stderr \| grep -x '[0-9a-f]{64}  -'")
+        named, lock = (json.loads((ROOT / "dashboard" / name).read_text(encoding="utf-8")) for name in ("package.json", "package-lock.json"))
+        (name, version), = named["devDependencies"].items()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        self.assertEqual((name, set(named) & {"dependencies", "optionalDependencies", "peerDependencies", "overrides", "workspaces"}), ("@playwright/test", set()))
+        parts = {at.removeprefix("node_modules/"): p for at, p in lock["packages"].items() if at}
+        self.assertEqual({at: p["version"] for at, p in parts.items()}, dict.fromkeys(("@playwright/test", "playwright", "playwright-core"), version))
+        for at, p in parts.items():
+            with self.subTest(at):
+                self.assertRegex(p["integrity"], r"^sha512-[\w+/]{86}==$")  # npm says nothing about one that has none
+                self.assertEqual((p["resolved"], p.get("hasInstallScript")), (f"https://registry.npmjs.org/{at}/-/{at.rpartition('/')[2]}-{version}.tgz", None))
+
+    def test_every_browser_test_ran(self):
+        """What Playwright calls a success can have a test that did not run, did not pass, or passed only when it was tried again. The reports have the form that it writes."""
+        def ran(line=1, *results, column=1, at="a.spec.js", times=1):
+            return {"title": "it", "file": at, "line": line, "column": column, "tests": [{"results": [{"status": s} for s in results or ("passed",)]}] * times}
+        written = 'test("one", () => {});\n  /a/.test("a"); my.test("b"); latest("c");  // what a test is. It is this (or not)\ntest("two", async ({ page }) => {});\n'
+        one, two, form = ran(), ran(3), 'is not `test("text", …)` at the start of a line, and nobody looks for another form'
+        for what, specs, more, said in (
+                ("all of them", [one], {}, []),
+                ("one was not found", [], {}, ["tests/a.spec.js:1:1 is written there and did not run"]),
+                ("one is skipped", [ran(1, "skipped")], {}, ["tests/a.spec.js:1:1 did not run once and pass: skipped"]),
+                ("one is expected to fail", [ran(1, "failed")], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed"]),
+                ("one passes in the second try", [ran(1, "failed", "passed")], {}, ["tests/a.spec.js:1:1 did not run once and pass: failed, passed"]),
+                ("one began and nobody knows how it ended", [{**one, "tests": [{"results": []}]}], {}, ["tests/a.spec.js:1:1 did not run once and pass: nothing"]),
+                ("one ran twice", [ran(times=2)], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one ran twice, and is there twice", [one, one], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
+                ("one ran never", [ran(times=0)], {}, ["tests/a.spec.js:1:1 ran 0 times"]),
+                ("one with another name for `test`", [one, ran(9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
+                ("a file where nobody looks", [one], {"tests/b.js": 'test("four", () => {});', "tests/d.spec.JS": 'test("five", f)', "ui/c.mjs": '\ntest("six", f)'}, [f"{at}:1 is written there and did not run" for at in ("tests/b.js:1", "tests/d.spec.JS:1", "ui/c.mjs:2")]),
+                ("a title with marks in it", [one], {"tests/b.js": r'test("it says \"Live\"", f)'}, ["tests/b.js:1:1 is written there and did not run"]),
+                *((f"another form: {text}", [one], {"tests/b.js": f"\n{text}"}, [f"tests/b.js:2 {form}"]) for text in (
+                    ' test("a", f)', 'test ("a", f)', 'test(`a`, f)', "test(a, f)", 'test("a" + b, f)', 'for (const a of []) test("a", f)', 'test.skip("a", f)', 'test .only("a", f)', 'test.\n  fixme("a", f)', 'test.describe("a", f)', 'test.describe.serial(a, f)', "test.skip()")),
+                ("what is of others", [one], {"node_modules/x/x.js": 'test("seven", f)', "test-results/note.txt": 'test("eight", f)'}, [])):
+            with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                for at, text in {"tests/a.spec.js": written, **more}.items():
+                    (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)
+                    (pathlib.Path(d) / at).write_text(text)
+                report = {"config": {"rootDir": f"{d}/tests"}, "errors": [], "suites": [{"title": "a.spec.js", "specs": specs, "suites": [{"title": "more", "specs": [two]}]}]}
+                self.assertEqual(check_browser_tests.problems(report, pathlib.Path(d)), said)
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            empty = {"config": {"rootDir": f"{d}/tests"}, "errors": [], "suites": []}
+            self.assertEqual(check_browser_tests.problems(empty, pathlib.Path(d)), ["there is no browser test"])
+            self.assertEqual(check_browser_tests.problems({**empty, "errors": [{"message": "x"}]}, pathlib.Path(d)), ["something went wrong outside of a test", "there is no browser test"])
+
+    def test_the_step_that_looks_at_the_browser_tests(self):
+        """As CI runs it. Without a report nobody knows what ran."""
+        run = re.search(r"run: '(.*check_browser_tests\.py .*)'$", CI, re.M)[1]
+        self.assertIn(re.search(r"PLAYWRIGHT_JSON_OUTPUT_FILE=(\S+)", JOBS["dashboard"])[1], run)
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            for text in (None, "", "{}", '{"config": {"rootDir": "/"}, "errors": [], "suites": []}'):
+                with self.subTest(text):
+                    if text is not None:
+                        (pathlib.Path(d) / "browser-tests.json").write_text(text)
+                    p = subprocess.run(["/bin/bash", "-e", "-c", run], cwd=ROOT, env={"PY": support.PYTHON, "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+
     def test_the_checks_to_require_are_written_down(self):
         """Whoever protects the main branch copies this list. A job that is not in it could fail and be merged."""
         names, (systems, groups) = set(), (re.search(rf"^ +{what}: \[(.*)\]$", JOBS["core"], re.M)[1].split(", ") for what in ("system", "group"))
         for job, text_ in JOBS.items():
             shown = (re.search(r"^    name: (.*)$", text_, re.M) or [None, job])[1]  # as GitHub shows it
             names |= {shown.replace("${{ matrix.system }}", system).replace("${{ matrix.group }}", group) for system in systems for group in groups}
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 13)
         text = (ROOT / "docs/testing.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.search(r"### Checks to require\n.*?```text\n(.*?)```", text, re.S)[1].splitlines()), names)
 
