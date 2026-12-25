@@ -198,9 +198,9 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
-| 1 | `test_providers` (317 s), `test_integrity` (59), and in one run of #54 `test_dashboard` (72), `test_journal` (23) | 247 | about 471 s |
+| 1 | `test_providers` (317 s), `test_integrity` (59), and in six runs of #54 `test_dashboard` (74) | 198 | about 450 s |
 | 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 262 | about 377 s |
-| 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), and `test_canon`, `test_discover` (1 together) | 308 | about 377 s |
+| 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), `test_canon`, `test_discover` (1 together), and in six runs of #54 `test_journal` (100) | 357 | about 477 s |
 | 4 | `test_tickets` (93 s), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 271 | about 377 s |
 
 In those five runs there were three groups, and one took up to 618 s of 900 for the whole job. The same tree can take a third longer from one run to the next, because the machines differ.
@@ -212,7 +212,7 @@ In those five runs there were three groups, and one took up to 618 s of 900 for 
 - **Every `def test…` in the files of a group has to run, once.** `tests/ci/run_core_group.py` runs a group, and compares what is written with what began. unittest says nothing about a copy whose name was not changed, a class that is no test case, or a test that runs again in another class or file.
   A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it.
 - **A skipped test fails its group,** because unittest counts it as passed. A few have nothing to test on one of the systems. Those are named in `run_core_group.py`, and none is there for both systems. The same for a test that is expected to fail, or that ends the program, also with 0.
-- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes five sixths of its group. A new group is two new checks, and has to be required too.
+- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes more than two thirds of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has five. When more than five are ready, each one that gets no machine waits until another ends. That happens with two runs at once, and would happen within one run if there were a fifth group. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 

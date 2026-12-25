@@ -611,8 +611,8 @@ class Phases(Story):
 
     def test_a_worktree_that_takes_its_time(self):
         """One look can take nearly all of the time that a lease has, and the answer about the approvals the rest; and more than that if nobody goes on with what it finds."""
-        real, takes = checkpoints.observed, 100
-        self.during = lambda: setattr(self, "clock", self.clock + 25)
+        real, takes, asked = checkpoints.observed, 100, []
+        self.during = lambda: (asked.append(1), setattr(self, "clock", self.clock + 25))
 
         def observed(*a):
             self.clock += takes
@@ -632,9 +632,10 @@ class Phases(Story):
                 self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
                 (where / "code/a.txt").write_text("3\n")
                 first = self.last()
+                asked.clear()
                 with self.assertRaises(leases.Stale):  # what comes out of FAILED goes on, and needs its lease for that
                     self.next(h, run_id)
-                self.assertEqual(self.phases(after=first), [])
+                self.assertEqual((self.phases(after=first), len(asked)), ([], 1))  # it was late after the first look, so nobody was asked again
 
     def test_what_git_ignores_keeps_no_run_from_going_on(self):
         """A directory that nobody can read, for example a cache. It is in no checkpoint."""

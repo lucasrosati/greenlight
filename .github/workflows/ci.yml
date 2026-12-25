@@ -97,11 +97,11 @@ jobs:
         group: [1, 2, 3, 4]
         include:
           - group: 1
-            modules: test_dashboard test_integrity test_journal test_providers
+            modules: test_dashboard test_integrity test_providers
           - group: 2
             modules: test_checkpoints test_doctor test_executables test_groups test_lifecycle test_policy test_registry_cli test_schema
           - group: 3
-            modules: test_approval_model test_canon test_discover test_isolation test_onboarding
+            modules: test_approval_model test_canon test_discover test_isolation test_journal test_onboarding
           - group: 4
             modules: test_bootstrap_cli test_config_cli test_leases test_paths test_policy_verification test_tickets test_worktrees
     steps:
