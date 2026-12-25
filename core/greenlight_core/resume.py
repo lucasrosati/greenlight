@@ -21,10 +21,10 @@ def _record(h, run, phase, env, found, look):
     last = journal.phase_of(h.store.db, run_id)
     if last in (None, phase):
         return
-    if last == "FAILED":  # not for the others: who asks can get no answer, and that blocks a run for good
+    if last == "FAILED":  # not for the others: a question without an answer blocks a run for good, and a second look takes its time from the lease
         checkpoints.going_on(h, run_id, env)
-    if look() != found:
-        raise worktrees.Unavailable("its work was changed while it was looked at: ask again")
+        if look() != found:
+            raise worktrees.Unavailable("its work was changed while it was looked at: ask again")
     with h.as_found():
         h.at_work(run_id)
         for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:

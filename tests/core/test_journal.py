@@ -598,11 +598,26 @@ class Phases(Story):
         with self.working() as (h, run_id, where):
             self.implement(h, run_id)
             work, first = (where / "code/a.txt").read_text(), self.last()
-            for ask, refusal in ((lambda: self.next(h, run_id), worktrees.Unavailable), (lambda: self.implement(h, run_id, number=2), registry.Conflict)):
+            (where / "code/a.txt").write_text("by hand\n")
+            with self.meanwhile(lambda: (where / "code/a.txt").write_text(work)), self.assertRaises(registry.Conflict):
+                self.implement(h, run_id, number=2)
+            self.assertEqual((self.next(h, run_id)["phase"], len(attempts.of(h.store.db, run_id)), self.phases(after=first)), ("IMPLEMENTED", 1, []))
+
+    def test_a_worktree_that_takes_its_time(self):
+        """One look can take more than half of the time that a lease has."""
+        real = checkpoints.observed
+
+        def observed(*a):
+            self.clock += 65
+            return real(*a)
+        with self.working() as (h, run_id, where):
+            for n in (1, 2, 3):
+                self.implement(h, run_id, f"echo {n} > code/a.txt", number=n)
                 (where / "code/a.txt").write_text("by hand\n")
-                with self.meanwhile(lambda: (where / "code/a.txt").write_text(work)), self.assertRaises(refusal):
-                    ask()
-                self.assertEqual((self.next(h, run_id)["phase"], len(attempts.of(h.store.db, run_id)), self.phases(after=first)), ("IMPLEMENTED", 1, []))
+            with unittest.mock.patch.object(checkpoints, "observed", observed):
+                self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+                (where / "code/a.txt").write_text("3\n")
+                self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
 
     def test_what_git_ignores_keeps_no_run_from_going_on(self):
         """A directory that nobody can read, for example a cache. It is in no checkpoint."""

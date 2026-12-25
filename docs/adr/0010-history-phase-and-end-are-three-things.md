@@ -30,11 +30,11 @@ so its Journal had transitions that go back, one from `IMPLEMENTED` straight to 
 - A new revision of the spec ends every approval that names the old one. There are none.
 - The end of an attempt is written down whatever its run became meanwhile: if the run was blocked first, without a transition, and with a checkpoint that says that a person has to abandon it. A phase never keeps the ledger from saying what happened.
 - Nothing locks a worktree against other programs, or an approval against being revoked. What was found can be out of date a moment later, before or after it is recorded, so no phase is a proof for the next step, and each asks and looks again.
-- Out of `FAILED` only, the approvals are asked for a second time. Not for the other transitions: a question without an answer blocks a run for good.
+- Out of `FAILED` only, the approvals are asked for a second time and the work is looked at a second time. Not for the other transitions: a question without an answer blocks a run for good, and a long look takes its time from the lease. They are recorded as they were found with one of each, as before.
 - The checkpoint of an interruption has the phase that was recorded last. Whether the run is in another one by now is found after it, with the approvals.
 - A phase says nothing about the attempts that are left, and a checkpoint of work that was restored is no verification.
 - A phase that is built later (verification, review, a pull request) adds its rows to the table with its ticket. What takes it back has to be evidence of its own that was invalidated, for example another head commit.
-- What a run does next is decided from the ledger, the worktree and the checkpoint, as before. The Journal is asked only for the last phase, to say where a transition begins, and to refuse one that cannot be.
+- What a run does next is decided from the ledger, the worktree and the checkpoint, as before. The Journal is asked only for the last phase: to say where a transition begins, to refuse one that cannot be, and to know that a run is on its way out of `FAILED`. What proves anything is never an event.
 
 ## Alternatives
 

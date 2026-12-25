@@ -1,7 +1,8 @@
 """What happened on this host, in the order in which the core wrote it down (B5; spec v1 §8; docs/journal.md).
 
 An event is added in the transaction of the operation that it tells of, so there is never one of them without the other. Events are only added, their ids only grow, and
-an id is the cursor of whoever reads on from there. Nothing in the core decides anything by them.
+an id is the cursor of whoever reads on from there. No event proves anything to the core, which
+asks them only for the last phase of a run: to say where the next one begins, and when it is the way out of FAILED, which asks for more (spec §7).
 
 What an event can say is closed. Each type that is written has a payload with exactly these keys, and each value is a number, an identifier or a word that is known here.
 So no reason of the ledger, no path, no name of a user and nothing that a person or a provider wrote can get in, whoever passes it on.
