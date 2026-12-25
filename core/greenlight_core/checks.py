@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import struct
 import typing
+import zlib
 from xml.etree import ElementTree
 
 from . import policy, strictjson
@@ -16,6 +17,7 @@ from . import policy, strictjson
 PASS, FAIL, UNKNOWN, SKIPPED = "PASS", "FAIL", "UNKNOWN", "SKIPPED"
 _WORST = (FAIL, UNKNOWN, SKIPPED, PASS)
 STATUS = {FAIL: "fail", UNKNOWN: "inconclusive", SKIPPED: "skip", PASS: "pass"}  # as the gates of the v1 contracts call them
+LARGEST = 1 << 28  # bytes that a picture can have when it is unpacked: about 8000 by 8000 points
 RULES = 1  # of all that is judged here: whoever changes what something means gives it another number, and what was verified by the ones before is verified again
 REASONS = frozenset(("", "it ended with an error", "it was not started, or something ended it", "there is no report that can be read", "a test failed", "no test ran", "it ended with an error, and no test failed", "a test passed only when it was tried again",
                      "a test was skipped", "it did not end well", "there is no picture of before and of after"))  # nothing else is ever said of a result
@@ -62,6 +64,8 @@ def _tests(exit_, files):
             inside = {c.tag for c in case}
             again |= bool(inside & set(_AGAIN))
             of["failed" if inside & {"failure", "error"} else "skipped" if "skipped" in inside else "passed"] += 1
+        if max(int(root.get("tests", "0")), sum(int(s.get("tests", "0")) for s in root.iterfind("testsuite"))) > sum(of.values()):
+            raise ValueError("it says that there were more tests than it shows")
     except (LookupError, ValueError, RecursionError, ElementTree.ParseError):
         return UNKNOWN, {}, "there is no report that can be read"
     if of["failed"] or said["failures"] or said["errors"]:
@@ -78,11 +82,26 @@ def _tests(exit_, files):
 
 
 def _size(data) -> list | None:
-    """[width, height] of a whole PNG."""
-    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR" or data[-8:-4] != b"IEND":
+    """[width, height] of a PNG, only if it is whole: each part has its checksum, and the picture has as many bytes as its size needs."""
+    try:
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            return None
+        width, height, depth, colour, _, _, interlaced = struct.unpack(">IIBBBBB", data[16:29])
+        at, kind, inflate, there = 8, b"", zlib.decompressobj(), 0
+        while kind != b"IEND":
+            size, kind = struct.unpack(">I4s", data[at:at + 8])
+            body, at = data[at + 8:at + 8 + size], at + 12 + size
+            if data[at - 4:at] != struct.pack(">I", zlib.crc32(kind + body)):
+                return None
+            while kind == b"IDAT" and body:  # a little at a time: a small picture can have any number of bytes in it
+                there += len(inflate.decompress(body, 1 << 20))
+                body = inflate.unconsumed_tail
+                if there > LARGEST:
+                    return None
+        needs = height * (1 + (width * depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour] + 7) // 8)
+        return [width, height] if min(width, height) > 0 and at == len(data) and inflate.eof and (there == needs or interlaced == 1 and there > 0) else None
+    except (LookupError, struct.error, zlib.error):
         return None
-    size = list(struct.unpack(">II", data[16:24]))
-    return size if min(size) > 0 else None
 
 
 def _pictures(exit_, files):
@@ -151,4 +170,4 @@ def sum_up(done, shown_by, criteria) -> tuple[dict, str]:
         by = sorted(shown_by.get(criterion, ()))
         matrix[criterion] = {"result": _worst([results.get(n, UNKNOWN) for n in by] + ([] if able & set(by) else [UNKNOWN])), "checks": by}
     every = [*results.values(), *(m["result"] for m in matrix.values())]
-    return matrix, STATUS[_worst(every if results and matrix else [*every, UNKNOWN])]
+    return matrix, STATUS[_worst(every if matrix else [*every, UNKNOWN])]

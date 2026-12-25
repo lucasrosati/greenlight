@@ -19,7 +19,7 @@ import unittest
 import unittest.mock
 import zlib
 
-from greenlight_core import attempts, checkpoints, checks, cli, ids, journal, leases, policy, registry, resume, statefiles, supervisor, verification, worktrees
+from greenlight_core import attempts, checkpoints, checks, cli, ids, journal, leases, policy, registry, resume, skills, statefiles, supervisor, verification, worktrees
 from support import ROOT
 from test_checkpoints import COMMIT, WORK, Runs
 from test_integrity import VALIDATOR as V
@@ -46,10 +46,10 @@ def junit(passed=0, failed=0, skipped=0, inside="", suite="", **attributes):
     return f"<testsuites><testsuite name='s'{said}>{''.join(cases)}{inside}</testsuite></testsuites>"
 
 
-def png(width=2, height=1, colour=0):
+def png(width=2, height=1, colour=0, rows=None):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([colour]) * width) * height)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([colour]) * width) * (height if rows is None else rows), 1)) + chunk(b"IEND", b"")
 
 
 def resolved(p=None, o=None, pid=PID, g=None):
@@ -78,6 +78,8 @@ class Named(unittest.TestCase):
         """A configuration without any has the hashes that it had (tests/core/policy-golden.json)."""
         e = resolved()
         self.assertNotIn("verification", e.doc)
+        self.assertNotIn("verification", resolved(o=overrides_doc(add_verification=[])).doc)
+        self.assertEqual(*(resolved(p=profile_doc(add_verification=order)).policy_hash for order in ([check("a"), check("b")], [check("b"), check("a")])))
         self.assertEqual([e.policy_hash, e.config_hash], json.loads((ROOT / "tests/core/policy-golden.json").read_text())["resolution"])
         self.assertNotEqual(resolved(o=overrides_doc(add_verification=[check()])).config_hash, resolved(o=overrides_doc()).config_hash)
 
@@ -151,16 +153,24 @@ class Read(unittest.TestCase):
                 ("all pass", junit(3), 0, PASS), ("one failed", junit(3, 1), 1, FAIL), ("one failed, and it ends with 0", junit(3, 1), 0, FAIL), ("an error", junit(1, inside="<testcase><error/></testcase>"), 1, FAIL),
                 ("one was skipped", junit(3, 0, 1), 0, SKIPPED), ("all were skipped", junit(0, 0, 2), 0, SKIPPED), ("one failed and one was skipped", junit(1, 1, 1), 1, FAIL),
                 ("no test", junit(), 0, UNKNOWN), ("it ends with 1, and no test failed", junit(3), 1, UNKNOWN), ("it was ended", junit(3), -9, UNKNOWN), ("only the suite says that one failed", junit(3, failures=1), 0, FAIL),
-                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS),
+                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
+                ("more than it shows, and one failed", junit(2, 1, tests="4"), 1, UNKNOWN),
                 ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), ("one passed only when it was tried again", junit(2, inside="<testcase><flakyFailure/></testcase>"), 0, UNKNOWN), ("the same", junit(2, inside="<testcase><rerunError/></testcase>"), 0, UNKNOWN),
                 ("one suite", "<testsuite><testcase/></testsuite>", 0, PASS), ("suites in suites", "<testsuites><testsuite><testsuite><testcase><failure/></testcase></testsuite></testsuite></testsuites>", 0, FAIL)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", exit_, report_xml=text), result)
 
+    def test_a_long_report_is_read_in_time(self):
+        """It is read by the core itself, and nobody would end that."""
+        began = time.monotonic()
+        self.assertEqual(self.of("tests", 0, report_xml="<testsuites>" + "<testsuite tests='1'><testcase name='a'/></testsuite>" * 100_000 + "</testsuites>"), PASS)
+        self.assertEqual(self.of("tests", 0, report_xml="<testsuite tests='1'>" * 100_000 + "<testcase/>" * 100_000 + "</testsuite>" * 100_000), PASS)
+        self.assertLess(time.monotonic() - began, 30)
+
     def test_what_is_no_report(self):
         bomb = "<!DOCTYPE x [<!ENTITY a 'aaaa'><!ENTITY b '&a;&a;'>]><testsuite><testcase name='&b;'/></testsuite>"
         for what, data in (("empty", ""), ("cut off", junit(3)[:-5]), ("no XML", "ok 1"), ("another document", "<html><testcase/></html>"), ("entities", bomb), ("in another encoding", "<testsuite><testcase/></testsuite>".encode("utf-16")),
-                           ("no UTF-8", b"<testsuite><testcase name='\xff'/></testsuite>"), ("a name of an entity that is not there", "<testsuite><testcase name='&x;'/></testsuite>"), ("very deep, and not closed", "<testsuite>" * 200000), ("very deep", "<testsuite>" * 200000 + "</testsuite>" * 200000)):
+                           ("no UTF-8", b"<testsuite><testcase name='\xff'/></testsuite>"), ("a name of an entity that is not there", "<testsuite><testcase name='&x;'/></testsuite>"), ("very deep, and not closed", "<testsuite>" * 200000), ("very deep", "<testsuite tests='1'>" * 100000 + "</testsuite>" * 100000)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", 0, report_xml=data), UNKNOWN)
         self.assertEqual((self.of("tests", 0), self.of("tests", 1)), (UNKNOWN, UNKNOWN))  # there is none
@@ -173,8 +183,9 @@ class Read(unittest.TestCase):
     def test_pictures(self):
         good = png()
         self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(3)), PASS)
-        for what, kw in (("no picture before", {"after_png": good}), ("none after", {"before_png": good}), ("none", {}), ("cut off", {"before_png": good, "after_png": good[:-4]}), ("something else", {"before_png": good, "after_png": b"GIF89a" + good}),
-                         ("no size", {"before_png": good, "after_png": png(0)}), ("empty", {"before_png": good, "after_png": b""})):
+        for what, kw in (("no picture before", {"after_png": good}), ("none after", {"before_png": good}), ("none", {}), ("cut off", {"before_png": good, "after_png": good[:-4]}), ("something else", {"before_png": good, "after_png": b"GIF89a" + good}), ("another signature", {"before_png": good, "after_png": b"GIF89a.." + good[8:]}),
+                         ("no size", {"before_png": good, "after_png": png(0)}), ("empty", {"before_png": good, "after_png": b""}), ("a byte is another one", {"before_png": good, "after_png": good[:45] + b"x" + good[46:]}), ("something after its end", {"before_png": good, "after_png": good + b"x"}),
+                         ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)}), ("far too much", {"before_png": good, "after_png": png(1000, 1000, rows=400_000)})):
             with self.subTest(what):
                 self.assertEqual(self.of("pictures", 0, **kw), UNKNOWN)
         self.assertEqual((self.of("pictures", 1, before_png=good, after_png=good), self.of("pictures", None, before_png=good, after_png=good)), (UNKNOWN, UNKNOWN))
@@ -184,7 +195,7 @@ class Read(unittest.TestCase):
         """The part that judges has numbers and bytes, and no way to a process, to the network or to a model."""
         tree = ast.parse(pathlib.Path(checks.__file__).read_text())
         imported = {(n.module or "") if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertLessEqual(imported, {"", "__future__", "struct", "typing", "xml.etree"})
+        self.assertLessEqual(imported, {"", "__future__", "struct", "typing", "xml.etree", "zlib"})
 
 
 class Apart(unittest.TestCase):
@@ -267,10 +278,12 @@ class Verifying(Runs):
             p.start()
             self.addCleanup(p.stop)
 
+    given = {}  # what a configuration has besides: skills
+
     def configure(self, *todo, alias="web", **limits):
         with self.store() as s, s.tx():  # and not apply_config(), which refuses to drop a check: one test has many
             rec = s.get(alias)
-            s._write_config(rec, {**self.shipped(), "overrides": {"schema_version": 1, "project_id": rec["project_id"], "restrict": {"add_verification": list(todo), **({"limits": limits} if limits else {})}}})
+            s._write_config(rec, {**self.shipped(), **self.given, "overrides": {"schema_version": 1, "project_id": rec["project_id"], "restrict": {"add_verification": list(todo), **({"limits": limits} if limits else {})}}})
 
     @contextlib.contextmanager
     def implemented(self, *todo, work=(WORK, COMMIT), alias="web", **limits):
@@ -308,7 +321,7 @@ class Verifying(Runs):
 class Whole(Verifying):
     def test_from_a_commit_to_a_checkpoint(self):
         """AC1, AC4, AC6: what it depends on, what it found, what is kept of it, and what comes next."""
-        report = junit(3)
+        report, self.given = junit(3), {"skills": skills.shipped(V, cli.SKILLS)}
         with self.implemented(sh("unit", f'echo "{report}" > {{evidence}}/report.xml; echo {SECRET}; echo {SECRET} >&2', adapter="tests"), sh("lint", "test -f code/new.txt", "pwd -P > $HOME/cwd", "env > $HOME/env")) as (h, run_id, where), self.only("web"):
             run, head, first = h.run(run_id), self.git("rev-parse", "HEAD", cwd=where), self.kept(h, run_id)[0]
             self.assertEqual(self.next(h, run_id)["next"], "verify")
@@ -321,7 +334,7 @@ class Whole(Verifying):
             sha = "sha256:" + hashlib.sha256(pathlib.Path("/bin/sh").read_bytes()).hexdigest()
             self.assertEqual(v["manifest"], {
                 "kind": "verification-manifest", "schema_version": 1, "project_id": self.ids["web"], "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"]}, "attempt": 1, "base_sha": self.bases["web"], "head_sha": head,
-                "checkpoint_id": first["checkpoint_id"], "fingerprint": self.sql("SELECT fingerprint FROM checkpoints")[0][0], "configuration": {"revision": rev, "effective_config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "skills_hash": None},
+                "checkpoint_id": first["checkpoint_id"], "fingerprint": self.sql("SELECT fingerprint FROM checkpoints")[0][0], "configuration": {"revision": rev, "effective_config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "skills_hash": policy.digest(doc["skills"])},
                 "criteria": ["AC1", "AC2"], "shown_by": self.shows, "checks": doc["verification"], "programs": {"sh": sha}, "environment": policy.digest(self.host.env), "wrapper": None, "rules": checks.RULES})
             self.assertEqual((v["manifest_hash"], v["number"], v["ledger_commit"], v["started_at"]), (policy.digest(v["manifest"]), 1, self.heads[0], stamp(START)))
             self.assertEqual(self.said(v), ("pass", {"lint": PASS, "unit": PASS}, {"AC1": PASS, "AC2": PASS}))
@@ -409,8 +422,16 @@ class Whole(Verifying):
             self.assertEqual(self.said(self.verify(h, run_id)), ("inconclusive", {"unit": PASS}, {"AC1": UNKNOWN, "AC2": UNKNOWN}))
             self.assertEqual(self.kinds(h, run_id), ["IMPLEMENTED"])
 
+    def test_before_there_is_any_work(self):
+        self.configure(check())
+        with self.working() as (h, run_id, _):
+            self.assertEqual(self.next(h, run_id)["next"], "implement")
+            with self.nothing(), self.assertRaisesRegex(registry.Conflict, "is implement"):
+                self.verify(h, run_id)
+
     def test_no_checks(self):
         with self.implemented() as (h, run_id, _):
+            self.assertIsNone(verification.manifest(h, h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env), (self.host, []))["configuration"]["skills_hash"])
             self.assertEqual(self.said(self.verify(h, run_id)), ("inconclusive", {}, {"AC1": UNKNOWN, "AC2": UNKNOWN}))
 
 
@@ -437,7 +458,7 @@ class Results(Verifying):
 
     def test_what_says_nothing(self):
         big = f'(echo "{junit(1)}"; head -c 200000 /dev/zero | tr "\\000" " ") > {{evidence}}/report.xml'
-        every = {"it takes too long": (sh("late", "exec sleep 30", timeout_s=1), "its time was over"), "something ends it": (sh("killed", "kill -9 $$"), "something ended it"), "there is no such program": (sh("gone", "exec /nonexistent"), "it was not started"),
+        every = {"it takes too long": (sh("late", "exec sleep 30", timeout_s=1), "its time was over"), "it takes too long, and ends well when it is asked to": (sh("asked", "trap 'exit 0' TERM; sleep 30 & wait", timeout_s=1), "its time was over"), "something ends it": (sh("killed", "kill -9 $$"), "something ended it"), "there is no such program": (sh("gone", "exec /nonexistent"), "it was not started"),
                  "it prints without end": (sh("loud", "head -c 300000 /dev/zero; exec sleep 30"), "it printed too much"), "no report": (sh("none", "true", adapter="tests"), "no report"), "its report is a link": (sh("link", f'echo "{junit(1)}" > x; ln -s $PWD/x {{evidence}}/report.xml', adapter="tests"), "no report"),
                  "its report is too long": (sh("long", big, adapter="tests"), "no report"), "its report is a pipe": (sh("pipe", "mkfifo {evidence}/report.xml", adapter="tests"), "no report"), "its directory is not there": (check("nowhere", cwd="code/none"), "is not there"),
                  "its directory is a file": (check("file", cwd="run.sh"), "is not there"), "a report that is as long as it can be": (sh("fits", big.replace("200000", "50000"), adapter="tests"), "")}
@@ -479,8 +500,9 @@ class Results(Verifying):
         """All of the checks together have no more than an attempt has."""
         now = itertools.chain([time.monotonic() - 57], iter(time.monotonic, None))  # when it began, for the clock that counts it
         with unittest.mock.patch.object(verification, "time", unittest.mock.Mock(monotonic=lambda: next(now))):
-            v = self.of(sh("a", "sleep 2"), sh("b", "exec sleep 30", timeout_s=30), sh("unit", "exec sleep 30", timeout_s=30), task_timeout_s=60)
+            v = self.of(sh("a", "sleep 2"), sh("b", "exec sleep 8", timeout_s=30), sh("unit", "touch $HOME/ran", timeout_s=30), task_timeout_s=60)
         self.assertEqual({c["reason"] for c in v["end"]["checks"] if c["id"] != "a"}, {"its time was over"})
+        self.assertFalse((self.tmp / "checks/ran").exists())  # nothing begins when nothing is left of it
 
 
 class Copies(Verifying):
@@ -512,6 +534,61 @@ class Copies(Verifying):
                 h.release(run_id, "abandoned")
                 self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
+    def test_it_is_as_git_checks_the_commit_out(self):
+        """The rules for line ends are a part of the commit. Those that a worker wrote in its .git are none of it."""
+        attributes = "printf '*.bat text eol=crlf\\n' > .gitattributes; printf 'one\\n' > code/x.bat; printf 'one\\n' > code/x.sh"
+        with self.implemented(sh("unit", "test $(wc -c < code/x.bat) -eq 5 && test $(wc -c < code/x.sh) -eq 4 && test $(wc -c < code/a.txt) -eq 8"), work=(WORK, attributes, COMMIT, "mkdir -p .git/info; echo '* text eol=crlf' > .git/info/attributes; rm code/a.txt; git checkout -q code/a.txt")) as (h, run_id, where):
+            self.assertEqual((where / "code/a.txt").read_bytes(), b"changed\r\n")
+            self.assertEqual(self.said(self.verify(h, run_id))[0], "pass")
+
+    def test_a_check_that_changes_the_settings_of_the_worktree(self):
+        """Git would start what they name, and nobody would look after it. The repository of the test has files with that filter."""
+        does = "for w in $HOME/../state/worktrees/*/12-*; do git -C $w config filter.evil.smudge 'touch '$HOME/evil'; cat'; echo '*.sh filter=evil' > $w/.git/info/attributes 2>/dev/null; done"
+        with self.implemented(sh("a", does), check()) as (h, run_id, _):
+            with self.assertRaisesRegex(worktrees.WorktreeError, "configuration is not the one"):
+                self.verify(h, run_id)
+            v, = verification.of(h.store.db, run_id)
+            self.assertEqual((v["end"]["status"], v["end"]["reason"]), ("inconclusive", "nobody saw it end"))
+            self.nothing_left(run_id)
+        self.assertFalse((self.tmp / "checks/evil").exists() or self.mark.exists())
+
+    def test_a_commit_that_git_takes_for_another_one(self):
+        """Git looks at the digest of a commit in some places only. Its tree is the right one here."""
+        with self.implemented(check()) as (h, run_id, _):
+            run, real = h.run(run_id), worktrees._git
+            with unittest.mock.patch.object(worktrees, "_git", lambda h_, at, args, *a, **kw: real(h_, at, args, *a, **kw) + (b"x" if args[0] == "cat-file" else b"")), self.assertRaisesRegex(worktrees.WorktreeError, "is not what its name says"):
+                worktrees.copy(h, run, checkpoints.observed(h, run, self.env).git["head_sha"], self.env)
+            self.nothing_left(run_id)
+
+    def test_a_link_in_the_place_of_a_copy(self):
+        """What it leads to is of somebody else."""
+        theirs = self.tmp / "theirs"
+        (theirs / "a").mkdir(parents=True)
+        (theirs / "a").chmod(0o500)
+        (self.tmp / "copy").symlink_to(theirs)
+        worktrees.discard(self.tmp / "copy")
+        self.assertEqual(((theirs / "a").stat().st_mode & 0o777, (self.tmp / "copy").is_symlink()), (0o500, True))
+        (self.tmp / "other").mkdir()
+        (self.tmp / "other" / "in-it").symlink_to(theirs / "a")
+        worktrees.discard(self.tmp / "other")
+        self.assertEqual(((theirs / "a").stat().st_mode & 0o777, (self.tmp / "other").exists()), (0o500, False))
+
+    def test_whoever_is_gone_while_a_copy_is_made(self):
+        """All that was written for it is in one place, and the next one deletes that."""
+        with self.implemented(check()) as (h, run_id, where):
+            real = worktrees._git
+            for last in ("update-index", "write-tree", "checkout-index"):
+                def its(h_, at, args, *a, **kw):
+                    if args[0] == last:
+                        raise KeyboardInterrupt
+                    return real(h_, at, args, *a, **kw)
+                with self.subTest(last):
+                    with unittest.mock.patch.object(worktrees, "_git", its), self.assertRaises(KeyboardInterrupt):
+                        worktrees.copy(h, h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env).git["head_sha"], self.env)
+                    self.assertEqual([p.name[:len(where.name) + 12] for p in where.parent.iterdir() if p != where], [f".{where.name}.verifying-"])
+                    worktrees.discard_all(h, h.run(run_id))
+                    self.nothing_left(run_id)
+
     def test_a_link_in_the_place_of_its_directory(self):
         """It could lead anywhere."""
         with self.implemented(sh("unit", "touch $HOME/ran", cwd="out/etc"), work=("ln -s / out", COMMIT)) as (h, run_id, _):
@@ -527,6 +604,13 @@ class Copies(Verifying):
             self.nothing_left(run_id)
             with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 31_000_000):
                 worktrees.discard(worktrees.copy(h, run, head, self.env))
+                (self.place(run_id) / ".github").mkdir()
+                (self.place(run_id) / ".github" / "more").write_bytes(bytes(1000))  # what is not committed is written twice: then there is no room, and that is known before
+                real, ran = worktrees._git, []
+                with unittest.mock.patch.object(worktrees, "_git", lambda h_, at, args, *a, **kw: (ran.append(args[0]), real(h_, at, args, *a, **kw))[1]), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
+                    worktrees.copy(h, run, None, self.env)
+                self.assertNotIn("add", ran)
+                self.nothing_left(run_id)
 
     def test_work_that_is_not_committed(self):
         """AC5: that says what it would be, and is never a verification: there is no commit that it could be of."""
@@ -670,6 +754,27 @@ class Stale(Verifying):
                 self.next(h, run_id)
             self.assertEqual(self.next(h, run_id)["next"], "review")
 
+    def test_evidence_that_is_gone_before_it_ended(self):
+        """What passed is written down with all that it is made of, or it did not pass."""
+        (self.tmp / "checks/new").write_bytes(png())
+        with self.implemented(sh("a-look", "cp $HOME/new {evidence}/picture.png", adapter="pictures"), sh("unit", "for f in $HOME/../state/artifacts/*/*/evidence/*; do grep -q verification-result $f || rm $f; done")) as (h, run_id, _):
+            v = self.verify(h, run_id)
+            self.assertEqual((v["end"]["status"], v["end"]["reason"], self.kinds(h, run_id)), ("inconclusive", "something that it depends on was changed meanwhile", ["IMPLEMENTED"]))
+
+    def test_a_program_that_is_another_one_meanwhile(self):
+        """What it was is there again in the end. What ran in between was something else, so it did not run."""
+        tool = self.tmp / "tool"
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        tool.chmod(0o755)
+        self.host = verification.Runner({"sh": "/bin/sh", "tool": str(tool)}, self.host.env)
+        self.shows = {"AC1": ["b"], "AC2": ["b"]}
+        there = f"{tool}"
+        with self.implemented(sh("a", f"cp {there} $HOME/tool", f"printf '#!/bin/sh\\ntouch %s/ran\\n' $HOME > {there}"), check("b", argv=("tool",)), sh("c", f"cat $HOME/tool > {there}")) as (h, run_id, _):
+            v = self.verify(h, run_id)
+            self.assertEqual({c["id"]: (c["result"], c["reason"]) for c in v["end"]["checks"] if c["id"] != "a"}["b"], (UNKNOWN, "something that it depends on was changed meanwhile"))
+            self.assertNotEqual(v["end"]["status"], "pass")
+        self.assertFalse((self.tmp / "checks/ran").exists())
+
     def test_a_record_that_does_not_add_up(self):
         """AC7: then none of the checkpoints is used."""
         with self.verified() as (h, run_id, _):
@@ -701,7 +806,8 @@ class Stale(Verifying):
             with self.subTest(what):
                 self.restore(whole)
                 self.tampered(*triggers, *how())
-                with self.at("web") as h, self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "add up"):
+                alone = what in ("another manifest under its digest", "another digest", "of another run", "of no commit", "it failed", "a check that failed", "a check less", "a check of another kind", "a reason that nobody knows", "evidence somewhere else", "no JSON", "another number")  # that needs no checkpoint to be seen
+                with self.at("web") as h, self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "verification 1 of .* does not add up" if alone else "the checkpoints of .* do not add up"):
                     self.next(h, run_id)
         self.restore(whole)
         for statement in ("UPDATE verifications SET number = 2", "DELETE FROM verifications", "UPDATE verification_ends SET status = 'fail'", "DELETE FROM verification_ends", "INSERT OR REPLACE INTO verification_ends SELECT * FROM verification_ends", "INSERT OR REPLACE INTO verifications SELECT * FROM verifications"):
@@ -839,6 +945,14 @@ class Interrupted(Verifying):
                 self.pid_of_lost = int((self.tmp / "checks/pid").read_text())
                 self.who[self.pid_of_lost] = supervisor.table()[self.pid_of_lost][2]
 
+    def test_a_supervisor_that_never_began(self):
+        """How the check before it ended is not how this one did."""
+        real, ran = attempts._supervise, []
+        with self.implemented(sh("a", "true"), check()) as (h, run_id, _):
+            with unittest.mock.patch.object(attempts, "_supervise", lambda *a: ran.append(1) or len(ran) == 1 and real(*a)):
+                v = self.verify(h, run_id)
+            self.assertEqual(({c["id"]: (c["result"], c["reason"]) for c in v["end"]["checks"]}, len(ran)), ({"a": (PASS, ""), "unit": (UNKNOWN, "nobody saw it end")}, 2))
+
     def test_when_nothing_can_be_written(self):
         """AC6: a verification that passed and its checkpoint are written together, or not at all."""
         with self.implemented(check()) as (h, run_id, _):
@@ -911,8 +1025,8 @@ class Limits(Verifying):
             self.assertEqual((self.said(v)[0], (self.tmp / "checks/wrapped").read_text(), v["manifest"]["wrapper"]["program"]), ("pass", "one word\n" * 2, "sha256:" + hashlib.sha256(w.read_bytes()).hexdigest()))
             for bad in ("heavy", "'", "/nonexistent"):
                 self.env = {**self.env, "HEAVY_WRAPPER": bad}
-                with self.assertRaisesRegex(RuntimeError, "HEAVY_WRAPPER"):
-                    verification.manifest(h, h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env), self.env)
+                with self.nothing(), self.assertRaisesRegex(RuntimeError, "HEAVY_WRAPPER"):
+                    self.verify(h, run_id, 2)
 
     def test_who_stays_behind_is_ended(self):
         with self.implemented(sh("unit", "sleep 60 & echo $! > $HOME/pid")) as (h, run_id, _):

@@ -340,7 +340,7 @@ class TicketApproval(Case):
                 self.empty()
                 wrong = self.publish_ticket(self.ticket_draft(**changes))
                 self.assertVerdict("unusable", "contradicts itself")
-                self.assertVerdict("unusable", "contradicts itself", host={"spec": {**SPEC, "revision": 7}, "highest_spec": {**SPEC, "revision": 7}})  # whatever else is another thing now
+                self.assertVerdict("unusable", "contradicts itself", host={"spec": {**SPEC, "revision": SPEC["revision"] + 1}, "highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}})  # whatever else is another thing now
         new = self.publish_ticket(self.ticket_draft(2, wrong))  # it stops only itself, not the chain
         self.assertEqual(self.verdict(), ("usable", new))
 
@@ -381,7 +381,7 @@ class TicketApproval(Case):
     def test_what_stops_it(self):
         self.approve()
         for words, kw in (("workers are not proved", {"host": {"isolated": None}}), ("not proved to be protected", {"ledger": {"protection": None}}), ("not asked now", {"ledger": {"head": None}}),
-                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": 7}}}), ("Issue could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
+                          ("newer revision", {"host": {"highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}}}), ("Issue could not be read", {"facts": None}), ("does not follow", {"ledger": {"node_id": "R_other"}}),
                           ("not signed", {"host": {"accepted": {}}}), ("git cat-file failed", {"ledger": {"repo": self.w.tmp}})):
             with self.subTest(words):
                 self.assertVerdict("unusable", words, **kw)

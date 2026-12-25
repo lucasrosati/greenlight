@@ -435,8 +435,8 @@ class Ends(Case):
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
         self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
-        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 8}, "highest_spec": {**SPEC, "revision": 8}})
-        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 8}})  # going back to 7 does not lower it
+        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": SPEC["revision"] + 1}, "highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}})
+        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}})  # going back does not lower it
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
 

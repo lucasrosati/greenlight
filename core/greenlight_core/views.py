@@ -289,7 +289,7 @@ def looking(path, validator):
     with contextlib.closing(store):
         store.db.execute("BEGIN")
         try:
-            if journal.name(store.db) is None or not store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'verification_ends'").fetchone():  # it gets its new tables, and a name, from any command that opens it to write. This one never does
+            if journal.name(store.db) is None:  # it gets its new tables, and a name, from any command that opens it to write. This one never does
                 raise registry.RegistryError("this registry was last used by an earlier version of Greenlight: `greenlight projects list` brings it up to date, and then the dashboard can read it")
             yield store
         finally:

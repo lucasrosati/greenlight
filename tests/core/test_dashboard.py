@@ -98,14 +98,16 @@ class Shown(Runs, Looks):
                 self.assertNotIn(secret, json.dumps(r))
 
     def test_a_registry_from_before_there_were_verifications(self):
-        """The dashboard makes no table. It says what does."""
+        """The dashboard makes no table, and needs none for what was not there."""
+        run_id = self.crashed()
+        with self.at("web") as h:
+            h.reconcile()
+            self.next(h, run_id)
         for t in ("verification_ends", "verifications"):
             self.sql(f"DROP TABLE {t}")
-        with self.assertRaisesRegex(registry.RegistryError, "an earlier version of Greenlight: `greenlight projects list`"):
-            self.ask()
-        with self.store():
-            pass
-        self.assertEqual(self.ask()["origin"], "real")
+        r = self.ask(f"/api/runs/{run_id}")
+        self.assertEqual((r["verifications"], [c["classification"] for c in r["checkpoints"]], r["damaged"]), ([], ["IMPLEMENTED", "INTERRUPTED"], False))
+        self.assertEqual(self.sql("SELECT name FROM sqlite_master WHERE name LIKE 'verification%'"), [])
 
     def test_what_waits_for_somebody(self):
         blocked = self.crashed(None)

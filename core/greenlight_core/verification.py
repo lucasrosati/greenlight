@@ -50,11 +50,22 @@ def _digest(path) -> str:
         return f"sha256:{hashlib.file_digest(f, 'sha256').hexdigest()}"
 
 
-def manifest(h, run, proof, env) -> dict:
-    """Everything that the answer depends on, for the work that is there now. The same facts give the same manifest: no time, no number of a process and no path is in it."""
-    its, wrapper = runner(), attempts.command("HEAVY_WRAPPER", env)
-    if its is None:
+def _host(env) -> tuple[Runner, list]:
+    """What this host gives to a verification: its runner, and HEAVY_WRAPPER of the operator. Whoever verifies asks once, and goes by that until the end."""
+    if (its := runner()) is None:
         raise NotSetUp("this host has nothing to run checks with; the owner has to set it up (spec §17)")
+    return its, attempts.command("HEAVY_WRAPPER", env)
+
+
+def _programs(todo, host) -> dict:
+    """What would run now."""
+    its, wrapper = host
+    return {"programs": {n: _digest(executables.given(n, its.programs[n])) for n in sorted({c["argv"][0] for c in todo})}, "wrapper": {"argv": policy.digest(wrapper), "program": _digest(executables.given("HEAVY_WRAPPER", wrapper[0]))} if wrapper else None}
+
+
+def manifest(h, run, proof, host) -> dict:
+    """Everything that the answer depends on, for the work that is there now. The same facts give the same manifest: no time, no number of a process and no path is in it."""
+    its = host[0]
     rec, inputs = h.store.get_config(h.project_id)
     doc, db, git = policy.resolve(h.store.validator, inputs, h.project_id, rec["base_branch"]).doc, h.store.db, proof.git
     made, todo = attempts.of(db, run["run_id"]), doc.get("verification", [])
@@ -67,8 +78,7 @@ def manifest(h, run, proof, env) -> dict:
             "configuration": {"revision": db.execute("SELECT max(revision) FROM config_revisions WHERE project_id = ?", (h.project_id,)).fetchone()[0],  # one that was changed, and changed back, is another one
                               "effective_config_hash": rec["config"]["effective_config_hash"], "policy_hash": rec["policy"]["policy_hash"], "skills_hash": policy.digest(doc["skills"]) if "skills" in doc else None},
             "criteria": [c for c, in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))], "shown_by": {c: sorted(by) for c, by in shown_by(h.store, run).items()},
-            "checks": todo, "programs": {n: _digest(executables.given(n, its.programs[n])) for n in sorted({c["argv"][0] for c in todo})}, "environment": policy.digest(its.env),
-            "wrapper": {"argv": policy.digest(wrapper), "program": _digest(wrapper[0])} if wrapper else None, "rules": checks.RULES}
+            "checks": todo, **_programs(todo, host), "environment": policy.digest(its.env), "rules": checks.RULES}
 
 
 # ------------------------------------------------------------------------------------------ the ledger
@@ -80,6 +90,8 @@ def _says(plan, done, reason) -> tuple[dict, str]:
 
 def of(conn, run_id) -> list[dict]:
     """The verifications of a run, oldest first, each with its `manifest` and its `end` or None. Only if all of them add up."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'verifications'").fetchone():  # a registry from before there were any, for whoever only reads
+        return []
     found = conn.execute("SELECT v.*, e.status, e.result_json, e.recorded_at AS ended_at FROM verifications v LEFT JOIN verification_ends e USING (run_id, number) WHERE v.run_id = ? ORDER BY v.seq", (run_id,))
     names, out = [c[0] for c in found.description], []
     for row in found.fetchall():
@@ -175,7 +187,7 @@ def stage(h, run, made, proof, env) -> tuple[str, str, int | None, str | None]:
     if found[1] != "verify":
         return found
     try:
-        now = policy.digest(manifest(h, run, proof, env))
+        now = policy.digest(manifest(h, run, proof, _host(env)))
     except (NotSetUp, executables.ProgramError):
         return found
     same = [v for v in of(h.store.db, run["run_id"]) if v["manifest_hash"] == now]
@@ -205,13 +217,13 @@ def _inside(copied, name) -> int:
         raise
 
 
-_WHY = {**{why: said for why, (_, said) in attempts._ENDS.items()}, "not-started": "the directory that it starts in is not there", "gone": GONE}
+_WHY = {**{why: said for why, (_, said) in attempts._ENDS.items()}, "not-started": "the directory that it starts in is not there", "gone": GONE, "replaced": MOVED}
 REASONS = checks.REASONS | set(_WHY.values())
 
 
-def _session(h, run, files, c, commit, until, env) -> tuple[dict, dict]:
+def _session(h, run, v, files, c, commit, until, host, env) -> tuple[dict, dict]:
     """(how one run of a check ended, {name: bytes} of the files that its adapter reads). In a copy that nobody used before, under the supervisor and its limits, and with nothing left of it afterwards."""
-    its, run_id, began = runner(), run["run_id"], ids.now()
+    (its, wrapper), run_id, began = host, run["run_id"], ids.now()
     said = {"commit": commit, "started_at": began, "why": "not-started", "exit": None, "duration_ms": None, "stopped": None, "printed": None}
     attempts._space(h, its)
     copied = worktrees.copy(h, run, commit, env)
@@ -221,14 +233,19 @@ def _session(h, run, files, c, commit, until, env) -> tuple[dict, dict]:
     except OSError:
         worktrees.discard(copied)
         return said, {}
+    left, plan = min(c["timeout_s"], until - time.monotonic()), v["manifest"]
+    if left <= 0 or _programs(plan["checks"], host) != {k: plan[k] for k in ("programs", "wrapper")}:  # right before it: another check could have put something else there
+        os.close(where)
+        worktrees.discard(copied)
+        return {**said, "why": "timed-out" if left <= 0 else "replaced"}, {}
     try:
         with contextlib.suppress(FileNotFoundError):  # of the one before it: if this one is killed, that is not how it ended
             os.unlink(f"{files}.end")
         mark = attempts._mark(run_id, files.name)
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))
         name, *rest = c["argv"]
-        attempts._supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [*attempts.command("HEAVY_WRAPPER", env), executables.given(name, its.programs[name]), *(a.replace("{evidence}", str(copied / "evidence")) for a in rest)],
-                                        "env": its.env, "where": where, "prompt": "", "reads": None, "timeout_s": max(0, min(c["timeout_s"], until - time.monotonic())), **attempts._limits()})
+        attempts._supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [*wrapper, its.programs[name], *(a.replace("{evidence}", str(copied / "evidence")) for a in rest)],
+                                        "env": its.env, "where": where, "prompt": "", "reads": None, "timeout_s": left, **attempts._limits()})
     finally:
         os.close(where)
     h.quiet(run_id)
@@ -240,11 +257,11 @@ def _session(h, run, files, c, commit, until, env) -> tuple[dict, dict]:
     return said, got
 
 
-def _check(h, run, v, files, c, until, env) -> dict:
+def _check(h, run, v, files, c, until, host, env) -> dict:
     """What one check says, with its evidence. The raw report is not kept, only how long it is and its digest: there can be anything in it. A picture is, if it is one."""
     adapter, plan, ran, got = checks.ADAPTERS[c["adapter"]], v["manifest"], [], {}
     for at in adapter.at:
-        said, its = _session(h, run, files, c, plan["base_sha"] if at == "base" else plan["head_sha"], until, env)
+        said, its = _session(h, run, v, files, c, plan["base_sha"] if at == "base" else plan["head_sha"], until, host, env)
         ran.append(said)
         got |= its if len(adapter.at) == 1 else {f"{'before' if at == 'base' else 'after'}.png": data for data in its.values()}
     ends = [s["exit"] if s["why"] == "exited" else None for s in ran]
@@ -274,20 +291,19 @@ def verify(h, run_id, number, env) -> tuple[str, dict]:
     def refuse(following):
         if following != "verify":
             raise registry.Conflict(f"what comes next of {run_id} is {following or 'nothing'}, and not to verify it")
-    if (its := runner()) is None:
-        raise NotSetUp("this host has nothing to run checks with; the owner has to set it up (spec §17)")
+    host = _host(env)
     refuse(resume.resume(h, run_id, env)["next"])
     files = attempts._place(h, run_id)
     for d in (files.parent.parent, files.parent, files, files / "evidence"):
         statefiles.directory(d)
     files = files / f"verification-{number}"
-    attempts._space(h, its)
+    attempts._space(h, host[0])
     attempts._room(h, run_id, env)
     commit = checkpoints.going_on(h, run_id, env)
     run = h.run(run_id)
     proof = checkpoints.observed(h, run, env)
     refuse(stage(h, run, attempts.of(h.store.db, run_id), proof, env)[1])
-    plan = manifest(h, run, proof, env)
+    plan = manifest(h, run, proof, host)
     supervisor.write(f"{files}.processes", supervisor.nobody(attempts._mark(run_id, files.name)))  # before it is recorded: when that is there and this is not, somebody took it away
     with h.as_found():
         h.at_work(run_id)
@@ -297,9 +313,10 @@ def verify(h, run_id, number, env) -> tuple[str, dict]:
             journal.moved(h.store, run, "VERIFYING", f"verification {number} began", f"verification-{number}")
     v, until = of(h.store.db, run_id)[-1], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
     try:
-        done = [_check(h, run, v, files, c, until, env) for c in plan["checks"]]
+        done = [_check(h, run, v, files, c, until, host, env) for c in plan["checks"]]
         now = checkpoints.observed(h, run, env)
-        _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if policy.digest(manifest(h, run, now, env)) == v["manifest_hash"] else MOVED, now)
+        same = policy.digest(manifest(h, run, now, _host(env))) == v["manifest_hash"] and whole(h.store, run, {**v, "end": {"checks": done}})
+        _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
     finally:
         settle(h, run_id)
     return "ended", of(h.store.db, run_id)[-1]

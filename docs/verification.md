@@ -34,8 +34,8 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 | Adapter | `PASS` | `FAIL` | `SKIPPED` | `UNKNOWN` |
 |---|---|---|---|---|
 | `command` | it ended with 0 | with 1 to 125 | | with anything else |
-| `tests`: a JUnit report in `{evidence}/report.xml`, which nearly every test program can write | at least one test, and all passed | one failed or had an error, also if the program ended with 0 | one was skipped, and none failed | no report, one that cannot be read, no test in it, a program that ended with an error although no test failed, or a test that passed only when it was tried again |
-| `pictures`: `{evidence}/picture.png`, taken once at the commit that the work began with and once at the one that is verified | there are both | | | there are not |
+| `tests`: a JUnit report in `{evidence}/report.xml`, which nearly every test program can write | at least one test, and all passed | one failed or had an error, also if the program ended with 0 | one was skipped, and none failed | no report, one that cannot be read or says that there were more tests than it shows, no test in it, a program that ended with an error although no test failed, or a test that passed only when it was tried again |
+| `pictures`: `{evidence}/picture.png`, taken once at the commit that the work began with and once at the one that is verified | there are both, and each is a whole PNG | | | not so |
 
 For all of them: whatever did not end by itself is `UNKNOWN`. Its time was over, it printed more than 8 MiB, the disk was getting full, something ended it, it could not be started, or nobody saw it end.
 
@@ -65,9 +65,10 @@ These are words of `gate_status` in the v1 contracts, and only `pass` counts as 
 **A commit, in a copy that has nothing else.** Each check gets a new directory next to the worktree with the files of the commit, and after it that is deleted. So nothing that only this worktree has helps: no file that git ignores (`node_modules`, `.env`, a build of before), nothing that is not committed, no `.git`, and nothing that another check left.
 A check that needs dependencies has to install them itself.
 
-- **The copy is what the commit names.** A worker writes the `.git` of its worktree, so every file, every directory and the commit itself are compared with their digests. If one is something else, nothing is started.
+- **The copy is what the commit names,** as git checks it out: by the rules for line ends that are in its own `.gitattributes`, and by no others. A worker writes the `.git` of its worktree, so git works in a repository of the core that only reads the objects of the other one, and every file, every directory and the
+  commit itself are compared with their digests. If one is something else, or the settings of the worktree are not those that it was made with, nothing is started.
 - Nothing in the worktree changes, not even the date of a file.
-- A tree can name one large file any number of times. How much a copy takes is worked out before it is written.
+- A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed.
 - A submodule is an empty directory in it, as in the worktree.
 
 **Work that is not committed gets a diagnosis.** The same checks run in a copy of the files that are there, and the matrix is as useful to a person. But its status is never `pass`, its `head_sha` is `null`, it has no checkpoint and no phase, and what comes next is a person. No SHA is invented for it.
@@ -85,7 +86,7 @@ What the answer depends on, and nothing else. It is written down before anything
 | `base_sha`, `head_sha`, `checkpoint_id`, `fingerprint` | the commits, the `IMPLEMENTED` checkpoint and the digest of the worktree that goes with it ([checkpoints.md](checkpoints.md#what-is-in-it)) |
 | `configuration` | `effective_config_hash`, `policy_hash`, `skills_hash` (of the [skills](skills.md) in it, or `null`), and `revision`: one that was changed and changed back has the same hashes, and is another one |
 | `criteria`, `shown_by`, `checks` | what is asked, and how |
-| `programs`, `environment`, `wrapper` | the SHA-256 of each program, of the environment that the host gives, and of `HEAVY_WRAPPER` |
+| `programs`, `environment`, `wrapper` | the SHA-256 of each program, of the environment that the host gives, and of `HEAVY_WRAPPER`. The host is asked once, and that is used until the end; the programs are compared again right before each start |
 | `rules` | the version of how a result is read and summed up |
 
 It is internal to the core. `schemas/v1` has no contract for it, and did not change.
@@ -99,7 +100,7 @@ In `$GREENLIGHT_HOME/artifacts/<project_id>/<run_id>/evidence/`, each file under
 | Kind | What is in it |
 |---|---|
 | `result`, one for each check | whose it is (project, run, verification, manifest, check), the result, counts, how each start of it ended and how long it took, how much it printed, the digest and the size of its report, and its pictures by their digests |
-| `before`, `after` | a picture, only if it is a whole PNG |
+| `before`, `after` | a picture, only if it is a whole PNG and not larger than about 8000 by 8000 points |
 
 **Not kept:** what a check printed, the text of its report with the names of its tests and their messages, the environment. Each of them can have a secret in it. So the reason for a failure is found by running the check, not in the evidence. In the Journal there are only numbers and known words.
 
@@ -123,7 +124,8 @@ The result names whose it is, so the evidence of another verification, run or pr
 | it failed | `VERIFYING` | `person` |
 | it gave no answer, or something was skipped | `VERIFYING` | `verify` again, up to `limits.max_attempts` times in all, and then `person` |
 | it was a diagnosis | `IMPLEMENTED` | `person` |
-| it does not hold any more | `IMPLEMENTED` | `verify` |
+| it does not hold any more, because its evidence is not what it was | `IMPLEMENTED` | `verify`, as often in all as said above, and then `person` |
+| it does not hold any more, because something else that it depends on is another one | `IMPLEMENTED` | `verify`: that is another question |
 | the work was changed | `IMPLEMENTING` | `implement` |
 
 - **A failure is an answer.** The same is not asked again until it passes. Another commit, configuration or program is another question.
@@ -136,7 +138,7 @@ A check runs as a session of B3 does ([providers.md](providers.md)): the same su
 
 If whoever verifies is gone, the supervisor ends the check. The next one who holds the project writes down that it gave no answer, deletes the copy and can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
 
-If something that it depends on is changed while it runs, what passed is `inconclusive`. What failed did fail.
+If something that it depends on is changed while it runs, or evidence is gone before it ends, what passed is `inconclusive`. What failed did fail. No check begins when the time is over.
 
 ## What a host has to have
 
