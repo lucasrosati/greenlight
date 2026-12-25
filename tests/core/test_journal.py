@@ -238,6 +238,7 @@ class Told(Story):
     def test_a_run_that_ends_well(self):
         first = self.last()
         with self.only("web"), self.working() as (h, run_id, _):
+            self.assertEqual(self.phases(after=first), [("READY", "CLAIMED", "it was claimed"), ("CLAIMED", "IMPLEMENTING", "its worktree is ready")])  # already now, and not only when an attempt begins
             end = self.implement(h, run_id)["end"]
             h.beat(run_id)
             h.release(run_id, "finished")
