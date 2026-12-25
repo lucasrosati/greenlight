@@ -212,7 +212,7 @@ the work is taken, together with the other requirements.
 
 `bootstrap_operations` and `bootstrap_events`, append-only tables of `greenlight.db`, hold each operation with its whole plan, and
 each step. The text of your files is not stored, with one exception: when an older Greenlight block is replaced, that block, so
-that it can be put back. The tables serve recovery only. They are not the Event Journal (spec §8), which starts in B5.
+that it can be put back. The tables serve recovery only. They are not the [Event Journal](journal.md), which tells of each revision that an operation makes.
 
 ## Limits
 

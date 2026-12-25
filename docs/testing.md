@@ -72,11 +72,29 @@ belongs to the test; every order of up to five events; and the whole way from th
 `test_providers.py` covers [providers.md](providers.md). In the place of a provider there is a small program that carries out its prompt, so each test says what it does and answers. The processes are real: some do not want to end, leave their session or lose their
 parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
 `test_checkpoints.py` covers [checkpoints.md](checkpoints.md) with the same repositories and provider: every field of a checkpoint, every kind of change in a worktree, some thirty ways in which what is recorded can contradict itself, each step that can come next, and the core killed or without a disk before and after each write while a run is resumed.
+`test_journal.py` covers [journal.md](journal.md): what every operation writes and that both are there or neither, ids, the same event twice, many processes at once, what cannot get into an event, and what a damaged one hides.
+`test_dashboard.py` covers the server of [dashboard.md](dashboard.md), always as another process that the command started: who gets an answer, that nothing changes whatever is asked, each filter, what is unknown or damaged, and a stream that is lost again and again while somebody writes and the server is started anew.
+`dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
 PYTHONPATH=core:tests/core python3 -W error::ResourceWarning -m unittest discover -s tests/core -t tests/core
 ```
+
+### The dashboard in a browser
+
+`dashboard/tests/` has the browser tests of the pages, with `@playwright/test`, the only dependency there is, pinned in `dashboard/` and used by nothing else ([ADR-0004](adr/0004-control-center-local-read-only.md)):
+
+```bash
+cd dashboard
+npm ci && npx playwright install chromium     # once
+npm test                                      # one worker: there is one synthetic demo, and the tests follow each other
+PICTURES=../docs/images npx playwright test --workers=1 pictures   # new pictures for docs/dashboard.md
+```
+
+They go through the pages with the mouse and the keyboard, use every filter, look at seven widths from 320 to 1920 pixels in light and dark, watch a run happen, stop the server and start it again, hide the page, and put another registry in the place of the one that is shown. Every test fails if the page asks another address, asks with anything but GET, or the browser complains.
+
+**CI does not run them.** That would be another check, and a change of the workflow (#54 was not to change it). Spec §15 wants them there, so it is for a ticket of its own. Until then, whoever changes `dashboard/`, `views.py` or `dashboard.py` runs them. What the server promises is tested in CI without a browser.
 
 ### The computer that runs the tests
 
@@ -169,7 +187,7 @@ core-macos (3)
 core-macos (4)
 ```
 
-- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 993 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1057 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -180,8 +198,8 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
-| 1 | `test_providers` (317 s), `test_integrity` (59) | 154 | about 376 s |
-| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 260 | about 377 s |
+| 1 | `test_providers` (317 s), `test_integrity` (59), `test_dashboard`, `test_journal` (new in #54) | 216 | about 376 s without the new ones |
+| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 262 | about 377 s |
 | 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), and `test_canon`, `test_discover` (1 together) | 308 | about 377 s |
 | 4 | `test_tickets` (93 s), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 271 | about 377 s |
 

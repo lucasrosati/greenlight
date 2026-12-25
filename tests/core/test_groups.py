@@ -177,7 +177,7 @@ class Harmless(unittest.TestCase):
     def code(*names):
         """{path: text} of the programs of these directories, and not of what is written about them."""
         found = (p for n in names for p in ([ROOT / n] if (ROOT / n).is_file() else (ROOT / n).rglob("*")))
-        return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found if p.is_file() and "__pycache__" not in p.parts and p.suffix in ("", ".py", ".sh", ".yml") and p.name != "test_groups.py"}
+        return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found if p.is_file() and "__pycache__" not in p.parts and p.suffix in ("", ".py", ".sh", ".yml", ".js") and p.name != "test_groups.py"}
 
     def test_no_file_of_a_test_gets_large(self):
         """The kernel keeps to it, also for everything that a test starts, and whatever is taken out of the core."""
@@ -262,7 +262,7 @@ class Harmless(unittest.TestCase):
 
     def test_nothing_writes_without_end(self):
         """What a test takes from an endless source has an end of its own: the limit that it tests can be missing."""
-        for name, text in self.code("tests", "examples").items():
+        for name, text in self.code("tests", "examples", "dashboard/tests", "dashboard/ui").items():
             for line in text.splitlines():
                 with self.subTest(name, line=line.strip()[:120]):
                     self.assertNotRegex(line, r"\byes\b(?!( '')? \| head -c \d)(?=( '')?\s*[|>;&])|/dev/u?random")
@@ -272,7 +272,7 @@ class Harmless(unittest.TestCase):
 
     def test_nobody_is_ended_by_name(self):
         """A name, a pattern or everybody are of others too. The core ends one process at a time, in one place, which looks at who it is."""
-        code = self.code("core", "bin", "lib", "scripts", "tests", "examples", "greenlight.sh", ".github")
+        code = self.code("core", "bin", "lib", "scripts", "tests", "examples", "greenlight.sh", ".github", "dashboard/tests", "dashboard/ui", "dashboard/playwright.config.js")
         self.assertIn("core/greenlight_core/supervisor.py", code)
         for name, text in code.items():
             for n, line in enumerate(text.splitlines(), 1):

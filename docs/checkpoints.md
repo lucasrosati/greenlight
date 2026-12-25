@@ -35,7 +35,7 @@ It is not a git commit either. Nothing is committed, staged, stashed or reset fo
 - The other classifications of the contract belong to steps that do not exist yet. One that says `VERIFIED` or `MERGED` is refused, whoever wrote it.
 - The same fact has one checkpoint: its `idempotency_key` names the attempt or the event of the claim. To write it again changes nothing.
 
-Each has its `checkpoint.written` event, as §9.2 wants. That is the only kind in the table `events` until the [Event Journal](spec/v1.md#8-event-journal) (B5).
+Each has its `checkpoint.written` event, as §9.2 wants, among the other events of the run in the [Event Journal](journal.md).
 
 ## What is in it
 
@@ -55,7 +55,7 @@ No name and no content of a file, no prompt, nothing that a provider printed and
 
 ## Reading them
 
-All checkpoints of a run are read together, and used only if everything adds up: the contract, the chain (each names the one before it), the event of each, the claim with its approvals, and the fact that it is about. An attempt that implemented the ticket has to have one. If anything does not add up, **none is used, also no older one**, and a person has to look.
+All checkpoints of a run are read together, and used only if everything adds up: the contract, the chain (each names the one before it), the event of each, the claim with its approvals, the fact that it is about, the attempts that had ended by then, and the commit of the ledger where the approvals were found: the one of the last of those attempts, or of the claim if there was none. An attempt that implemented the ticket has to have one. If anything does not add up, **none is used, also no older one**, and a person has to look.
 
 ## How a run goes on
 
@@ -80,7 +80,7 @@ All checkpoints of a run are read together, and used only if everything adds up:
 
 - **Nothing is done twice.** While the work is as its checkpoint says, another attempt is refused, also if it is asked for directly.
 - **A stale checkpoint proves nothing.** If anybody changed the work after it was written down, the implementation is that step again, as §9.4 says. What they changed stays, and the next attempt finds it there.
-- There are no effects outside of the host yet (branches, pull requests, comments). Their intent and confirmation come with the Journal, and `effects` is empty until then.
+- There are no effects outside of the host yet (branches, pull requests, comments). The first ticket that has one writes its intent and its confirmation in the Journal, and `effects` is empty until then.
 
 ## Limits
 

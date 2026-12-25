@@ -97,7 +97,7 @@ jobs:
         group: [1, 2, 3, 4]
         include:
           - group: 1
-            modules: test_integrity test_providers
+            modules: test_dashboard test_integrity test_journal test_providers
           - group: 2
             modules: test_checkpoints test_doctor test_executables test_groups test_lifecycle test_policy test_registry_cli test_schema
           - group: 3

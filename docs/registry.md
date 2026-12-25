@@ -159,7 +159,7 @@ Limits:
 - There is no command to `READY`. The store refuses it, and a `CHECK` constraint forbids it in the database.
 - `doctor` never unblocks a project, so it blocks only on a proof. Unblocking needs an explicit operator decision, which is not available in P1.
 - History is append-only (`project_revisions`, protected by triggers), and projects are never deleted.
-- Journal events start with the Event Journal (B5).
+- Each revision has its event in the [Event Journal](journal.md), in the same transaction.
 
 ### What `doctor` records
 
@@ -234,7 +234,7 @@ of their repository, not by separate files. What is done to one project does not
 - **The place for an implementation.** One run at a time is at work on the host, whatever its project. One that was interrupted gives it back as soon as it is [reconciled](leases.md#after-an-interruption).
   A claim that has to wait says only that another run is at work, not whose it is.
 - **How far the ledger of approvals has been seen.** A commit of it that a run of one project was given is one that this host has seen, for all of them.
-- **The database file.** The first command of a newer Greenlight that opens it adds the tables that are missing, and changes no row. Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
+- **The database file.** The first command of a newer Greenlight that opens it adds the tables that are missing and a name for its [Journal](journal.md), and changes no row. Writes wait for each other for some milliseconds. Each wait, for the lock that opens the Registry, for
   the project and for each write, is of up to about 15 seconds; then the command fails, and never leaves half a write.
 
 **Projects without a remote** are weaker here. Their identity is `provisional` (spec §4): the path and the alias, and nothing in the repository itself. If you move one away
@@ -287,7 +287,7 @@ A program that runs as the same user can still write to the database or to any c
   go undetected: one made after that re-check and before the insert, and one made and undone
   before the re-check (git opens the checkout by path). Write access to an authorized root is
   trusted (spec §12: the worker's local reach is an open autonomy precondition).
-- Contract note for the Event Journal (B5): `event.schema.json` rejects credential-like payload keys
+- Contract note for the [Event Journal](journal.md): `event.schema.json` rejects credential-like payload keys
   with an ECMA-262 pattern anchored by `$`. It therefore does not reject a key such as `"token\n"`,
   which ECMA-262 and this validator agree on. The Journal writer must reject keys with control
   characters. Tightening the pattern is a contract change (v2).
