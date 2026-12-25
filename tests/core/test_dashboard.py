@@ -663,7 +663,8 @@ class Stream(Served):
                 s.sendall(f"GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n".encode())
                 got = b""
                 while b"event: hello" not in got:
-                    got += s.recv(65536)
+                    self.assertTrue(more := s.recv(65536), got)
+                    got += more
                 breaks()
                 while more := s.recv(65536):
                     got += more
