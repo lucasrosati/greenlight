@@ -47,11 +47,11 @@ PAYLOADS = {
 }
 _FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|found|IMPLEMENTED|VERIFIED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
-HOLDS, OVER = "its verification holds", "its verification does not hold any more"
+OF_THIS, OVER = "there is a verification of exactly this", "its verification does not count any more"  # whatever it said
 # {(from, to): its reasons}. These are all that there can be, as in spec §7. Back it goes only because the work was changed, and nothing leads out of an end
 TRANSITIONS = {phases: re.compile(reasons) for phases, reasons in {
     ("READY", "CLAIMED"): "it was claimed", ("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTING", "IMPLEMENTING"): r"attempt \d+ began", ("IMPLEMENTING", "IMPLEMENTED"): rf"attempt \d+ implemented it|{RESTORED}",
-    ("IMPLEMENTED", "VERIFYING"): rf"verification \d+ began|{HOLDS}", ("VERIFYING", "VERIFYING"): r"verification \d+ began", ("VERIFYING", "IMPLEMENTED"): OVER, ("VERIFYING", "IMPLEMENTING"): CHANGED,
+    ("IMPLEMENTED", "VERIFYING"): rf"verification \d+ began|{OF_THIS}", ("VERIFYING", "VERIFYING"): r"verification \d+ began", ("VERIFYING", "IMPLEMENTED"): OVER, ("VERIFYING", "IMPLEMENTING"): CHANGED,
     ("IMPLEMENTED", "IMPLEMENTING"): CHANGED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): RESTORED,
     **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "FAILED")), "an approval of the claim could not be used")}.items()}
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}

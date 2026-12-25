@@ -7,6 +7,7 @@ This part only judges: it has an exit, a report or a picture, and says one of fo
 """
 from __future__ import annotations
 
+import re
 import struct
 import typing
 import zlib
@@ -87,26 +88,29 @@ def _tests(exit_, files):
 _DEPTHS = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)), 4: (2, (8, 16)), 6: (4, (8, 16))}  # {how a PNG has its colours: (numbers for each point, bits that each can have)}
 
 
+_PARTS = re.compile(rb"IHDR([a-z]...)*(PLTE([a-z]...)*)?(IDAT)+([a-z]...)*IEND", re.DOTALL)  # and what nobody has to know, with a small letter
+
+
 def _size(data) -> list | None:
     """[width, height] of a PNG, only if it is whole: each part has its checksum, and every line of the picture is there. None is taken that is made to appear bit by bit (interlaced): no program makes those of a screen."""
     try:
-        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
             return None
         width, height, depth, colour, *methods = struct.unpack(">IIBBBBB", data[16:29])
         numbers, depths = _DEPTHS[colour]
         line, kinds, at, inflate, there = 1 + (width * depth * numbers + 7) // 8, [], 8, zlib.decompressobj(), 0
-        while b"IEND" not in kinds:
+        while kinds[-1:] != [b"IEND"]:
             size, kind = struct.unpack(">I4s", data[at:at + 8])
             body, at = data[at + 8:at + 8 + size], at + 12 + size
             kinds.append(kind)
-            if data[at - 4:at] != struct.pack(">I", zlib.crc32(kind + body)):
+            if data[at - 4:at] != struct.pack(">I", zlib.crc32(kind + body)) or not {b"IHDR": size == 13, b"PLTE": size in range(3, 769, 3), b"IEND": size == 0}.get(kind, True):
                 return None
             while kind == b"IDAT" and body:  # a little at a time: a small file can have any number of bytes in it
                 part, body = inflate.decompress(body, 1 << 20), inflate.unconsumed_tail
                 if there + len(part) > LARGEST or max(part[-there % line::line], default=0) > 4:  # how each line is written
                     return None
                 there += len(part)
-        good = min(width, height) > 0 and depth in depths and methods == [0, 0, 0] and (colour != 3 or b"PLTE" in kinds) and at == len(data) and inflate.eof and there == height * line
+        good = min(width, height) > 0 and depth in depths and methods == [0, 0, 0] and (colour != 3 or b"PLTE" in kinds) and _PARTS.fullmatch(b"".join(kinds)) and at == len(data) and inflate.eof and there == height * line
         return [width, height] if good else None
     except (LookupError, struct.error, zlib.error):
         return None

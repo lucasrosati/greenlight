@@ -372,7 +372,7 @@ def copy(h, run, commit, env) -> pathlib.Path:
     """A new directory next to the worktree of a run, with the files of a commit in its `copy`, or, without a commit, with those that are in the worktree now and that git does not ignore. Nothing in the
     worktree changes, and nothing that is only there gets in: no other file, no hook and no setting. It is for whoever asked to delete it.
 
-    A copy of a commit is what git checks out of it, by the .gitattributes that are in it. What a worker wrote in its .git has no say: the commit is fetched into a repository of the core, for which git works out
+    A copy of a commit has its files as git stores them, with the ends of lines that its own .gitattributes ask for. What a worker wrote in its .git has no say: the commit is fetched into a repository of the core, for which git works out
     the digest of everything that it gets, and what is not there under its own digest is not there.
     """
     where = path(h.store, run)
@@ -392,6 +392,9 @@ def copy(h, run, commit, env) -> pathlib.Path:
         head = commit or _git(h, where, ["rev-parse", "--verify", "HEAD^{commit}"], env).decode().strip()
         if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(head) == 64 else 'sha1'}", str(own)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
             raise gitio.GitError("git init failed")
+        os.mkdir(own / ".git" / "info")
+        (own / ".git" / "info" / "attributes").write_text("* -ident !working-tree-encoding\n")  # these come before those of the commit. What else git can put into a file makes it any number of times as large
+        room(st.st_size for st in map(os.lstat, (os.path.join(at, n) for at, _, names in os.walk(where / ".git") for n in names)))  # no more than this can be fetched
         git(["-c", "protocol.version=2", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", where.as_uri(), head], GIT_ALLOW_PROTOCOL="file")
         listed = _git(h, own, ["ls-tree", "-r", "-l", "-z", head], env, LISTING, new).split(b"\0")[:-1]  # a tree can name one file any number of times: before anything of it is written, it is known how much that is
         room(int(size) for size in (e.partition(b"\t")[0].rpartition(b" ")[2] for e in listed) if size.isdigit())  # a submodule has none
@@ -400,9 +403,12 @@ def copy(h, run, commit, env) -> pathlib.Path:
             room(2 * os.lstat(os.path.join(at, n)).st_size for at, _, names in os.walk(where) if not f"{at}/".startswith(f"{where}/.git/") for n in names)  # as an object, and as a file
             git(["add", "--all"], where)
         git(["checkout-index", "--all", f"--prefix={new}/copy/"])
-        discard(own)
         for d in ("copy", "evidence"):
             statefiles.directory(new / d)
+        named = {e.partition(b"\t")[2] for e in git(["ls-files", "--stage", "-z"]).split(b"\0")[:-1] if not e.startswith(b"160000 ")}
+        if named != {name for name, (mode, *_) in _inventory(new / "copy", inside=False).items() if not stat.S_ISDIR(mode)}:
+            raise WorktreeError("this disk takes two names in it for the same")  # `a/x` and `A/y`
+        discard(own)
         return new
     except WorktreeError:
         discard(new)

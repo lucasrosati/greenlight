@@ -60,8 +60,8 @@ def _host(env) -> tuple[Runner, list]:
 
 def _programs(todo, host) -> dict:
     """What would run now."""
-    its, wrapper = host
-    return {"programs": {n: _digest(executables.given(n, its.programs[n])) for n in sorted({c["argv"][0] for c in todo})}, "wrapper": {"argv": policy.digest(wrapper), "program": _digest(executables.given("HEAVY_WRAPPER", wrapper[0]))} if wrapper else None}
+    its, wrapper = host  # a program can be another one under another name, so where it is counts too
+    return {"programs": {n: policy.digest([its.programs[n], _digest(executables.given(n, its.programs[n]))]) for n in sorted({c["argv"][0] for c in todo})}, "wrapper": {"argv": policy.digest(wrapper), "program": _digest(executables.given("HEAVY_WRAPPER", wrapper[0]))} if wrapper else None}
 
 
 def _configuration(h) -> tuple[dict, dict]:
@@ -121,15 +121,36 @@ def of(conn, run_id) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------ evidence
-def _where(store, run):
-    return store.path.parent / "artifacts" / run["project_id"] / run["run_id"] / "evidence"
+def _inside(where, name) -> int:
+    """A directory in another one. No link is followed on the way: it could lead out of it."""
+    fd = os.open(where, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in name.split("/") if name != "." else ():
+            its = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = its
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def _evidence(store, run):
+    """The directory where the evidence of a run is kept."""
+    fd = _inside(store.path.parent, f"artifacts/{run['project_id']}/{run['run_id']}/evidence")
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _taken(where, name, most) -> bytes | None:
     """A file of an open directory, if it is one and not larger than that. No link is followed."""
     try:
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=where), "rb") as f:
-            data = f.read(most + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+            its = os.fstat(f.fileno())
+            data = f.read(most + 1) if stat.S_ISREG(its.st_mode) and its.st_nlink == 1 else None  # with another name it is of somebody else
     except OSError as e:
         if statefiles.of_the_computer(e):
             raise worktrees.Unavailable("evidence cannot be read now: it can be asked again") from None
@@ -143,8 +164,13 @@ def _named(data) -> str:
 
 def _there(store, run, entry) -> bytes | None:
     """What is kept under a name, only if it is that."""
-    with worktrees._held(_where(store, run)) as where:
-        data = _taken(where, entry["sha256"].removeprefix("sha256:"), entry["bytes"])
+    try:
+        with _evidence(store, run) as where:
+            data = _taken(where, entry["sha256"].removeprefix("sha256:"), entry["bytes"])
+    except OSError as e:
+        if statefiles.of_the_computer(e):
+            raise worktrees.Unavailable("evidence cannot be read now: it can be asked again") from None
+        return None
     return data if data is not None and (len(data), _named(data)) == (entry["bytes"], entry["sha256"]) else None
 
 
@@ -153,7 +179,7 @@ def _keep(store, run, kind, commit, data) -> dict:
     entry = {"kind": kind, "commit": commit, "sha256": _named(data), "bytes": len(data)}
     if _there(store, run, entry) is None:
         name = entry["sha256"].removeprefix("sha256:")
-        with worktrees._held(_where(store, run)) as where:
+        with _evidence(store, run) as where:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(f"{name}.new", dir_fd=where)
             with open(f"{name}.new", "xb", opener=lambda p, flags: os.open(p, flags, 0o600, dir_fd=where)) as f:
@@ -176,7 +202,7 @@ def _record(store, run, v, c) -> dict | None:
         return said if good and all(_there(store, run, e) is not None for e in more) else None
     except worktrees.Unavailable:
         raise
-    except (LookupError, TypeError, ValueError, AttributeError):  # also that there is no such directory any more
+    except (LookupError, TypeError, ValueError, AttributeError):
         return None
 
 
@@ -213,20 +239,6 @@ def _following(h, run, made, plan) -> tuple[str, str, int | None, str | None]:
 
 
 # ------------------------------------------------------------------------------------------ one check
-def _inside(copied, name) -> int:
-    """The directory of a copy that a check is started in. No link is followed: it could lead out of it."""
-    fd = os.open(copied, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for part in name.split("/") if name != "." else ():
-            its = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = its
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 _WHY = {**{why: said for why, (_, said) in attempts._ENDS.items()}, "not-started": "the directory that it starts in is not there", "gone": GONE, "replaced": MOVED}
 REASONS = checks.REASONS | set(_WHY.values())
 
@@ -322,15 +334,16 @@ def verify(h, run_id, number, env) -> tuple[str, dict]:
         h.store.db.execute("INSERT INTO verifications VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, files.name, policy.digest(plan), strictjson.dumps(plan), commit, ids.now()))
         if plan["head_sha"]:
             journal.moved(h.store, run, "VERIFYING", f"verification {number} began", f"verification-{number}")
-    v, until = of(h.store.db, run_id)[-1], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
+    v, done, until = of(h.store.db, run_id)[-1], [], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
     try:
-        done = [_check(h, run, v, files, c, until, host, env) for c in plan["checks"]]
-        done = [c if c["result"] == checks.FAIL or _record(h.store, run, v, c) else {**c, "result": checks.UNKNOWN, "reason": MOVED, "evidence": []} for c in done]  # another check could have taken it away
+        for c in plan["checks"]:
+            done.append(_check(h, run, v, files, c, until, host, env))
+        found = [c if c["result"] == checks.FAIL or _record(h.store, run, v, c) else {**c, "result": checks.UNKNOWN, "reason": MOVED, "evidence": []} for c in done]  # another check could have taken it away
         now = checkpoints.observed(h, run, env)
         same = policy.digest(manifest(h, run, now, _host(env))) == v["manifest_hash"]
-        _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
+        _end(h, run_id, v, found, LOOSE if plan["head_sha"] is None else "" if same else MOVED, now)
     finally:
-        settle(h, run_id)
+        settle(h, run_id, done)
     return "ended", of(h.store.db, run_id)[-1]
 
 
@@ -352,11 +365,12 @@ def _end(h, run_id, v, done, reason, proof=None):
             checkpoints.write(h, run, attempts.of(h.store.db, run_id), "VERIFIED", number, "VERIFYING", proof, ran)
 
 
-def settle(h, run_id):
-    """Write down that the last verification of a run ended without an answer, if it has no end: whoever made it is gone, or failed. Refused until it is proved, or confirmed, that nothing is left of what it started."""
+def settle(h, run_id, done=()):
+    """Write down that the last verification of a run ended before all of it was done, if it has no end: whoever made it is gone, or failed. Then it has no answer, but if one of the checks that were `done` failed:
+    that is one, whatever happened afterwards. Refused until it is proved, or confirmed, that nothing is left of what it started."""
     made = of(h.store.db, run_id)
     if not made or made[-1]["end"]:
         return
     h.quiet(run_id)
     worktrees.discard_all(h, h.run(run_id))
-    _end(h, run_id, made[-1], [{"id": c["id"], "adapter": c["adapter"], "result": checks.UNKNOWN, "reason": GONE, "evidence": []} for c in made[-1]["manifest"]["checks"]], GONE)
+    _end(h, run_id, made[-1], [*done, *({"id": c["id"], "adapter": c["adapter"], "result": checks.UNKNOWN, "reason": GONE, "evidence": []} for c in made[-1]["manifest"]["checks"][len(done):])], GONE)

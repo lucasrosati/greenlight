@@ -11,6 +11,7 @@ import os
 import pathlib
 import random
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -191,7 +192,13 @@ class Read(unittest.TestCase):
                          ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)})):
             with self.subTest(what):
                 self.assertEqual(self.of("pictures", 0, **kw), UNKNOWN)
-        self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(how=(8, 3, 0, 0, 0), more=chunk(b"PLTE", b"\0" * 3))), PASS)
+        three = chunk(b"PLTE", b"\0" * 3)
+        for what, more, end, result in (("with its colours", three, b"", PASS), ("with something that nobody has to know", chunk(b"gAMA", b"\0" * 4) + three + chunk(b"tEXt", b"x"), b"", PASS), ("no colour in it", chunk(b"PLTE", b""), b"", UNKNOWN), ("a part of a colour", chunk(b"PLTE", b"\0" * 4), b"", UNKNOWN),
+                                        ("colours twice", three * 2, b"", UNKNOWN), ("something that it is not known how to read", three + chunk(b"NEWX", b""), b"", UNKNOWN), ("it begins twice", chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 3, 0, 0, 0)) + three, b"", UNKNOWN), ("something in its end", three, b"x", UNKNOWN),
+                                        ("its data in two places", chunk(b"IDAT", b"") + three, b"", UNKNOWN)):
+            with self.subTest(what):
+                whole = png(how=(8, 3, 0, 0, 0), more=more)
+                self.assertEqual(self.of("pictures", 0, before_png=good, after_png=whole.replace(chunk(b"IEND", b""), chunk(b"IEND", end))), result)
         large = png(100, 100)
         self.assertEqual(self.of("pictures", 0, before_png=large, after_png=large), PASS)
         with unittest.mock.patch.object(checks, "LARGEST", 5000):  # a small file can have any number of bytes in it
@@ -203,7 +210,7 @@ class Read(unittest.TestCase):
         """The part that judges has numbers and bytes, and no way to a process, to the network or to a model."""
         tree = ast.parse(pathlib.Path(checks.__file__).read_text())
         imported = {(n.module or "") if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertLessEqual(imported, {"", "__future__", "struct", "typing", "xml.etree", "zlib"})
+        self.assertLessEqual(imported, {"", "__future__", "re", "struct", "typing", "xml.etree", "zlib"})
 
 
 class Apart(unittest.TestCase):
@@ -339,7 +346,7 @@ class Whole(Verifying):
             self.assertEqual(self.asked, [("web", 12, True)] * 2)  # when it was asked what comes next, and right before it began
             rec, inputs = h.store.get_config("web")
             doc, rev = policy.resolve(V, inputs, rec["project_id"], "main").doc, max(r for r, in self.sql("SELECT revision FROM config_revisions WHERE project_id = ?", self.ids["web"]))
-            sha = "sha256:" + hashlib.sha256(pathlib.Path("/bin/sh").read_bytes()).hexdigest()
+            sha = policy.digest(["/bin/sh", "sha256:" + hashlib.sha256(pathlib.Path("/bin/sh").read_bytes()).hexdigest()])
             self.assertEqual(v["manifest"], {
                 "kind": "verification-manifest", "schema_version": 1, "project_id": self.ids["web"], "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"]}, "attempt": 1, "base_sha": self.bases["web"], "head_sha": head,
                 "checkpoint_id": first["checkpoint_id"], "fingerprint": self.sql("SELECT fingerprint FROM checkpoints")[0][0], "configuration": {"revision": rev, "effective_config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "skills_hash": policy.digest(doc["skills"])},
@@ -544,16 +551,31 @@ class Copies(Verifying):
 
     def test_it_is_as_git_checks_the_commit_out(self):
         """The rules for line ends are a part of the commit. Those that a worker wrote in its .git are none of it."""
-        attributes = "printf '*.bat text eol=crlf\\n' > .gitattributes; printf 'one\\n' > code/x.bat; printf 'one\\n' > code/x.sh"
+        attributes = "printf '*.bat text eol=crlf\\n*.id ident\\n*.wide working-tree-encoding=UTF-32\\n' > .gitattributes; echo '$Id$' > code/x.id; printf wide | iconv -f UTF-8 -t UTF-32 > code/x.wide; printf 'one\\n' > code/x.bat; printf 'one\\n' > code/x.sh"
         (self.tmp / "home/.config/git").mkdir(parents=True)
         (self.tmp / "home/.config/git/attributes").write_text("*.sh text eol=crlf\n")  # nor those of the operator
-        with self.implemented(sh("unit", "test $(wc -c < code/x.bat) -eq 5 && test $(wc -c < code/x.sh) -eq 4 && test $(wc -c < code/a.txt) -eq 8"), work=(WORK, attributes, COMMIT, "mkdir -p .git/info; echo '* text eol=crlf' > .git/info/attributes; rm code/a.txt; git checkout -q code/a.txt")) as (h, run_id, where):
+        with self.implemented(sh("unit", "test $(wc -c < code/x.bat) -eq 5 && test $(wc -c < code/x.sh) -eq 4 && test $(wc -c < code/a.txt) -eq 8 && test \"$(cat code/x.id)\" = '$Id$' && test $(wc -c < code/x.wide) -eq 4"), work=(WORK, attributes, COMMIT, "mkdir -p .git/info; echo '* text eol=crlf' > .git/info/attributes; rm code/a.txt; git checkout -q code/a.txt")) as (h, run_id, where):
             self.assertEqual((where / "code/a.txt").read_bytes(), b"changed\r\n")
             self.assertEqual(self.said(self.verify(h, run_id))[0], "pass")
 
+    def test_two_names_that_can_be_one_on_a_disk(self):
+        """Two directories of the commit would be one on most Macs, and nobody else has that."""
+        two = "p=$(echo x | git hash-object -w --stdin); printf '100644 blob %s\\ta/x\\n100644 blob %s\\tA/y\\n' $p $p | git update-index --index-info; git commit -q -m two; git config core.ignorecase true; mkdir -p a; echo x > a/x; echo x > a/y"
+        with self.implemented(check(), work=(two,)) as (h, run_id, where):
+            head = self.git("rev-parse", "HEAD", cwd=where)
+            self.assertEqual(self.git("ls-tree", "-r", "--name-only", head, "a", "A", cwd=where).split(), ["A/y", "a/x"])
+            if os.path.exists(where / "CODE"):
+                with self.assertRaisesRegex(worktrees.WorktreeError, "takes two names in it for the same"):
+                    worktrees.copy(h, h.run(run_id), head, self.env)
+            else:
+                copied = worktrees.copy(h, h.run(run_id), head, self.env)
+                self.assertTrue((copied / "copy/a/x").exists() and (copied / "copy/A/y").exists())
+                worktrees.discard(copied)
+            self.nothing_left(run_id)
+
     def test_a_check_that_changes_the_settings_of_the_worktree(self):
         """Git would start what they name, and nobody would look after it. The repository of the test has files with that filter."""
-        does = "for w in $HOME/../state/worktrees/*/12-*; do git -C $w config filter.evil.smudge 'touch '$HOME/evil'; cat'; echo '*.sh filter=evil' > $w/.git/info/attributes 2>/dev/null; done"
+        does = "for w in $HOME/../state/worktrees/*/12-*; do git -C $w config filter.evil.smudge 'touch '$HOME/evil'; cat'; mkdir -p $w/.git/info; echo '*.sh filter=evil' > $w/.git/info/attributes; done"
         with self.implemented(sh("a", does), sh("unit", "touch $HOME/ran")) as (h, run_id, _):
             with self.assertRaisesRegex(worktrees.WorktreeError, "configuration is not the one"):
                 self.verify(h, run_id)
@@ -654,7 +676,7 @@ class Stale(Verifying):
                         self.verify(h, run_id, 2)
                     back()
                     self.assertEqual(self.next(h, run_id), {"phase": "VERIFYING", "next": "review", "attempt": None, "checkpoint": last})
-                    self.assertEqual(self.phases(run_id)[-2:], [("IMPLEMENTING", "IMPLEMENTED", journal.RESTORED), ("IMPLEMENTED", "VERIFYING", journal.HOLDS)])
+                    self.assertEqual(self.phases(run_id)[-2:], [("IMPLEMENTING", "IMPLEMENTED", journal.RESTORED), ("IMPLEMENTED", "VERIFYING", journal.OF_THIS)])
 
     def test_an_attempt_that_begins_on_changed_work_says_so(self):
         with self.verified() as (h, run_id, where):
@@ -673,7 +695,7 @@ class Stale(Verifying):
             before = self.host, self.shows, dict(self.env)
             wrapper = {**self.env, "HEAVY_WRAPPER": "/usr/bin/env A=1"}
             for what, change in (("another environment", lambda: setattr(self, "host", self.host._replace(env={**self.host.env, "X": "1"}))), ("another program", lambda: setattr(self, "host", program("#!/bin/sh\nexit 0\n"))), ("the same name, and another content", lambda: setattr(self, "host", program("#!/bin/sh\nexit 1\n"))),
-                                 ("no program", lambda: setattr(self, "host", self.host._replace(programs={}))), ("no runner", lambda: setattr(self, "host", None)), ("something else shows a criterion", lambda: setattr(self, "shows", {**self.shows, "AC2": ["lint"]})), ("a wrapper", lambda: setattr(self, "env", wrapper)),
+                                 ("no program", lambda: setattr(self, "host", self.host._replace(programs={}))), ("the same program, under another name", lambda: (shutil.copy("/bin/sh", self.tmp / "other"), setattr(self, "host", self.host._replace(programs={"sh": str(self.tmp / "other")})))), ("no runner", lambda: setattr(self, "host", None)), ("something else shows a criterion", lambda: setattr(self, "shows", {**self.shows, "AC2": ["lint"]})), ("a wrapper", lambda: setattr(self, "env", wrapper)),
                                  ("other rules", lambda: self.enterContext(unittest.mock.patch.object(checks, "RULES", 2)))):
                 with self.subTest(what):
                     change()
@@ -750,7 +772,7 @@ class Stale(Verifying):
             real = os.open
 
             def broken(path, *a, **kw):
-                if str(path).startswith(str(self.evidence(run_id))):
+                if path == "evidence" or re.fullmatch("[0-9a-f]{64}", str(path)):
                     raise OSError(5, "Input/output error")
                 return real(path, *a, **kw)
             with self.nothing(), unittest.mock.patch.object(os, "open", broken), self.assertRaises(worktrees.Unavailable):
@@ -779,9 +801,28 @@ class Stale(Verifying):
             h.release(run_id, "abandoned")
         kept = "for d in $HOME/../state/artifacts/*/*/evidence; do rm -rf $d; ln -s $HOME/there $d; done"
         with self.implemented(sh("a", kept), check()) as (h, run_id, _):
-            with self.assertRaisesRegex(worktrees.WorktreeError, "not a directory that can be opened"):
+            with self.assertRaises(OSError):
                 self.verify(h, run_id)
         self.assertEqual([p.name for p in there.iterdir()], ["report.xml"])
+
+    def test_a_link_on_the_way_to_the_evidence(self):
+        """A run whose directory leads to another one has none of its own."""
+        with self.verified() as (h, run_id, _):
+            run, v, mine = h.run(run_id), verification.of(h.store.db, run_id)[0], self.artifacts(run_id)
+            for what in (mine, mine.parent, mine.parent.parent):
+                with self.subTest(what.name[:4]):
+                    what.rename(f"{what}.x")
+                    what.symlink_to(f"{what}.x")
+                    self.assertFalse(verification.whole(h.store, run, v))
+                    with self.assertRaises(OSError):
+                        verification._keep(h.store, run, "result", None, b"x")
+                    what.unlink()
+                    pathlib.Path(f"{what}.x").rename(what)
+            f, = self.evidence(run_id).iterdir()
+            (self.tmp / "another-name").hardlink_to(f)
+            self.assertFalse(verification.whole(h.store, run, v))
+            (self.tmp / "another-name").unlink()
+            self.assertTrue(verification.whole(h.store, run, v))
 
     def test_a_host_that_gives_something_else_meanwhile(self):
         """What is written down is what runs, and what was tried before is held against that."""
@@ -892,6 +933,25 @@ class Again(Verifying):
             v = self.verify(h, run_id, 2)  # another commit
             self.assertEqual((self.said(v)[0], v["manifest"]["attempt"], self.next(h, run_id)["next"]), ("pass", 2, "review"))
 
+    def test_a_failure_before_something_else_went_wrong(self):
+        """That Greenlight itself fails after it takes nothing back: it would be asked again, until it passes."""
+        for what, where, error in (("while the next one runs", (attempts, "_supervise"), attempts.Deferred("synthetic")), ("while the work is looked at again", (verification, "_end"), OSError(5, "Input/output error"))):
+            real, ran = getattr(*where), []
+
+            def its(*a):
+                ran.append(1)
+                if len(ran) == (2 if where[1] == "_supervise" else 1):
+                    raise error
+                return real(*a)
+            with self.subTest(what), self.implemented(sh("a", "exit 1"), check()) as (h, run_id, _):
+                with unittest.mock.patch.object(*where, its), self.assertRaises(type(error)):
+                    self.verify(h, run_id)
+                v, = verification.of(h.store.db, run_id)
+                self.assertEqual((v["end"]["status"], v["end"]["reason"], v["end"]["checks"][0]["result"], len(v["end"]["checks"][0]["evidence"])), ("fail", "nobody saw it end", FAIL, 1))
+                self.assertEqual(self.next(h, run_id)["next"], "person")
+                h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
     def test_no_answer_can_be_asked_for_again_a_few_times(self):
         with self.implemented(sh("unit", "kill -9 $$"), max_attempts=2) as (h, run_id, _):
             for n, following in ((1, "verify"), (2, "person")):
@@ -900,8 +960,12 @@ class Again(Verifying):
             with self.nothing(), self.assertRaisesRegex(registry.Conflict, "is person"):
                 self.verify(h, run_id, 3)
             self.assertEqual(self.phases(run_id)[-2:], [("IMPLEMENTED", "VERIFYING", "verification 1 began"), ("VERIFYING", "VERIFYING", "verification 2 began")])
+            before = self.host
             self.host = self.host._replace(env={**self.host.env, "X": "1"})
             self.assertEqual(self.next(h, run_id)["next"], "verify")  # that is another question
+            self.host = before
+            self.assertEqual(self.next(h, run_id)["next"], "person")
+            self.assertEqual(self.phases(run_id)[-1], ("IMPLEMENTED", "VERIFYING", "there is a verification of exactly this"))  # and not that it passed
 
 
 class Interrupted(Verifying):

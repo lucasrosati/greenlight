@@ -66,8 +66,9 @@ These are words of `gate_status` in the v1 contracts, and only `pass` counts as 
 **A commit, in a copy that has nothing else.** Each check gets a new directory next to the worktree with the files of the commit, and after it that is deleted. So nothing that only this worktree has helps: no file that git ignores (`node_modules`, `.env`, a build of before), nothing that is not committed, no `.git`, and nothing that another check left.
 A check that needs dependencies has to install them itself.
 
-- **The copy is what the commit names,** as git checks it out: by the rules for line ends that are in its own `.gitattributes`, and by no others. A worker writes the `.git` of its worktree, so the commit is fetched into a repository of the core first, for which git works out the digest of everything that it gets. What is
+- **The copy is what the commit names:** its files as git stores them, with the ends of lines that its own `.gitattributes` ask for. Other conversions (`ident`, `working-tree-encoding`, filters) are not made. A worker writes the `.git` of its worktree, so the commit is fetched into a repository of the core first, for which git works out the digest of everything that it gets. What is
   not there under its own digest is not there, and if the settings of the worktree are not those that it was made with, nothing is started. The attributes of the operator and of the system do not count either.
+- A disk that takes two names of the commit for the same (`a/x` and `A/y` on most Macs) cannot have a copy of it, and there is no answer.
 - Nothing in the worktree changes, not even the date of a file.
 - A tree can name one large file any number of times. How much a copy takes is worked out before it is written, also of work that is not committed: twice its size, because of the ends of lines, and a block for each file.
 - What a check leaves in its copy is deleted with it. If the system does not let Greenlight delete something of it, that stays in `.<ticket>-<run_id>.verifying-…`, and a person can.
@@ -88,7 +89,7 @@ What the answer depends on, and nothing else. It is written down before the firs
 | `base_sha`, `head_sha`, `checkpoint_id`, `fingerprint` | the commits, the `IMPLEMENTED` checkpoint and the digest of the worktree that goes with it ([checkpoints.md](checkpoints.md#what-is-in-it)) |
 | `configuration` | `effective_config_hash`, `policy_hash`, `skills_hash` (of the [skills](skills.md) in it, or `null`), and `revision`: one that was changed and changed back has the same hashes, and is another one |
 | `criteria`, `shown_by`, `checks` | what is asked, and how |
-| `programs`, `environment`, `wrapper` | the SHA-256 of each program, of the environment that the host gives, and of `HEAVY_WRAPPER`. The host is asked once, and that is used until the end; the programs are compared again right before each start |
+| `programs`, `environment`, `wrapper` | the SHA-256 of each program and of where it is, of the environment that the host gives, and of `HEAVY_WRAPPER`. The host is asked once, and that is used until the end; the programs are compared again right before each start |
 | `rules` | the version of how a result is read and summed up |
 
 It is internal to the core. `schemas/v1` has no contract for it, and did not change.
@@ -140,7 +141,7 @@ A check runs as a session of B3 does ([providers.md](providers.md)): the same su
 
 If whoever verifies is gone, the supervisor ends the check. The next one who holds the project writes down that it gave no answer, deletes the copy and can begin again. If it cannot be proved that nothing is left, a person has to look and to confirm it ([leases.md](leases.md)). A run is not closed while a verification has no end.
 
-If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail. No check begins when the time is over.
+If something that it depends on is changed while it runs, what passed is `inconclusive`. If the evidence of a check is gone before the end, that check is `UNKNOWN`. What failed did fail, also if Greenlight itself fails after that. Only if it is killed is what it had seen lost. No check begins when the time is over.
 
 ## What a host has to have
 
@@ -165,10 +166,11 @@ An eval that is deterministic, for example a program with a threshold, can be a 
 ## Limits
 
 - A copy that takes longer to make than a lease lasts (120 s) gives no answer: the holder was late. No attempt can begin in a worktree that takes as long to look at either ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)).
+- A copy is no sandbox. A check can read whatever this account can, also through a link that is in the commit.
 - **The result is as good as the checks.** A worker writes the tests too, and a test can say anything. What it can do is bounded, what it says is not: that is what the reviewer and a person are for.
 - Whoever can write in the database and in the evidence can write a verification that adds up. That is #47 again. It would still give no approval, and nothing goes on because of it.
 - A program is compared by its own file. A script that starts another program, or one that loads libraries, can change without that file. The environment is given by the host, and what is in its directories (a cache in `HOME`) is not compared.
 - No file can be locked against other programs of this user. What is changed in the moment between the last look and the record is found by whoever goes by it next, who looks again ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)).
 - A check that fetches dependencies depends on what is out there. Its lock file is in the commit, and more than that is not proved.
-- A very old commit can have a file mode that git writes differently today. Its copy is refused, and so is one whose names differ only in capital letters on a disk that does not tell them apart.
+- The time of a check is counted from when the supervisor starts it, so the last one can end a moment after the time for all of them.
 - `sha256` repositories have no checkpoint in v1, and so no verification.

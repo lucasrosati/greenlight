@@ -444,7 +444,7 @@ class Phases(Story):
         allowed = {("READY", "CLAIMED", "it was claimed"), ("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "IMPLEMENTING", "attempt 1 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 1 implemented it"),
                    ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED), ("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "FAILED", self.LEFT), ("FAILED", "IMPLEMENTED", self.RESTORED),
                    ("CLAIMED", "BLOCKED", blocked), ("IMPLEMENTING", "BLOCKED", blocked), ("IMPLEMENTED", "BLOCKED", blocked), ("FAILED", "BLOCKED", blocked),
-                   ("IMPLEMENTED", "VERIFYING", "verification 1 began"), ("IMPLEMENTED", "VERIFYING", "its verification holds"), ("VERIFYING", "VERIFYING", "verification 1 began"), ("VERIFYING", "IMPLEMENTED", "its verification does not hold any more"),
+                   ("IMPLEMENTED", "VERIFYING", "verification 1 began"), ("IMPLEMENTED", "VERIFYING", "there is a verification of exactly this"), ("VERIFYING", "VERIFYING", "verification 1 began"), ("VERIFYING", "IMPLEMENTED", "its verification does not count any more"),
                    ("VERIFYING", "IMPLEMENTING", self.CHANGED), ("VERIFYING", "BLOCKED", blocked)}
         self.assertEqual({(a, b) for a, b, _ in allowed}, set(journal.TRANSITIONS))
         with self.at("web") as h:
@@ -698,9 +698,9 @@ class Phases(Story):
 
     def test_only_who_has_proved_it_says_so(self):
         """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
-        said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED|HOLDS|OVER)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
+        said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED|OF_THIS|OVER)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
         self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
-                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 2, "HOLDS": 1, "OVER": 1, "RESTORED": 2, "moved": 1}, "verification.py": {"moved": 1}, "worktrees.py": {"moved": 1}})
+                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 2, "OF_THIS": 1, "OVER": 1, "RESTORED": 2, "moved": 1}, "verification.py": {"moved": 1}, "worktrees.py": {"moved": 1}})
 
     def test_the_approvals_are_asked_for_again_on_the_way_out_of_failed_only(self):
         """Whoever asks can get no answer, and that blocks a run for good."""

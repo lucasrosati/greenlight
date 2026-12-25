@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import attempts, checkpoints, journal, leases, verification, worktrees
 
 _FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED,
-          ("IMPLEMENTED", "VERIFYING"): journal.HOLDS, ("VERIFYING", "IMPLEMENTED"): journal.OVER, ("VERIFYING", "IMPLEMENTING"): journal.CHANGED}
+          ("IMPLEMENTED", "VERIFYING"): journal.OF_THIS, ("VERIFYING", "IMPLEMENTED"): journal.OVER, ("VERIFYING", "IMPLEMENTING"): journal.CHANGED}
 
 
 def _way(last, phase) -> list[str]:
