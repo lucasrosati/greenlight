@@ -358,6 +358,16 @@ class Told(Runs, Events):
                 with self.at("api") as h:
                     h.release(run_id, "abandoned")
 
+    def test_the_last_phase_is_of_its_own_run(self):
+        """An event of one run that was put under another one is not read there, and says nothing of its phase either."""
+        run_id, other = self.crashed_("api"), None
+        self.reconcile()
+        with self.at("web") as h:
+            h.claim(other := ids.new_run_id(), 12)
+            self.sql("DROP TRIGGER events_no_update")
+            self.sql("UPDATE events SET run_id = ? WHERE run_id = ? AND type = 'phase.transition' AND record_json LIKE '%its worktree is ready%'", other, run_id)
+            self.assertEqual((journal.phase_of(h.store.db, other), journal.phase_of(h.store.db, run_id)), ("CLAIMED", "CLAIMED"))
+
     def crashed_(self, alias):
         with self.working(alias) as (_, run_id, _):
             return run_id

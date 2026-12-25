@@ -43,7 +43,6 @@ PAYLOADS = {
                                             **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}),
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-_REPO = re.compile(r"(?:github\.com/[a-z0-9-]+/[a-z0-9._-]+|local/[a-z0-9-]+)(?<!\.git)")  # as in schemas/v1/common.schema.json
 _FACT = re.compile(r"(?:(?:revision|attempt|implemented|found|IMPLEMENTED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
@@ -98,7 +97,7 @@ def _repo(db, project_id) -> str:
             with contextlib.suppress(LookupError, TypeError, ValueError):
                 said.append(strictjson.loads(text)["repo"]["canonical_remote"])
     said += [name for name, in db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,))]
-    names = collections.Counter(name for name in said if isinstance(name, str) and _REPO.fullmatch(name)).most_common(1)
+    names = collections.Counter(name for name in said if isinstance(name, str)).most_common(1)
     if not names:
         raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
     return names[0][0]
@@ -133,13 +132,10 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
 
 def phase_of(db, run_id) -> str | None:
     """The last phase of a run that was recorded, or None: it was claimed before there was a Journal. An event that is damaged says nothing, and stops nobody: a lease has to be let go of whatever became of it."""
-    for text, in db.execute("SELECT record_json FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)):
-        try:
-            e = strictjson.loads(text)
-            if e["type"] == "phase.transition" and not _wrong(e["type"], e["payload_schema"], e["payload"]) and e["phase"] == e["payload"]["to"]:
-                return e["payload"]["to"]
-        except (LookupError, TypeError, ValueError):
-            continue
+    known = {}
+    for row in db.execute(f"SELECT {_ROW} FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)).fetchall():
+        if e := _as_written(db, row, known):
+            return e["phase"]
     return None
 
 
@@ -158,6 +154,25 @@ def name(db) -> str | None:
     return row and row[0]
 
 
+_ROW = "event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json"
+
+
+def _as_written(db, row, known) -> dict | None:
+    """The event of a row, or None if the core would not have written exactly this. `known` keeps what was looked up for the rows before it."""
+    n, project, its_key, kind, its_run, at, text = row
+    try:
+        e, fact = strictjson.loads(text), its_key.removeprefix(key(project, its_run, kind, ""))
+        if project not in known:
+            known[project] = _repo(db, project)
+        if its_run and (project, its_run) not in known:
+            known[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
+        if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact):
+            return None
+        return e if e == event(kind, e["payload"], n, at, project, known[project], fact, its_run and known[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"]) else None
+    except (LookupError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None) -> list[dict]:
     """[{event_id, project_id, event}] in the order of their ids, or the newest first. One that is not exactly what the core would write is damaged: only its number is told, and it hides none of the others."""
     where, args = ["event_id > ?"], [after]
@@ -168,20 +183,11 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
-    out, repos, tickets = [], {}, {}
-    for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
-        n, project, its_key, kind, its_run, at, text = row
-        try:
-            e = strictjson.loads(text)
-            fact = its_key.removeprefix(key(project, its_run, kind, ""))
-            repo = repos[project] if project in repos else repos.setdefault(project, _repo(db, project))
-            if its_run and (project, its_run) not in tickets:
-                tickets[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
-            whole = not validator.errors("event", e) and not _wrong(kind, e["payload_schema"], e["payload"]) and _FACT.fullmatch(fact) \
-                and e == event(kind, e["payload"], n, at, project, repo, fact, its_run and tickets[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])
-        except (LookupError, TypeError, ValueError, AttributeError):
-            whole = False
-        out.append({"event_id": n, "project_id": project, "event": e} if whole else {"event_id": n, "project_id": None, "event": None})
+    out, known = [], {}
+    for row in db.execute(f"SELECT {_ROW} FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
+        e = _as_written(db, row, known)
+        whole = e is not None and not validator.errors("event", e)
+        out.append({"event_id": row[0], "project_id": e["project_id"], "event": e} if whole else {"event_id": row[0], "project_id": None, "event": None})
     return out
 
 
