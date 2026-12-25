@@ -370,8 +370,8 @@ class Told(Runs, Events):
 
     def test_a_damaged_history_keeps_nobody_out(self):
         """Nor if it is the history that is damaged, and the record is not."""
-        for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "a path in it": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE revision = 1",
-                             "a name that no contract allows": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/api.git') WHERE revision = 1", "another name": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
+        for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "a path in all": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE 1", "another name in the last": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 2",
+                             "a name that no contract allows": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/api.git') WHERE 1", "another name": "record_json = replace(record_json, 'github.com/synthetic/api', 'github.com/synthetic/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
             with self.subTest(what):
                 run_id = self.claimed("api")
                 self.sql("DROP TRIGGER project_revisions_no_update")
