@@ -104,7 +104,7 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
     if not db.in_transaction:
         raise RuntimeError("an event is written in the transaction of what it tells of")
     new = event(kind, payload, following(db), at or ids.now(), project_id, _repo(db, project_id), fact, run, phase)
-    wrong = _wrong(kind, new["payload_schema"], payload) or (None if re.fullmatch(r"[!-~]+", fact) else "it does not say which fact it is about")
+    wrong = _wrong(kind, new["payload_schema"], payload)
     if wrong:
         raise ValueError(f"an event {kind if kind in PAYLOADS else 'of another type'} cannot be written: {wrong}")
     there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (new["idempotency_key"],)).fetchone()
@@ -135,12 +135,8 @@ def phase_of(db, run_id) -> str | None:
 
 
 def moved(store, run, to, reason, fact=None):
-    """A run is in another phase now. Without a `fact` of its own this is what was found, and is only written if it is another one than the last."""
-    before = phase_of(store.db, run["run_id"])
-    if fact is None:
-        if before == to:
-            return
-        fact = f"found-{following(store.db)}"
+    """A run is in another phase now, or in the same one anew. Without a `fact` of its own it is what was found when somebody looked."""
+    before, fact = phase_of(store.db, run["run_id"]), fact or f"found-{following(store.db)}"
     append(store, "phase.transition", {"from": before or ("READY" if to == "CLAIMED" else "CLAIMED"), "to": to, "reason": reason}, run["project_id"], fact, run, to)
 
 

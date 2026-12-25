@@ -351,7 +351,12 @@ class Door(Served):
                 self.assertEqual({k: h[k] for k in dashboard._HEADERS}, dashboard._HEADERS)
                 self.assertNotRegex(h["Server"], "Python|[0-9]")
                 self.assertEqual(self.http(where, "HEAD")[1]["Content-Length"], str(len(body)))
-                self.assertEqual(self.http(where, "HEAD")[2], b"")
+                with contextlib.closing(socket.create_connection(("127.0.0.1", self.port), timeout=5)) as s:  # the headers and nothing after them: a client of Python would not say so
+                    s.sendall(f"HEAD {where} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nConnection: close\r\n\r\n".encode())
+                    got = b""
+                    while more := s.recv(65536):
+                        got += more
+                self.assertEqual(got.partition(b"\r\n\r\n")[2], b"")
         self.assertIn("default-src 'none'", h["Content-Security-Policy"])
         self.assertNotRegex(h["Content-Security-Policy"], r"unsafe|\*|https?:")
 
@@ -618,13 +623,17 @@ class Stream(Served):
         status, h, _ = self.http("/api/stream")
         self.assertEqual((status, h["Retry-After"]), (503, "5"))
         self.assertEqual(self.http()[0], 200)  # and everything else goes on
-        open_[0].close()
-        with self.store() as s:  # it is noticed when there is something to say
-            for n in range(3):
-                self.add(s, f"n{n}")
-                time.sleep(2 * dashboard.LOOK)
+        for e in open_:  # and whoever goes away leaves their place at once, also when nothing happens
+            e.close()
+        self.assertLess(3 * dashboard.LOOK, dashboard.ALIVE)
+        time.sleep(3 * dashboard.LOOK)
+        for _ in range(3):
+            again = [self.listen() for _ in range(dashboard.STREAMS)]
+            for e in again:
+                self.assertEqual(e()["event"], "hello")
+                e.close()
+            time.sleep(3 * dashboard.LOOK)
         self.assertEqual(self.http("/api/stream", "HEAD")[0], 200)
-        self.listen()
 
     def test_a_cursor_that_is_none(self):
         self.serve()

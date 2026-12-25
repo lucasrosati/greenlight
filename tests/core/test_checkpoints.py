@@ -540,6 +540,12 @@ class Chain(Runs):
                     self.next(h, run_id)
                 self.restore(whole)
 
+    def test_an_end_that_cannot_be_read(self):
+        run_id = self.crashed()
+        self.tampered("UPDATE attempt_ends SET result_json = '{'")
+        with self.at("web") as h, self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "attempt 1 of .* cannot be read"):
+            self.next(h, run_id)
+
     def test_nothing_is_added_to_what_does_not_add_up(self):
         """Also when somebody only wants to know how the last attempt ended."""
         run_id = self.crashed(None)

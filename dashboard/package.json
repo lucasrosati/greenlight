@@ -1,0 +1,12 @@
+{
+  "name": "greenlight-dashboard-tests",
+  "description": "Browser tests of the dashboard. The page itself has no dependency and no build step (docs/adr/0004)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test --workers=1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

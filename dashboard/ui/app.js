@@ -49,20 +49,23 @@ const ago = (at) => {
   return "just now";
 };
 const time = (at, relative = true) => (at ? h("time", { datetime: at, title: when.format(new Date(at)) }, relative ? ago(at) : clock.format(new Date(at))) : h("span", { class: "muted" }, "–"));
+const both = (n, size, large, small) => `${Math.floor(n / size)} ${large}${n % size ? ` ${n % size} ${small}` : ""}`;
 const lasted = (ms) => {
   const seconds = Math.round(ms / 1000);
-  return seconds < 1 ? `${ms} ms` : seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`;
+  return seconds < 1 ? `${ms} ms` : seconds < 60 ? `${seconds} s` : seconds < 3600 ? both(seconds, 60, "min", "s") : both(Math.floor(seconds / 60), 60, "h", "min");
 };
 const hash = (x) => (x ? h("code", { title: x }, x.replace("sha256:", "").slice(0, 10)) : h("span", { class: "muted" }, "–"));
 const tokensOf = (u) => (u.input_tokens === null ? null : u.input_tokens + u.output_tokens);
 
 // a sum says what is missing in it, and an estimate that it is one
+const part = (u, which) => (u[which] === null ? amount(u, "tokens") : h("span", null, plain.format(u[which]), u.tokens_unknown ? h("span", { class: "muted" }, ` + ${u.tokens_unknown} unknown`) : null));
+const missing = (n) => (n ? `, ${count(n, "session")} unknown` : "");
 function amount(u, what, long = false) {
-  const missing = what === "tokens" ? u.tokens_unknown : u.cost_unknown, value = what === "tokens" ? tokensOf(u) : u.cost_usd;
+  const without = what === "tokens" ? u.tokens_unknown : u.cost_unknown, value = what === "tokens" ? tokensOf(u) : u.cost_usd;
   if (u.sessions === 0) return h("span", { class: "muted" }, "none");
-  if (value === null) return missing ? unknown(`${count(missing, "session")} did not say`) : h("span", { class: "muted" }, "not yet");
+  if (value === null) return without ? unknown(`${count(without, "session")} did not say`) : h("span", { class: "muted" }, "not yet");
   const text = what === "tokens" ? (long ? plain : short).format(value) : `${u.cost_quality === "estimated" ? "≈ " : ""}${usd(value)}`;
-  return h("span", { title: what === "tokens" ? `${plain.format(u.input_tokens)} in, ${plain.format(u.output_tokens)} out` : u.cost_quality === "estimated" ? "An estimate of the provider, at API prices" : null }, text, missing ? h("span", { class: "muted" }, ` + ${missing} unknown`) : null);
+  return h("span", { title: what === "tokens" ? `${plain.format(u.input_tokens)} in, ${plain.format(u.output_tokens)} out` : u.cost_quality === "estimated" ? "An estimate of the provider, at API prices" : null }, text, without ? h("span", { class: "muted" }, ` + ${without} unknown`) : null);
 }
 const one = (u) => (u === null ? { sessions: 1, open: 1, tokens_unknown: 0, cost_unknown: 0, input_tokens: null, output_tokens: null, cost_usd: null, cost_quality: "unknown" }
   : { sessions: 1, open: 0, tokens_unknown: Number(u.quality === "unknown"), cost_unknown: Number(u.cost_quality === "unknown"), input_tokens: u.input_tokens, output_tokens: u.output_tokens, cost_usd: u.cost_usd, cost_quality: u.cost_quality });
@@ -78,7 +81,7 @@ const TELLS = {
   "registry.registered": () => ["dot", "Project registered"], "registry.updated": (p) => ["dot", `Record updated, revision ${p.revision}`], "registry.lifecycle": (p) => [p.lifecycle === "BLOCKED" ? "stop" : "dot", `Project is ${p.lifecycle.toLowerCase()} now`],
   "onboarding.planned": () => ["dot", "Onboarding began"], "onboarding.applied": () => ["done", "Onboarding applied"], "onboarding.verified": () => ["done", "Onboarding verified"],
   "run.started": (p) => ["on", `Run began at commit ${p.base_commit.slice(0, 10)}`], "run.finished": (p) => (p.outcome === "finished" ? ["done", "Run finished"] : ["off", "Run abandoned"]),
-  "phase.transition": (p) => [p.to === "BLOCKED" ? "stop" : p.to === "FAILED" ? "cross" : p.to === "IMPLEMENTED" ? "done" : "dot", p.from === p.to ? p.reason[0].toUpperCase() + p.reason.slice(1) : `${PHASES[p.from] || p.from} to ${(PHASES[p.to] || p.to).toLowerCase()}: ${p.reason}`],
+  "phase.transition": (p) => [p.to === "BLOCKED" ? "stop" : p.to === "FAILED" ? "cross" : p.to === "IMPLEMENTED" ? "done" : "dot", p.from === p.to ? p.reason[0].toUpperCase() + p.reason.slice(1) : p.to === "CLAIMED" && p.from === "READY" ? "The ticket was claimed" : `Now ${(PHASES[p.to] || p.to).toLowerCase()}: ${p.reason}`],
   "checkpoint.written": (p) => [p.classification === "IMPLEMENTED" ? "flag" : "flagoff", `Checkpoint: ${p.classification.toLowerCase()}`],
   "lease.acquired": (p) => ["dot", p.resumed ? "Went on after an interruption" : "Took the lease of the repository"], "lease.released": () => ["dot", "Let go of the lease"], "lease.expired": (p) => ["pause", `Interrupted: ${p.why}`],
   "usage.observed": (p) => [OUTCOMES[p.outcome][0], [`Attempt ${p.attempt} ended: ${OUTCOMES[p.outcome][1].toLowerCase()}. Tokens `, amount(one(p), "tokens"), ", cost ", amount(one(p), "cost")]],
@@ -92,7 +95,8 @@ const KINDS = { project: ["Projects", ["registry.registered", "registry.updated"
 const PAGES = { overview: "Overview", projects: "Projects", runs: "Runs", journal: "Event Journal", usage: "Usage" };
 const PERIODS = { "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time", custom: "From … to …" };
 const KEPT = ["project", "period", "from", "to"];  // what goes along to another page
-let here = { page: "overview", run: null, q: {} }, known = null, names = {}, skew = 0, cursor = 0, shown = "", turn = 0;
+let here = { page: "overview", run: null, q: {} }, known,  // the journal that is shown: undefined before there was an answer, null while there is none
+  names = {}, skew = 0, cursor = 0, shown = "", turn = 0;
 const now = () => Date.now() + skew;
 
 function read() {
@@ -126,18 +130,19 @@ async function ask(where, q = {}) {
 // ---------------------------------------------------------------- pieces of a page
 const head = (title, words) => h("div", { class: "head" }, h("h1", { tabindex: "-1" }, title), words ? h("p", null, words) : null);
 const panel = (title, words, ...kids) => h("section", { class: "panel" }, title ? h("h2", null, title) : null, words ? h("p", { class: "muted" }, words) : null, kids);
-const pick = (label, name, options, value) => h("label", null, label, h("select", { "data-k": `f-${name}`, onchange: (e) => change({ [name]: e.target.value }) }, Object.entries(options).map(([v, words]) => h("option", { value: v, selected: v === (value || "") }, words))));
+const field = (label, name, control) => h("div", null, h("label", { for: `f-${name}` }, label), control);
+const pick = (label, name, options, value) => field(label, name, h("select", { id: `f-${name}`, onchange: (e) => change({ [name]: e.target.value }) }, Object.entries(options).map(([v, words]) => h("option", { value: v, selected: v === (value || "") }, words))));
 function filters(...which) {
   const q = here.q, parts = {
     project: () => pick("Project", "project", { "": "All projects", ...names }, q.project),
-    period: () => [pick("Period", "period", PERIODS, q.period || "30d"), q.period === "custom" ? ["from", "to"].map((n) => h("label", null, n === "from" ? "From" : "To", h("input", { type: "date", value: q[n], "data-k": `f-${n}`, onchange: (e) => change({ [n]: e.target.value }) }))) : null],
+    period: () => [pick("Period", "period", PERIODS, q.period || "30d"), q.period === "custom" ? ["from", "to"].map((n) => field(n === "from" ? "From" : "To", n, h("input", { type: "date", value: q[n], id: `f-${n}`, onchange: (e) => change({ [n]: e.target.value }) }))) : null],
     state: () => pick("State", "state", { "": "Any state", active: "At work", interrupted: "Interrupted", blocked: "Blocked", finished: "Finished", abandoned: "Abandoned" }, q.state),
     lifecycle: () => pick("State", "lifecycle", { "": "Any state", REGISTERED: "Registered", BLOCKED: "Blocked" }, q.lifecycle),
     provider: () => pick("Provider", "provider", { "": "Any provider", ...PROVIDERS }, q.provider),
     kind: () => pick("About", "kind", { "": "Everything", ...Object.fromEntries(Object.entries(KINDS).map(([k, [words]]) => [k, words])) }, q.kind),
   };
   const set = which.map((w) => (w === "period" ? ["period", "from", "to"] : [w])).flat().filter((n) => q[n]);
-  return h("form", { class: "filters", "aria-label": "Filters", onsubmit: (e) => e.preventDefault() }, which.map((w) => parts[w]()), set.length ? h("button", { type: "button", class: "button", "data-k": "f-clear", onclick: () => change(Object.fromEntries(set.map((n) => [n, ""]))) }, "Clear") : null);
+  return h("form", { class: "filters", "aria-label": "Filters", onsubmit: (e) => e.preventDefault() }, which.map((w) => parts[w]()), set.length ? h("button", { type: "button", class: "button", id: "f-clear", onclick: () => change(Object.fromEntries(set.map((n) => [n, ""]))) }, "Clear") : null);
 }
 // [[title, how a row says it, right-aligned?]]
 const table = (label, columns, rows, props = () => ({})) => h("div", { class: "scroll" }, h("table", { class: "stack", "aria-label": label }, h("thead", null, h("tr", null, columns.map(([title, , right]) => h("th", { scope: "col", class: right && "r" }, title)))),
@@ -155,17 +160,18 @@ function tip(node, words) {
 
 // one column for each day, also the ones on which nothing was used
 function columns(days, what) {
-  const value = (u) => (what === "tokens" ? tokensOf(u) : u.cost_usd), missing = (u) => (what === "tokens" ? u.tokens_unknown : u.cost_unknown), words = what === "tokens" ? (v) => `${plain.format(v)} tokens` : (v) => `≈ ${usd(v)}`;
+  const value = (u) => (what === "tokens" ? tokensOf(u) : u.cost_usd), without = (u) => (what === "tokens" ? u.tokens_unknown : u.cost_unknown), words = what === "tokens" ? (v) => `${plain.format(v)} tokens` : (v) => `≈ ${usd(v)}`;
   if (!days.length) return h("p", { class: "muted" }, "No session ended in this period.");
   const by = new Map(days.map((d) => [d.day, d])), every = [], first = new Date(`${days[0].day}T12:00:00Z`), last = new Date(`${days[days.length - 1].day}T12:00:00Z`);
   const start = new Date(Math.min(first, last - 6 * 86400000));  // a week at least: one column alone says nothing
   for (const d = start; d <= last; d.setUTCDate(d.getUTCDate() + 1)) every.push(d.toISOString().slice(0, 10));
   const most = Math.max(0, ...days.map((d) => value(d) || 0)), name = (day) => new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
-  const says = (day) => { const u = by.get(day); return `${name(day)}\n${!u ? "no session" : [value(u) === null ? null : words(value(u)), missing(u) ? `${count(missing(u), "session")} unknown` : null, u.open ? `${u.open} not ended` : null].filter(Boolean).join("\n") || "nothing known"}`; };
+  const says = (day) => { const u = by.get(day); return `${name(day)}\n${!u ? "no session" : [value(u) === null ? null : words(value(u)), without(u) ? `${count(without(u), "session")} unknown` : null, u.open ? `${u.open} not ended` : null].filter(Boolean).join("\n") || "nothing known"}`; };
   return h("div", { class: `days ${what === "tokens" ? "tokens" : "money"}` },
     h("div", { class: "plot" }, h("span", { class: "most" }, most ? words(most) : "nothing known"),
-      every.map((day) => { const u = by.get(day), v = u && value(u); return tip(h("button", { type: "button", class: `col${v ? "" : " none"}${u && missing(u) ? " missing" : ""}`, "aria-label": says(day).replaceAll("\n", ", "), "--h": v && most ? Math.max(1.5, (100 * v) / most) : 0 }, h("i")), says(day)); })),
+      every.map((day) => { const u = by.get(day), v = u && value(u); return tip(h("button", { type: "button", class: `col${v ? "" : " none"}${u && without(u) ? " missing" : ""}`, "aria-label": says(day).replaceAll("\n", ", "), "--h": v && most ? Math.max(1.5, (100 * v) / most) : 0 }, h("i")), says(day)); })),
     h("p", { class: "ends" }, h("span", null, name(every[0])), h("span", null, name(every[every.length - 1]))),
+    days.some(without) ? h("p", { class: "muted" }, "A dotted box is a session that did not say what it used.") : null,
     h("details", { "data-k": `days-${what}` }, h("summary", null, "The numbers"), table(`${what} by day`, [["Day", (d) => name(d.day)], ["Sessions", (d) => plain.format(d.sessions), true], [what === "tokens" ? "Tokens" : "Cost", (d) => amount(d, what, true), true]], [...days].reverse())));
 }
 
@@ -186,8 +192,8 @@ const pages = {
     page.push(h("dl", { class: "figures" },
       figure("Runs", plain.format(d.runs.total), Object.keys(STATES).filter((k) => runs[k]).map((k) => `${runs[k]} ${STATES[k][1].toLowerCase()}`).join(", ") || "none in this period"),
       figure("Sessions of providers", plain.format(d.usage.sessions), d.usage.open ? `${d.usage.open} not ended` : "all ended"),
-      figure("Tokens", amount(d.usage, "tokens"), d.usage.input_tokens === null ? "input and output" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out`),
-      figure("Cost", amount(d.usage, "cost"), d.usage.cost_quality === "estimated" ? "estimated by the provider, not a bill" : "no provider said a cost")));
+      figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), d.usage.input_tokens === null ? "input and output" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out${missing(d.usage.tokens_unknown)}`),
+      figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no provider said a cost" : `an estimate, not a bill${missing(d.usage.cost_unknown)}`)));
     page.push(h("div", { class: "pair" },
       panel("Waits for somebody", null, d.attention.length ? h("ul", { class: "list" }, d.attention.map((a) => {
         if (a.what === "damaged") return h("li", null, state("cross", "Damaged"), projectLink(a), h("span", { class: "muted" }, "Its records do not add up, so nothing else is shown of it."));
@@ -210,7 +216,7 @@ const pages = {
         h("dl", { class: "facts" },
           fact("Open run", p.open_run ? h("span", null, runLink(p.open_run), " ", lampOf(p.open_run)) : "none"), fact("Runs", h("a", { href: link("runs", { project: p.project_id, period: "all" }) }, count(Object.values(p.runs).reduce((a, b) => a + b, 0), "run"))), fact("Last activity", time(p.last_run_at)),
           fact("Implements", PROVIDERS[p.agents.implementer]), fact("Reviews", PROVIDERS[p.agents.reviewer]), fact("Configuration", p.configured ? (p.profile ? `${p.profile.name}@${p.profile.version}` : "applied") : "none applied"),
-          fact("Approved for work", p.approved ? "yes" : "no"), fact("Onboarding", p.onboarding), fact("Last check", p.doctor === "unknown" ? "never" : h("span", null, p.doctor === "ok" ? "passed, " : "failed, ", time(p.doctor_at))),
+          fact("Onboarding", p.onboarding), fact("Last check", p.doctor === "unknown" ? "never" : h("span", null, p.doctor === "ok" ? "passed, " : "failed, ", time(p.doctor_at))),
           p.blocked_reasons ? fact("Reasons for the block", `${p.blocked_reasons}, told by greenlight projects show ${p.alias}`) : null,
           fact("Limits of a run", `${count(p.limits.max_attempts, "attempt")}, ${lasted(p.limits.task_timeout_s * 1000)} each`), fact("Budget", budget(p).length ? h("ul", null, budget(p).map((b) => h("li", null, b))) : "none set"),
           fact("Tokens, all time", amount(p.usage, "tokens")), fact("Cost, all time", amount(p.usage, "cost")))))) : empty("No project is like that", h("p", null, "Clear the filters to see all of them."))]];
@@ -220,8 +226,8 @@ const pages = {
     if (here.run) return pages.run();
     const d = await ask("runs", { project: here.q.project, state: here.q.state, provider: here.q.provider, ...period(), before: here.q.before });
     const took = (r) => lasted((r.ended_at ? Date.parse(r.ended_at) : now()) - Date.parse(r.claimed_at));
-    return [d, [head("Runs", "One run is one attempt at a ticket, from its claim to its end."), filters("project", "state", "provider", "period"),
-      d.runs.length ? panel(null, null, table("Runs", [["Ticket", (r) => runLink(r)], ["Project", (r) => projectLink(r)], ["State", lampOf], ["Phase", (r) => PHASES[r.phase] || "–"], ["Attempts", (r) => `${r.attempts} of ${r.max_attempts}`, true], ["Provider", (r) => PROVIDERS[r.provider]], ["Began", (r) => time(r.claimed_at, false)], ["Took", took, true], ["Tokens", (r) => amount(r.usage, "tokens"), true], ["Cost", (r) => amount(r.usage, "cost"), true]], d.runs, () => ({ class: "go" })))
+    return [d, [head("Runs", "One run is the work on one ticket, from its claim to its end. It can take several attempts."), filters("project", "state", "provider", "period"),
+      d.runs.length ? panel(null, null, table("Runs", [["Ticket", (r) => runLink(r)], ["Project", (r) => projectLink(r)], ["State", (r) => [lampOf(r), r.phase && r.phase !== "BLOCKED" ? h("span", { class: "under" }, PHASES[r.phase].toLowerCase()) : null]], ["Attempts", (r) => `${r.attempts} of ${r.max_attempts}`, true], ["Provider", (r) => PROVIDERS[r.provider]], ["Began", (r) => time(r.claimed_at, false)], ["Took", took, true], ["Tokens", (r) => amount(r.usage, "tokens"), true], ["Cost", (r) => amount(r.usage, "cost"), true]], d.runs, () => ({ class: "go" })))
         : empty("No run is like that", h("p", null, d.total ? "There are no more." : "Nothing ran in this period with these filters. No command of Greenlight takes work yet, so a real computer has none.")),
       h("p", { class: "muted" }, `${plain.format(d.total)} in all. `, here.q.before ? h("a", { href: link("runs", { ...here.q, before: "" }) }, "The newest") : null, d.next ? [" ", h("a", { href: link("runs", { ...here.q, before: String(d.next) }) }, "Older ones")] : null)]];
   },
@@ -244,10 +250,10 @@ const pages = {
   },
 
   async journal() {
-    const q = { project: here.q.project, type: here.q.kind && KINDS[here.q.kind] ? KINDS[here.q.kind][1] : null, ...period(), before: here.q.before, limit: 100 };
+    const q = { project: here.q.project, type: here.q.kind && KINDS[here.q.kind] ? KINDS[here.q.kind][1] : null, ...period(), before: here.q.before, limit: 50 };
     const d = await ask("events", q);
-    const fresh = shown.startsWith(location.hash) ? cursorShown : Infinity;
-    cursorShown = Math.max(cursorShown, d.last_event_id);
+    const fresh = last.at === location.hash ? last.id : Infinity;  // whatever came since this page was drawn is marked once
+    last = { at: location.hash, id: d.last_event_id };
     return [d, [head("Event Journal", "Everything that the core wrote down, in its order. Nothing here is ever changed or deleted."), filters("project", "kind", "period"),
       d.events.length ? h("section", { class: "panel journal" }, table("Events", [["No.", (e) => h("span", { class: "num" }, e.event_id), false], ["When", (e) => (e.event ? time(e.event.recorded_at, false) : "–")], ["Project", (e) => (names[e.project_id] ? projectLink({ project_id: e.project_id, alias: names[e.project_id] }) : "–")], ["Ticket", (e) => (e.event && e.event.ticket ? h("a", { href: link("runs", {}, e.event.run_id) }, `#${e.event.ticket.issue}`) : "–")],
         ["What", (e) => { const [shape, words] = told(e); return e.event ? h("details", { "data-k": `e-${e.event_id}` }, h("summary", null, h("span", { class: "state-line" }, lamp(shape), " ", words)), h("pre", null, JSON.stringify(e.event, null, 2))) : h("span", { class: "state bad" }, lamp(shape), words); }]], d.events, (e) => ({ class: e.event_id > fresh ? "new" : null, "data-event": e.event_id })))
@@ -257,10 +263,10 @@ const pages = {
 
   async usage() {
     const d = await ask("usage", { project: here.q.project, provider: here.q.provider, ...period(), tz: new Date().getTimezoneOffset() }), t = d.total;
-    const by = (label, rows, name) => panel(label, null, rows.length ? table(label, [["", name], ["Sessions", (x) => plain.format(x.sessions), true], ["Tokens in", (x) => (x.input_tokens === null ? amount(x, "tokens") : plain.format(x.input_tokens)), true], ["Tokens out", (x) => (x.output_tokens === null ? amount(x, "tokens") : plain.format(x.output_tokens)), true], ["Cost", (x) => amount(x, "cost"), true]], rows) : h("p", { class: "muted" }, "None in this period."));
+    const by = (label, rows, name) => panel(label, null, rows.length ? table(label, [["", name], ["Sessions", (x) => plain.format(x.sessions), true], ["Tokens in", (x) => part(x, "input_tokens"), true], ["Tokens out", (x) => part(x, "output_tokens"), true], ["Cost", (x) => amount(x, "cost"), true]], rows) : h("p", { class: "muted" }, "None in this period."));
     return [d, [head("Usage", "What the sessions of the providers said that they used."), filters("project", "provider", "period"),
-      h("dl", { class: "figures" }, figure("Sessions", plain.format(t.sessions), t.open ? `${t.open} not ended` : "all ended"), figure("Tokens in", t.input_tokens === null ? amount(t, "tokens") : short.format(t.input_tokens), t.tokens_unknown ? `and ${count(t.tokens_unknown, "session")} unknown` : t.sessions ? "observed" : ""), figure("Tokens out", t.output_tokens === null ? amount(t, "tokens") : short.format(t.output_tokens), t.tokens_unknown ? `and ${count(t.tokens_unknown, "session")} unknown` : t.sessions ? "observed" : ""),
-        figure("Cost", amount({ ...t, cost_unknown: t.cost_usd === null ? t.cost_unknown : 0 }, "cost"), t.cost_usd === null ? "no provider said a cost" : `estimated${t.cost_unknown ? `, and ${count(t.cost_unknown, "session")} unknown` : ""}`)),
+      h("dl", { class: "figures" }, figure("Sessions", plain.format(t.sessions), t.open ? `${t.open} not ended` : "all ended"), figure("Tokens in", t.input_tokens === null ? amount(t, "tokens") : short.format(t.input_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""), figure("Tokens out", t.output_tokens === null ? amount(t, "tokens") : short.format(t.output_tokens), t.sessions ? `observed${missing(t.tokens_unknown)}` : ""),
+        figure("Cost", amount({ ...t, cost_unknown: t.cost_usd === null ? t.cost_unknown : 0 }, "cost"), t.cost_usd === null ? "no provider said a cost" : `estimated${missing(t.cost_unknown)}`)),
       panel("How to read this", null, h("dl", { class: "facts" }, fact(quality("observed"), "The provider counted it and said so."), fact(quality("estimated"), "The provider worked it out from its API prices. It is no bill, and says nothing of a subscription."), fact(quality("unknown"), "It was not said. It is not 0, and a sum says how many sessions are missing in it."))),
       d.damaged ? h("p", { class: "bad" }, `${count(d.damaged, "project")} cannot be counted: the records do not add up.`) : null,
       h("div", { class: "pair" }, panel("Tokens by day", null, columns(d.days, "tokens")), panel("Estimated cost by day", null, columns(d.days, "cost"))),
@@ -268,13 +274,13 @@ const pages = {
       panel("Sessions", d.total.sessions > d.sessions.length ? `The last ${d.sessions.length}.` : null, d.sessions.length ? table("Sessions", [["Ticket", (x) => runLink(x)], ["Project", projectLink], ["Attempt", (x) => x.number, true], ["Provider", (x) => PROVIDERS[x.provider]], ["Ended", (x) => (x.outcome ? state(...OUTCOMES[x.outcome]) : state("on", "Not yet", true))], ["Began", (x) => time(x.started_at, false)], ["Tokens", (x) => amount(one(x.usage), "tokens", true), true], ["Cost", (x) => amount(one(x.usage), "cost"), true]], d.sessions) : h("p", { class: "muted" }, "None in this period."))]];
   },
 };
-let cursorShown = 0;
+let last = { at: null, id: 0 };
 const fact = (term, value) => h("div", null, h("dt", null, term), h("dd", null, value));
 const figure = (term, value, words) => h("div", null, h("dt", null, term), h("dd", null, h("p", { class: "big" }, value), h("p", { class: "small" }, words)));
 
 function phases(r) {
-  const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED"], n = at.indexOf(r.phase);
-  return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(n > i || r.phase === "IMPLEMENTED" ? "done" : i === n ? "on" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
+  const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED"], n = at.indexOf(r.phase), reached = new Set(r.events.map((e) => e.event?.type === "phase.transition" && e.event.payload.to));
+  return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(i === n && r.phase !== "IMPLEMENTED" ? "on" : n < 0 ? (reached.has(p) ? "done" : "off") : i <= n ? "done" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
     h("p", { class: "muted" }, "Verification, review, pull request and merge are not built yet. No run has got past “implemented”, and that is not “verified”."));
 }
 
@@ -293,12 +299,16 @@ function track(r) {
     if ((e.type === "lease.expired" || e.type === "lease.released") && held.length && held.at(-1)[1] === null) held.at(-1)[1] = e.type === "lease.expired" ? e.payload.last_sign : e.recorded_at;
     if (["lease.expired", "checkpoint.written", "run.finished"].includes(e.type) || (e.type === "phase.transition" && (e.payload.to === "BLOCKED" || e.payload.to === "FAILED"))) marks.push(e);
   }
+  // what was written down within a moment is put side by side, in its order
+  const places = marks.map((e) => at(e.recorded_at)), apart = 2000 / Math.max(240, $("main").clientWidth - 170);
+  for (let i = 1; i < places.length; i++) places[i] = Math.max(places[i], places[i - 1] + apart);
+  for (let i = places.length - 1, most = 100; i >= 0; i--, most = places[i + 1] - apart) places[i] = Math.min(places[i], most);
   const bar = (kind, a, b, words) => tip(h("button", { type: "button", class: `bar ${kind}`, "--from": at(a), "--to": at(b || last), "aria-label": words.replaceAll("\n", ", ") }), words);
   const KIND = { done: "done", interrupted: "cut" };
   return h("div", { class: "track" },
     h("span", null, "At work"), h("div", { class: "lane" }, held.map(([a, b]) => bar("held", a, b, `A process held the lease\n${clock.format(new Date(a))}${b ? ` to ${clock.format(new Date(b))}` : ", until now"}`))),
     h("span", null, "Sessions"), h("div", { class: "lane" }, r.sessions.map((a) => bar(a.outcome ? KIND[a.outcome] || "fail" : "open", a.started_at, a.recorded_at, `Attempt ${a.number}: ${a.outcome ? OUTCOMES[a.outcome][1].toLowerCase() : "not ended"}\n${PROVIDERS[a.provider]}, ${a.duration_ms === null || a.duration_ms === undefined ? "nobody saw how long" : lasted(a.duration_ms)}`))),
-    h("span", null, "Written down"), h("div", { class: "lane line" }, marks.map((e) => { const [shape, words] = TELLS[e.type](e.payload), text = `${words}\n${clock.format(new Date(e.recorded_at))}`; return tip(h("button", { type: "button", class: "mark", "--from": at(e.recorded_at), "aria-label": text.replaceAll("\n", ", ") }, lamp(shape, 14)), text); })),
+    h("span", null, "Written down"), h("div", { class: "lane line" }, marks.map((e, i) => { const [shape, words] = TELLS[e.type](e.payload), text = `${words}\n${clock.format(new Date(e.recorded_at))}`; return tip(h("button", { type: "button", class: "mark", "--from": places[i], "aria-label": text.replaceAll("\n", ", ") }, lamp(shape, 14)), text); })),
     h("p", { class: "ends" }, h("span", null, clock.format(new Date(from))), h("span", null, `${lasted(last - from)}${stateOf(r) === "active" ? ", still going" : ""}`), h("span", null, clock.format(new Date(last)))));
 }
 
@@ -319,25 +329,34 @@ async function projectNames() {
   return d;
 }
 
+// whoever uses the keyboard is where they were after the page was drawn again
+function focused() {
+  const x = document.activeElement, name = x && x !== document.body && ["id", "href", "aria-label"].find((n) => x.getAttribute(n));
+  if (!name) return () => false;
+  const alike = () => [...document.querySelectorAll(`${x.tagName}[${name}="${CSS.escape(x.getAttribute(name))}"]`)], nth = alike().indexOf(x);
+  return () => { const y = alike()[nth]; if (y && y !== document.activeElement) y.focus({ preventScroll: true }); return Boolean(y); };
+}
+
 async function draw(moved = false) {
   const mine = ++turn, main = $("main");
   if (moved) main.classList.add("waiting");
   try {
-    const first = await projectNames(), [d, page] = await pages[here.page]();
+    const first = await projectNames();
+    if (known === undefined) { known = first.journal; cursor = first.last_event_id; }
+    const [d, page] = await pages[here.page]();
     if (mine !== turn) return;
-    if (known === null) { known = first.journal; cursor = d.last_event_id; }
     main.classList.remove("waiting");
     const text = location.hash + JSON.stringify({ ...d, now: null }) + JSON.stringify(lamps) + Math.floor(now() / 30000);  // the last: "a minute ago" goes on
     if (!moved && text === shown) return;
     shown = text;
+    const open = [...main.querySelectorAll("details[open][data-k]")].map((x) => x.dataset.k), refocus = focused();
     frame(d);
-    const open = [...main.querySelectorAll("details[open][data-k]")].map((x) => x.dataset.k), focus = document.activeElement?.dataset?.k;
     $("tip").hidden = true;
     main.replaceChildren(...page.flat(Infinity).filter(Boolean));
     for (const k of open) main.querySelector(`details[data-k="${k}"]`)?.setAttribute("open", "");
-    if (focus) main.querySelector(`[data-k="${focus}"]`)?.focus();
+    const kept = refocus();
     document.title = `${main.querySelector("h1").textContent} – Greenlight${d.origin === "synthetic" ? " (synthetic data)" : ""}`;
-    if (moved && !focus) main.querySelector("h1").focus({ preventScroll: true });
+    if (moved === "there" && !(kept && document.activeElement.id)) main.querySelector("h1").focus({ preventScroll: true });
   } catch (e) {
     if (mine !== turn) return;
     main.classList.remove("waiting");
@@ -354,13 +373,14 @@ function live(what) {
   $("live").dataset.is = what;
   $("live").replaceChildren(lamp(LIVE[what][0], 11, what === "on"), LIVE[what][1]);
 }
-const later = () => { if (soon === null) soon = setTimeout(() => { soon = null; draw(); }, 250); };
+const later = () => { if (soon === null) soon = setTimeout(() => { soon = null; if (!document.hidden) draw(); }, 250); };
 function listen() {
   source?.close();
   if (document.hidden) { source = null; live("waiting"); return; }  // a browser has few connections for each address, and a page that nobody sees needs none
   const mine = source = new EventSource(`/api/stream?after=${cursor}${known ? `&journal=${known}` : ""}`);
   mine.addEventListener("hello", (m) => {
     const d = JSON.parse(m.data);
+    if (known === undefined) known = d.journal;
     if (d.reset || d.journal !== known) { mine.close(); location.reload(); return; }  // another journal: nothing of what is shown belongs to it
     live("on");
     later();
@@ -373,7 +393,7 @@ function listen() {
   });
 }
 
-addEventListener("hashchange", () => { here = read(); draw(true); });
+addEventListener("hashchange", () => { here = read(); draw("there"); });  // whoever went to another page is at its title. Whoever just came is where the browser put them
 document.addEventListener("visibilitychange", listen);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("tip").hidden = true; });
 document.addEventListener("DOMContentLoaded", async () => {
@@ -385,7 +405,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     try { localStorage.setItem("theme", theme.value); } catch { /* it is only for this time then */ }
   });
   live("again");
-  await draw(true);
+  await draw("here");
   listen();
   setInterval(() => { if (!document.hidden) draw(); }, 15000);  // what changes without an event: how long ago, and whether a sign is late. And if the stream is lost, this goes on
 });

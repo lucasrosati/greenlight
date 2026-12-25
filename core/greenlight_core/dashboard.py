@@ -12,6 +12,7 @@ import fcntl
 import http.server
 import os
 import pathlib
+import select
 import socketserver
 import sqlite3
 import threading
@@ -142,7 +143,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self._say(f"retry: 1000\nid: {cursor}\nevent: hello\ndata: {strictjson.dumps({**now, 'reset': reset})}")  # with an id: whoever loses the connection before the first event has a cursor too
             quiet, pause = time.monotonic(), 0
-            while not self.server.ending.wait(pause):
+            while self._listens(pause):
                 with views.looking(self.server.db, self.server.validator) as store:
                     if (store and journal.name(store.db)) != now["journal"]:
                         return  # another journal is in its place: the browser comes back, and is told
@@ -158,6 +159,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     quiet = time.monotonic()
         finally:
             self.server.streams.release()
+
+    def _listens(self, seconds) -> bool:
+        """Wait that long, and say whether the browser is still there. It has nothing more to say: when there is something to read, it is that it went away, and its place is for another one."""
+        return not select.select([self.connection], [], [], seconds)[0] and not self.server.ending.is_set()
 
     def _say(self, message):
         self.wfile.write(message.encode() + b"\n\n")

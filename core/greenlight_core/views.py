@@ -195,7 +195,7 @@ def projects(store, q) -> dict:
             continue
         out.append({**p.whose(), "damaged": rec is None or p.runs is None, **({} if rec is None else {
             "repo": rec["repo"]["canonical_remote"], "provisional": rec["repo"]["provisional"], "base_branch": rec["base_branch"], "lifecycle": rec["lifecycle"], "onboarding": rec["onboarding"]["state"], "doctor": rec["onboarding"]["doctor"]["status"], "doctor_at": rec["onboarding"]["doctor"]["observed_at"],
-            "blocked_reasons": len(rec["blocked_reasons"]), "profile": rec["config"]["profile"], "configured": rec["config"]["effective_config_hash"] is not None, "approved": rec["config"]["approved_hash"] is not None, "agents": rec["agents"],
+            "blocked_reasons": len(rec["blocked_reasons"]), "profile": rec["config"]["profile"], "configured": rec["config"]["effective_config_hash"] is not None, "agents": rec["agents"],
             "limits": {k: rec["limits"][k] for k in ("max_attempts", "task_timeout_s")}, "budget": rec["limits"].get("budget", {}), "registered_at": rec["created_at"], "revision": rec["revision"],
             "runs": collections.Counter(r["state"] for r in runs), "open_run": next((r for r in runs if r["state"] not in leases.CLOSED), None), "last_run_at": max((r["changed_at"] for r in runs), default=None), "usage": _total([a for r in p.runs or () for a in r["made"]])})})
     return {"projects": out}

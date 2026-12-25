@@ -71,7 +71,8 @@ main.waiting > :not(.head):not(.filters) { opacity: .55; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1rem; }
 .head p { color: var(--ink2); }
 .filters { display: flex; flex-wrap: wrap; gap: .6rem .9rem; align-items: end; }
-.filters label { display: grid; gap: .15rem; font-size: .82rem; color: var(--ink2); min-width: 0; }
+.filters > div { display: grid; gap: .15rem; min-width: 0; }
+.filters label { font-size: .82rem; color: var(--ink2); }
 .filters select, .filters input { color: var(--ink); font-size: .95rem; }
 
 /* parts */
@@ -107,6 +108,8 @@ caption { text-align: left; }
 th { text-align: left; font-weight: 560; font-size: .84rem; color: var(--ink2); padding: .3rem .8rem .4rem 0; white-space: nowrap; border-bottom: 1px solid var(--axis); }
 td { padding: .55rem .8rem .55rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 tbody tr:last-child td { border-bottom: 0; }
+td a, td .state { white-space: nowrap; }
+.under { display: block; font-size: .86rem; color: var(--ink2); }
 th.r, td.r { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr.go:hover { background: var(--raised); }
 .list > li { padding: .6rem 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .15rem .9rem; align-items: baseline; }
@@ -115,17 +118,19 @@ tbody tr.go:hover { background: var(--raised); }
 
 /* columns over the days */
 .days { display: grid; gap: .3rem; }
-.plot { position: relative; height: 150px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--axis); margin-top: 1.1rem; }
+.plot { position: relative; height: 150px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--axis); margin-top: 2rem; }
 .plot::before, .plot::after { content: ""; position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); pointer-events: none; }
 .plot::before { top: 0; } .plot::after { top: 50%; }
-.plot .most { position: absolute; top: -1.25rem; left: 0; font-size: .8rem; color: var(--ink2); }
+.plot .most { position: absolute; top: -2rem; left: 0; font-size: .8rem; color: var(--ink2); }
 .col { flex: 1 1 0; min-width: 3px; height: 100%; display: flex; align-items: flex-end; justify-content: center; position: relative; z-index: 1; border: 0; background: none; padding: 0; }
 .col i { display: block; width: 100%; max-width: 24px; height: calc(var(--h) * 1%); min-height: 2px; border-radius: 4px 4px 0 0; background: var(--series); }
-.col.none i { background: none; min-height: 0; }
-.col.missing::after { content: ""; position: absolute; bottom: 0; width: 100%; max-width: 24px; height: 10px; border: 1.5px dotted var(--ink2); border-bottom: 0; border-radius: 4px 4px 0 0; }
+.col.none i { display: none; }
+.col.missing::before { content: ""; position: absolute; bottom: calc(var(--h) * 1% + 2px); width: 100%; max-width: 24px; height: 10px; border: 1.5px dotted var(--ink2); border-radius: 3px; }
 .col:hover i, .col:focus-visible i { filter: brightness(1.12); }
 .tokens { --series: var(--tokens); } .money { --series: var(--money); }
 .ends { display: flex; justify-content: space-between; color: var(--ink2); font-size: .82rem; }
+.panel > .head { margin-bottom: .8rem; }
+.journal details > summary { color: var(--ink); font-size: 1em; }
 details > summary { cursor: pointer; color: var(--ink2); font-size: .9rem; min-height: 28px; }
 details[open] > summary { margin-bottom: .4rem; }
 
@@ -137,7 +142,7 @@ details[open] > summary { margin-bottom: .4rem; }
 .track > span { color: var(--ink2); }
 .lane { position: relative; height: 26px; border-radius: 4px; background: var(--raised); }
 .lane.line { background: linear-gradient(var(--axis), var(--axis)) center / 100% 1px no-repeat; }
-.bar { position: absolute; top: 4px; bottom: 4px; left: calc(var(--from) * 1%); width: max(5px, calc((var(--to) - var(--from)) * 1%)); border-radius: 4px; border: 0; padding: 0; background: var(--axis); }
+.bar { position: absolute; top: 4px; bottom: 4px; left: calc(var(--from) * 1%); width: max(5px, calc((var(--to) - var(--from)) * 1% - 2px)); max-width: calc(100% - var(--from) * 1% + 5px); border-radius: 4px; border: 0; padding: 0; background: var(--axis); }
 .bar.held { background: var(--ink2); opacity: .55; top: 9px; bottom: 9px; }
 .bar.done { background: var(--lamp-ok); } .bar.fail { background: var(--lamp-bad); } .bar.cut { background: var(--lamp-warn); }
 .bar.open { background: repeating-linear-gradient(90deg, var(--lamp-ok) 0 10px, transparent 10px 14px); }
@@ -174,7 +179,8 @@ details[open] > summary { margin-bottom: .4rem; }
   .brand { padding: 0; margin-right: auto; }
   #nav { order: 3; width: 100%; display: flex; gap: .2rem; overflow-x: auto; margin: 0 -.4rem; }
   #nav a, .foot select { min-height: 44px; }
-  #nav a { white-space: nowrap; }
+  #nav { justify-content: space-between; }
+  #nav a { white-space: nowrap; padding: .3rem; font-size: .9rem; }
   #scopes { display: none; }
   .foot { margin: 0; display: flex; gap: .8rem; padding: 0; align-items: center; }
   .foot .note { display: none; }
@@ -192,7 +198,7 @@ details[open] > summary { margin-bottom: .4rem; }
   .stack td[data-label=""] { display: block; }
   .stack td > * { min-width: 0; text-align: right; }
   .stack td[data-label=""] > * { text-align: left; }
-  .filters label { flex: 1 1 44%; } .filters select { width: 100%; }
+  .filters > div { flex: 1 1 44%; } .filters select, .filters input { width: 100%; }
   .track { grid-template-columns: minmax(0, 1fr); } .track .ends { grid-column: 1; }
   .story li { grid-template-columns: 20px minmax(0, 1fr); } .story time { grid-column: 2; }
 }
