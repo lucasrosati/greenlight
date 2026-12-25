@@ -135,6 +135,10 @@ class Shown(Runs, Looks):
             self.implement(h, other)
         whole = self.saved()
         for what, change in {"its record": "UPDATE projects SET record_json = '{\"canary\": 1}' WHERE alias = 'api'", "its claims": f"DELETE FROM claim_events WHERE run_id = '{run_id}'", "its sessions": f"UPDATE attempts SET number = 7 WHERE run_id = '{run_id}'", "its name": "UPDATE projects SET alias = 'canary' WHERE alias = 'api'",
+                             "the end of a session is no JSON": f"UPDATE attempt_ends SET result_json = '{{canary' WHERE run_id = '{run_id}'", "it is something else": f"UPDATE attempt_ends SET result_json = '[\"canary\"]' WHERE run_id = '{run_id}'",
+                             "what it used is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '2220', '\"canary\"') WHERE run_id = '{run_id}'", "how it ended is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"exit\": 0', '\"exit\": \"canary\"') WHERE run_id = '{run_id}'",
+                             "a time": f"UPDATE attempts SET started_at = 'canary' WHERE run_id = '{run_id}'", "a commit": f"UPDATE claims SET base_commit = '/home/canary' WHERE run_id = '{run_id}'", "a criterion": f"UPDATE claim_criteria SET criterion = 'canary' || seq WHERE run_id = '{run_id}'",
+                             "what it was allowed": "UPDATE project_revisions SET record_json = replace(record_json, '\"max_attempts\": 3', '\"max_attempts\": \"canary\"')" + f" WHERE project_id = '{self.ids['api']}' AND revision = (SELECT revision FROM claims WHERE run_id = '{run_id}')",
                              "its row is gone": "DELETE FROM projects WHERE alias = 'api'"}.items():
             with self.subTest(what):
                 self.restore(whole)
@@ -156,6 +160,22 @@ class Shown(Runs, Looks):
         self.tampered("UPDATE checkpoints SET ledger_commit = 'x'")
         r = self.ask(f"/api/runs/{run_id}")
         self.assertEqual((r["checkpoints"], r["damaged"], len(r["sessions"])), (None, False, 1))
+
+    def test_a_text_in_a_checkpoint_goes_nowhere(self):
+        """The contract leaves a few of its fields open, and somebody could have written in them."""
+        run_id = self.crashed()
+        self.tampered("UPDATE checkpoints SET record_json = replace(record_json, 'verify the work of attempt 1', 'look at /home/canary')")
+        r = self.ask(f"/api/runs/{run_id}")
+        self.assertEqual(len(r["checkpoints"]), 1)
+        self.assertNotIn("canary", json.dumps(r))
+
+    def test_a_budget_of_which_nothing_is_known(self):
+        """AC9: not 0."""
+        self.limit(budget={"claude": {"run": {"tokens": 9000}}})
+        with self.working() as (h, run_id, _):
+            self.assertEqual([tuple(b.values()) for b in self.ask(f"/api/runs/{run_id}")["budgets"]], [("run", "tokens", 9000, 0, 0, 0)])  # nothing was started: that is known
+            self.implement(h, run_id, "exit 3")
+        self.assertEqual([tuple(b.values()) for b in self.ask(f"/api/runs/{run_id}")["budgets"]], [("run", "tokens", 9000, None, 9000, 1)])
 
     def test_nothing_that_nobody_should_see(self):
         """AC3: not where a checkout is, not who worked, and no reason."""
@@ -374,6 +394,7 @@ class Door(Served):
         self.assertEqual(self.rows(), whole)
         self.assertEqual(self.command("stop")[0], 0)
         self.assertEqual(self.rows(), whole)
+        self.assertEqual((self.home / "dashboard.lock").read_text(), "")
         self.assertEqual({p.name for p in self.home.iterdir()} - {"dashboard.lock"}, {p for p in ("greenlight.db", "greenlight.db.init.lock", "greenlight.db-wal", "greenlight.db-shm", *(f"{k}-{self.ids['web']}.lock" for k in ("lease", "project"))) if (self.home / p).exists()})
         self.assertEqual((self.home / "dashboard.lock").stat().st_mode & 0o777, 0o600)
 
@@ -449,6 +470,18 @@ class Command(Served):
                 self.assertEqual((self.tmp / "theirs").read_text(), "mine")
                 (self.home / name).unlink(missing_ok=True)
 
+    def test_a_registry_of_an_earlier_version(self):
+        """AC6: to start it writes nothing either. It says what to do."""
+        self.sql("DELETE FROM meta WHERE key = 'journal_id'")
+        self.sql("DROP INDEX events_by_run")
+        before = self.rows()
+        code, _, err = self.command("start", "--port", "0")
+        self.assertEqual((code, self.rows()), (1, before))
+        self.assertIn("greenlight projects list", err)
+        self.assertEqual(self.command("status")[0], 1)
+        subprocess.run([str(CLI), "projects", "list"], env=self.env_, capture_output=True, check=True)
+        self.serve()
+
     def test_before_there_is_a_registry(self):
         """The page is open before the first project is registered, and hears of it."""
         self.env_["GREENLIGHT_HOME"] = str(self.tmp / "new" / "home")
@@ -474,6 +507,7 @@ class Stream(Served):
         began = time.monotonic()
         run_id = self.claimed()
         got = [events() for _ in range(3)]
+        self.assertEqual({e["data"]["origin"] for e in got}, {"real"})
         self.assertLess(time.monotonic() - began, 5)
         self.assertEqual([(int(e["id"]), e["event"], e["data"]["event"]["type"], e["data"]["event"]["run_id"]) for e in got], [(last + n, "journal", kind, run_id) for n, kind in enumerate(("run.started", "lease.acquired", "phase.transition"), 1)])
 
@@ -514,6 +548,14 @@ class Stream(Served):
         self.assertTrue(done.is_set())
         self.assertEqual(got, list(range(first + 1, first + 401)))
         self.assertGreater(rounds, 5)
+
+    def test_lost_before_the_first_event(self):
+        """AC7: a browser that never got an event has a cursor all the same, from the first message."""
+        self.serve()
+        hello = self.listen()()
+        with self.store() as s:
+            missed = self.add(s, "missed")
+        self.assertEqual((int(hello["id"]), int((again := self.listen(last=hello["id"]))()["id"]), int(again()["id"])), (missed - 1, missed - 1, missed))
 
     def test_a_long_absence(self):
         """More than one look can bring."""

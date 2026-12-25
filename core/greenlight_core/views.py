@@ -29,6 +29,7 @@ class Unknown(LookupError):
 
 
 # ------------------------------------------------------------------------------------------ what can be asked
+_CRITERION = re.compile(r"AC[0-9]+")
 _NUMBER = re.compile(r"0|[1-9][0-9]{0,15}")
 _ASKED = {"project": re.compile(r"prj_[0-9a-hjkmnp-tv-z]{26}"), "run": leases._RUN_ID, "state": journal._words(*STATES), "lifecycle": journal._words(*journal.LIFECYCLES), "provider": journal._words(*journal.PROVIDERS), "since": journal.TIME, "until": journal.TIME,
           "type": journal._words(*journal.PAYLOADS), "after": _NUMBER, "before": _NUMBER, "limit": re.compile(r"[1-9][0-9]{0,2}"), "tz": re.compile(r"-?[0-9]{1,3}"), "journal": re.compile(r"[0-9a-f]{32}")}
@@ -67,25 +68,47 @@ def _budgets(limits, provider, run, made, of_ticket) -> list[dict]:
         for measure, most in sorted(amounts.items()):
             known = [attempts._MEASURES[measure](a["end"]["usage"]) if a["end"] else None for a in counted]
             reserved = [a[measure] for a, n in zip(counted, known) if n is None]
-            out.append({"scope": scope, "measure": measure, "limit": most, "used": sum(n for n in known if n is not None), "reserved": None if None in reserved else sum(reserved), "unknown": len(reserved)})
+            used = [n for n in known if n is not None]
+            out.append({"scope": scope, "measure": measure, "limit": most, "used": sum(used) if used or not counted else None, "reserved": None if None in reserved else sum(reserved), "unknown": len(reserved)})
     return out
 
 
 # ------------------------------------------------------------------------------------------ projects and runs
+_OR_NONE = (int, type(None))
+_END = {"outcome": str, "recorded_at": str, "reason": str, "exit": _OR_NONE, "duration_ms": _OR_NONE, "stopped": _OR_NONE, "turns": _OR_NONE, "usage": dict, "over": [str], "work": object, "printed": object}
+_WORK = {"head": object, "branch": object, "commits": int, "changed": int, "added": int}
+
+
+def _sound(run, criteria) -> bool:
+    """Whether everything that is shown of a run is what the core writes: a number, a time, an identifier or a known word. The database does not check that, and somebody else could have written in it."""
+    limits = run["rec"]["limits"]
+    return all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]), (journal.TIME, run["claimed_at"]), *((journal.TIME, e["recorded_at"]) for e in run["events"]),
+                                                        *((_CRITERION, c) for c in criteria), *((journal.TIME, a["started_at"]) for a in run["made"]))) \
+        and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]))) \
+        and all(who in journal.PROVIDERS and scope in ("attempt", "run", "ticket") and what in attempts._MEASURES and strictjson.fits(n, int) for who, scopes in limits.get("budget", {}).items() for scope, amounts in scopes.items() for what, n in amounts.items()) \
+        and all(strictjson.fits(end, _END) and journal.TIME.fullmatch(end["recorded_at"]) and (end["work"] is None or strictjson.fits(end["work"], _WORK))
+                and not journal._wrong("usage.observed", "usage.observed/1", {"attempt": a["number"], "outcome": end["outcome"], "duration_ms": end["duration_ms"], **end["usage"]}) for a in run["made"] if (end := a["end"]))
+
+
 class _Project:
     """All there is of one project. `rec`, or `runs`, is None if it does not add up."""
 
     def __init__(self, store, project_id):
         self.store, self.project_id = store, project_id
         self.rec = self.runs = None
-        with contextlib.suppress(registry.RegistryError):
+        with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):  # whatever is wrong with what is stored of it, the others are shown
             self.rec = store.get(project_id)
             made = collections.defaultdict(list)
             for a in attempts._made(store.db, "a.project_id = ?", project_id):
                 made[a["run_id"]].append(a)
             runs = leases.history(store.db, project_id)
             then = {r: strictjson.loads(text) for r, text in store.db.execute("SELECT revision, record_json FROM project_revisions WHERE project_id = ?", (project_id,))}
-            self.runs = [{**r, "made": made[r["run_id"]], "rec": then[r["revision"]]} for r in runs]
+            criteria = collections.defaultdict(list)
+            for run_id, c in store.db.execute("SELECT run_id, criterion FROM claim_criteria WHERE project_id = ? ORDER BY seq", (project_id,)):
+                criteria[run_id].append(c)
+            runs = [{**r, "made": made[r["run_id"]], "rec": then[r["revision"]], "criteria": criteria[r["run_id"]]} for r in runs]
+            if all(_sound(r, r["criteria"]) for r in runs):
+                self.runs = runs
         self.alias = self.rec["alias"] if self.rec else None
 
     def whose(self) -> dict:
@@ -194,15 +217,15 @@ def run(store, run_id) -> dict:
         return {**p.whose(), "run_id": run_id, "damaged": True}
     r = next(r for r in p.runs if r["run_id"] == run_id)
     try:
-        kept = [{**{k: c[k] for k in ("checkpoint_id", "event_id", "classification", "phase", "attempt", "created_at", "gates", "next_action")}, "head_sha": c["git"]["head_sha"], **{k: c["git"]["uncommitted"][k] for k in ("changed_files", "untracked_files")}, "pending_criteria": c["work"]["pending_criteria"]}
+        kept = [{**{k: c[k] for k in ("checkpoint_id", "event_id", "classification", "phase", "attempt", "created_at", "gates")}, "head_sha": c["git"]["head_sha"], **{k: c["git"]["uncommitted"][k] for k in ("changed_files", "untracked_files")}, "pending_criteria": c["work"]["pending_criteria"]}
                 for c in checkpoints.of(store, r, r["made"])]
     except registry.RegistryError:
         kept = None
     worktree = store.db.execute("SELECT status FROM worktree_events WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
-    return {**p.run(r), "damaged": False, "base_commit": r["base_commit"], "spec_hash": r["spec_hash"], "config_hash": r["effective_config_hash"], "criteria": [c for c, in store.db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run_id,))],
+    return {**p.run(r), "damaged": False, "base_commit": r["base_commit"], "spec_hash": r["spec_hash"], "config_hash": r["effective_config_hash"], "criteria": r["criteria"],
             "worktree": worktree and worktree[0], "timeout_s": r["rec"]["limits"]["task_timeout_s"], "checkpoints": kept,
             "sessions": [{"number": a["number"], "provider": a["provider"], "started_at": a["started_at"], "timeout_s": a["timeout_s"], "allowed_tokens": a["tokens"], "allowed_cents": a["cents"],
-                          **{k: a["end"] and a["end"][k] for k in ("outcome", "recorded_at", "exit", "duration_ms", "usage", "work")}} for a in r["made"]],
+                          **{k: a["end"] and a["end"][k] for k in ("outcome", "recorded_at", "exit", "duration_ms", "usage")}, "work": a["end"] and a["end"]["work"] and {k: a["end"]["work"][k] for k in ("commits", "changed", "added")}} for a in r["made"]],
             "budgets": _budgets(r["rec"]["limits"], r["rec"]["agents"]["implementer"], r, r["made"], [a for other in p.runs if other["ticket_approval"] == r["ticket_approval"] for a in other["made"] if a["provider"] == r["rec"]["agents"]["implementer"]]),
             "events": events(store, {"run": run_id, "limit": 500})["events"]}
 

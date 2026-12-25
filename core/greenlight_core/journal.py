@@ -103,18 +103,18 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
     db = store.db
     if not db.in_transaction:
         raise RuntimeError("an event is written in the transaction of what it tells of")
-    if run and phase is None:
-        phase = phase_of(db, run["run_id"])
     new = event(kind, payload, following(db), at or ids.now(), project_id, _repo(db, project_id), fact, run, phase)
     wrong = _wrong(kind, new["payload_schema"], payload) or (None if re.fullmatch(r"[!-~]+", fact) else "it does not say which fact it is about")
     if wrong:
         raise ValueError(f"an event {kind if kind in PAYLOADS else 'of another type'} cannot be written: {wrong}")
     there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (new["idempotency_key"],)).fetchone()
     if there:
-        first, when = strictjson.loads(there[0]), ("event_id", "occurred_at", "recorded_at")
-        if {k: v for k, v in first.items() if k not in when} != {k: v for k, v in new.items() if k not in when}:
+        first = strictjson.loads(there[0])  # the run can have gone on since then, and it is the same fact
+        if any(first[k] != new[k] for k in ("type", "project_id", "run_id", "ticket", "payload_schema", "payload")):
             raise registry.Conflict(f"another event was written as {new['idempotency_key']}")
         return first
+    if run and phase is None:
+        new["phase"] = phase_of(db, run["run_id"])
     errors = store.validator.errors("event", new)
     if errors:
         raise registry.InconsistentRecord(f"an event {kind} cannot be written as the contract says ({errors[0].partition(':')[0]})")
@@ -123,9 +123,15 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
 
 
 def phase_of(db, run_id) -> str | None:
-    """The last phase of a run that was recorded, or None: it was claimed before there was a Journal."""
-    last = db.execute("SELECT record_json FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone()
-    return last and strictjson.loads(last[0])["payload"]["to"]
+    """The last phase of a run that was recorded, or None: it was claimed before there was a Journal. An event that is damaged says nothing, and stops nobody: a lease has to be let go of whatever became of it."""
+    for text, in db.execute("SELECT record_json FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)):
+        try:
+            e = strictjson.loads(text)
+            if e["type"] == "phase.transition" and not _wrong(e["type"], e["payload_schema"], e["payload"]):
+                return e["payload"]["to"]
+        except (LookupError, TypeError, ValueError):
+            continue
+    return None
 
 
 def moved(store, run, to, reason, fact=None):

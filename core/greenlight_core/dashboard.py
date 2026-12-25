@@ -140,7 +140,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for name, value in {**_HEADERS, "Content-Type": "text/event-stream", "Connection": "close"}.items():
                 self.send_header(name, value)
             self.end_headers()
-            self._say("retry: 1000\nevent: hello\ndata: " + strictjson.dumps({**now, "reset": reset}))
+            self._say(f"retry: 1000\nid: {cursor}\nevent: hello\ndata: {strictjson.dumps({**now, 'reset': reset})}")  # with an id: whoever loses the connection before the first event has a cursor too
             quiet, pause = time.monotonic(), 0
             while not self.server.ending.wait(pause):
                 with views.looking(self.server.db, self.server.validator) as store:
@@ -148,7 +148,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return  # another journal is in its place: the browser comes back, and is told
                     found = journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project")) if store else []
                 for e in found:
-                    self._say(f"id: {e['event_id']}\nevent: journal\ndata: {strictjson.dumps(e)}")
+                    self._say(f"id: {e['event_id']}\nevent: journal\ndata: {strictjson.dumps({'origin': now['origin'], **e})}")
                     cursor = e["event_id"]
                 pause = 0 if len(found) == PAGE else LOOK
                 if found:
@@ -214,8 +214,9 @@ def start(home, validator, ui, port, say):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stop_file)  # it was for one that is gone
         db = home / "greenlight.db"
-        if statefiles.check_database(db) is not None:
-            registry.Store(db, validator, create=False).close()  # as any command does: a database of an earlier version gets its new tables, and from here on nothing is written in it
+        with views.looking(db, validator) as store:
+            if store and journal.name(store.db) is None:  # it would get its new tables from any command that opens it to write. This one never does
+                raise registry.RegistryError("this registry was last used by an earlier version of Greenlight: `greenlight projects list` brings it up to date, and then the dashboard can read it")
         try:
             server = Server(port, db, validator, ui)
         except OSError as e:

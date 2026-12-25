@@ -58,6 +58,21 @@ class Append(Events):
             with self.nothing(), self.assertRaisesRegex(registry.Conflict, "another event"):
                 self.add(s, payload={"revision": 9, "lifecycle": "BLOCKED", "onboarding": "none", "configuration": None})
 
+    def test_told_again_after_the_run_went_on(self):
+        """AC2: it is the same fact, whatever phase the run is in by now."""
+        run_id = ids.new_run_id()
+        with self.at("web") as h:
+            run = h.claim(run_id, 12)[1]
+            with h.store.tx():
+                first = self.add_(h.store, run)
+                journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")
+            with self.nothing(), h.store.tx():
+                self.assertEqual(self.add_(h.store, run), first)
+        self.assertEqual(first["phase"], "CLAIMED")
+
+    def add_(self, s, run):
+        return journal.append(s, "lease.acquired", {"expires_at": stamp(START), "resumed": True}, self.ids["web"], "again", run=run)
+
     def test_only_with_what_it_tells_of(self):
         """AC1: not on its own, and gone if that did not happen."""
         with self.store() as s, self.nothing():
@@ -299,6 +314,23 @@ class Told(Runs, Events):
                     do()
                 self.assertEqual([self.sql(f"SELECT * FROM {t}") for t in kept], before)
                 self.sql("DROP TRIGGER full")
+
+    def test_a_damaged_event_keeps_nobody_out(self):
+        """The last phase is read to say where the next one began. If it cannot be read, the one before it is the last that is known, and the lease is let go of all the same."""
+        for what, change in {"no JSON": "record_json = '{'", "another phase": "record_json = replace(record_json, 'IMPLEMENTING', 'CANARY')", "another type": "record_json = replace(record_json, '\"type\"', '\"kind\"')"}.items():
+            with self.subTest(what):
+                run_id = self.crashed_("api")
+                self.sql("DROP TRIGGER events_no_update")
+                self.sql(f"UPDATE events SET {change} WHERE run_id = ? AND type = 'phase.transition' AND event_id = (SELECT max(event_id) FROM events WHERE type = 'phase.transition')", run_id)
+                self.assertEqual(self.reconcile()["api"], "interrupted")
+                (kind, text), = self.sql("SELECT type, record_json FROM events ORDER BY event_id DESC LIMIT 1")
+                self.assertEqual((kind, json.loads(text)["phase"]), ("lease.expired", "CLAIMED"))
+                with self.at("api") as h:
+                    h.release(run_id, "abandoned")
+
+    def crashed_(self, alias):
+        with self.working(alias) as (_, run_id, _):
+            return run_id
 
     def test_a_damaged_project_keeps_nobody_out(self):
         """What it is called is read from its history, which nobody changes: its lease has to be let go of whatever became of its record."""

@@ -50,7 +50,10 @@ def _made(conn, where, *args) -> list[dict]:
         before = last.get(a["run_id"])
         if a["number"] != (before["number"] + 1 if before else 1) or before and before["end"] is None:
             raise registry.InconsistentRecord(f"the attempts of {a['run_id']} do not follow from each other")
-        a["end"] = outcome and {"outcome": outcome, "recorded_at": at, **strictjson.loads(result)}
+        try:
+            a["end"] = outcome and {"outcome": outcome, "recorded_at": at, **strictjson.loads(result)}
+        except (TypeError, ValueError):
+            raise registry.InconsistentRecord(f"how attempt {a['number']} of {a['run_id']} ended cannot be read") from None
         last[a["run_id"]] = a
         out.append(a)
     return out
