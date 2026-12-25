@@ -197,10 +197,11 @@ class Groups(unittest.TestCase):
                 ("one ran twice, and is there twice", [one, one], {}, ["tests/a.spec.js:1:1 ran 2 times"]),
                 ("one ran never", [ran(times=0)], {}, ["tests/a.spec.js:1:1 ran 0 times"]),
                 ("one with another name for `test`", [one, ran(9)], {}, ["tests/a.spec.js:9:1 ran, and there is no `test(` there"]),
-                ("a file where nobody looks", [one], {"tests/b.js": 'test("four", () => {});', "ui/c.mjs": '\ntest("five", f)'}, ["tests/b.js:1:1 is written there and did not run", "ui/c.mjs:2:1 is written there and did not run"]),
+                ("a file where nobody looks", [one], {"tests/b.js": 'test("four", () => {});', "tests/d.spec.JS": 'test("five", f)', "ui/c.mjs": '\ntest("six", f)'}, [f"{at}:1 is written there and did not run" for at in ("tests/b.js:1", "tests/d.spec.JS:1", "ui/c.mjs:2")]),
+                ("a title with marks in it", [one], {"tests/b.js": r'test("it says \"Live\"", f)'}, ["tests/b.js:1:1 is written there and did not run"]),
                 *((f"another form: {text}", [one], {"tests/b.js": f"\n{text}"}, [f"tests/b.js:2 {form}"]) for text in (
                     ' test("a", f)', 'test ("a", f)', 'test(`a`, f)', "test(a, f)", 'test("a" + b, f)', 'for (const a of []) test("a", f)', 'test.skip("a", f)', 'test .only("a", f)', 'test.\n  fixme("a", f)', 'test.describe("a", f)', 'test.describe.serial(a, f)', "test.skip()")),
-                ("what is of others", [one], {"node_modules/x/x.js": 'test("six", f)', "test-results/note.txt": 'test("seven", f)'}, [])):
+                ("what is of others", [one], {"node_modules/x/x.js": 'test("seven", f)', "test-results/note.txt": 'test("eight", f)'}, [])):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 for at, text in {"tests/a.spec.js": written, **more}.items():
                     (pathlib.Path(d) / at).parent.mkdir(parents=True, exist_ok=True)

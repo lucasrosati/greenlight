@@ -12,13 +12,13 @@ import sys
 
 DASHBOARD = pathlib.Path(__file__).resolve().parents[2] / "dashboard"
 CALL = r"(?<![.\w$])test(?:\s*\.\s*\w+)*\s*\("  # of `test`, or of anything that it has
-TEST = r'(?m)^test\("[^"]*",'  # with the same text twice Playwright refuses the file
+TEST = r'(?m)^test\("(?:[^"\\\n]|\\.)*",'  # with the same text twice Playwright refuses the file
 
 
 def lines(what, dashboard):
     """`file:line` of each, in every program that is there."""
     for p in sorted(dashboard.rglob("*")):
-        if re.fullmatch(r"\.[cm]?[jt]sx?", p.suffix) and "node_modules" not in p.parts:
+        if re.fullmatch(r"\.[cm]?[jt]sx?", p.suffix.lower()) and "node_modules" not in p.parts:
             text = p.read_text(encoding="utf-8")
             yield from (f"{p.relative_to(dashboard)}:{text.count(chr(10), 0, m.start()) + 1}" for m in re.finditer(what, text))
 
