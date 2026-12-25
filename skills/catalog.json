@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "version": 1,
+  "in_force": [
+    {
+      "id": "implement",
+      "version": 1
+    },
+    {
+      "id": "retro",
+      "version": 1
+    },
+    {
+      "id": "review",
+      "version": 1
+    },
+    {
+      "id": "tdd",
+      "version": 1
+    },
+    {
+      "id": "verify",
+      "version": 1
+    }
+  ],
+  "skills": [
+    {
+      "id": "implement",
+      "version": 1,
+      "source": "original",
+      "reference": null,
+      "license": "MIT",
+      "files": {
+        "SKILL.md": "sha256:3d6b0820d93c2a635aa8c19f29e955d37e8f671e36af1a5f61b0c60641b6b5de"
+      },
+      "roles": [
+        "implementer"
+      ],
+      "stages": [
+        "IMPLEMENTING"
+      ],
+      "requires": []
+    },
+    {
+      "id": "retro",
+      "version": 1,
+      "source": "original",
+      "reference": null,
+      "license": "MIT",
+      "files": {
+        "SKILL.md": "sha256:4793dc887903e2876ccc0114bbdf750ac4149bc9db3067030dad85c0779efce7"
+      },
+      "roles": [
+        "implementer"
+      ],
+      "stages": [
+        "RETRO"
+      ],
+      "requires": []
+    },
+    {
+      "id": "review",
+      "version": 1,
+      "source": "original",
+      "reference": null,
+      "license": "MIT",
+      "files": {
+        "SKILL.md": "sha256:22f0d9b03c5778c0895e950a3fa84d5129e652abb7da749a5fea1b16fdb22ae2"
+      },
+      "roles": [
+        "reviewer"
+      ],
+      "stages": [
+        "REVIEWING"
+      ],
+      "requires": []
+    },
+    {
+      "id": "tdd",
+      "version": 1,
+      "source": "original",
+      "reference": null,
+      "license": "MIT",
+      "files": {
+        "SKILL.md": "sha256:703cd126c14674d398731026d2ab8be59ec96a2a75b832864c930bb297230d69"
+      },
+      "roles": [
+        "implementer"
+      ],
+      "stages": [
+        "IMPLEMENTING"
+      ],
+      "requires": []
+    },
+    {
+      "id": "verify",
+      "version": 1,
+      "source": "original",
+      "reference": null,
+      "license": "MIT",
+      "files": {
+        "SKILL.md": "sha256:9ea6fa926c31ecd0cdf94f31a8068a8cde855f1905ceddef5f02a00c93546b47"
+      },
+      "roles": [
+        "reviewer"
+      ],
+      "stages": [
+        "VERIFYING"
+      ],
+      "requires": []
+    }
+  ]
+}

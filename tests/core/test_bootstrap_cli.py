@@ -391,7 +391,9 @@ class ReadOnly(Base):
         names = [os.path.basename(a) for e, a in seen if e == "open"]
         self.assertIn("package.json", names)
         relative = {a for e, a in seen if e == "open" and not os.path.isabs(a) and not a.isdigit()}
-        self.assertEqual(relative, {".github", "api", "package.json", "go.mod", "build.gradle", "Makefile", "AGENTS.md", "CLAUDE.md"})
+        shelf = {"skills"} | {p.name for p in (ROOT / "skills").rglob("*") if p.name not in (".DS_Store", "LICENSE")}  # Greenlight's own, opened name by name too
+        self.assertEqual([p for p in self.repo.rglob("*") if p.name in shelf], [])  # the project has nothing that is called like one
+        self.assertEqual(relative - shelf, {".github", "api", "package.json", "go.mod", "build.gradle", "Makefile", "AGENTS.md", "CLAUDE.md"})
         inside = {os.path.relpath(a, self.repo) for e, a in seen if e == "open" and a.startswith(str(self.repo))}
         self.assertEqual(inside, {".", ".git/config"})  # git gets the text of the second
 

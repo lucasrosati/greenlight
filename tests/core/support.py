@@ -205,7 +205,7 @@ class World:
     def own_checkout(self):
         """Run from a private copy of Greenlight, so a test can change the policy files it ships."""
         copy = self.tmp / "greenlight-copy"
-        for d in ("bin", "core", "schemas", "policy"):
+        for d in ("bin", "core", "schemas", "policy", "skills"):
             shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
         self.cli = copy / "bin" / "greenlight"
         return copy
