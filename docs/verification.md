@@ -26,6 +26,7 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 - **A layer can only add checks**. There is no way to write a removal, and a configuration that drops or changes one is less restrictive than the one before it, which is refused ([policy.md](policy.md#unauthorized-changes)).
 - **A check gives no permission.** That commands may run on this host is the capability `verify-local`, and pictures also need `playwright` or `ios-simulator`. Only a profile that is shipped has those, and a check without them is refused. `generic` has none, so it can have no check.
+- **An older Greenlight refuses a project that has checks**, also the dashboard of an older checkout: it does not know the key. Update it first.
 - `config apply` prints every check as it is, because it is a part of `effective_config_hash`, and so of what a person approves.
 - **What Bootstrap discovers in a repository is no command**, and neither is a script in a `package.json` that nobody named here. Whoever names `npm test` runs what the commit says that it is: that is the code of a worker, and the reason why no host has a runner before #47.
 

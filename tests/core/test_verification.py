@@ -185,9 +185,13 @@ class Read(unittest.TestCase):
         self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(3)), PASS)
         for what, kw in (("no picture before", {"after_png": good}), ("none after", {"before_png": good}), ("none", {}), ("cut off", {"before_png": good, "after_png": good[:-4]}), ("something else", {"before_png": good, "after_png": b"GIF89a" + good}), ("another signature", {"before_png": good, "after_png": b"GIF89a.." + good[8:]}),
                          ("no size", {"before_png": good, "after_png": png(0)}), ("empty", {"before_png": good, "after_png": b""}), ("a byte is another one", {"before_png": good, "after_png": good[:45] + b"x" + good[46:]}), ("something after its end", {"before_png": good, "after_png": good + b"x"}),
-                         ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)}), ("far too much", {"before_png": good, "after_png": png(1000, 1000, rows=400_000)})):
+                         ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)})):
             with self.subTest(what):
                 self.assertEqual(self.of("pictures", 0, **kw), UNKNOWN)
+        large = png(100, 100)
+        self.assertEqual(self.of("pictures", 0, before_png=large, after_png=large), PASS)
+        with unittest.mock.patch.object(checks, "LARGEST", 5000):  # a small file can have any number of bytes in it
+            self.assertEqual(self.of("pictures", 0, before_png=large, after_png=large), UNKNOWN)
         self.assertEqual((self.of("pictures", 1, before_png=good, after_png=good), self.of("pictures", None, before_png=good, after_png=good)), (UNKNOWN, UNKNOWN))
         self.assertEqual(checks.ADAPTERS["pictures"].judge(0, {"before.png": good, "after.png": png(3, 2)})[1], {"before": [2, 1], "after": [3, 2], "same": False})
 
