@@ -91,11 +91,13 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
 
 
 def _repo(db, project_id) -> str:
-    """What the repository of a project is called. That never changes, so its row and its first and last revision all say it. What most of them say counts: an event can also be written of a project that is damaged in one place."""
-    said = [name for name, in db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,))]
-    for text, in db.execute("SELECT record_json FROM project_revisions WHERE project_id = ?1 AND revision IN (SELECT min(revision) FROM project_revisions WHERE project_id = ?1 UNION SELECT max(revision) FROM project_revisions WHERE project_id = ?1)", (project_id,)):
-        with contextlib.suppress(LookupError, TypeError, ValueError):
-            said.append(strictjson.loads(text)["repo"]["canonical_remote"])
+    """What the repository of a project is called. That never changes, so its first revision, its record and its row all say it. What most of them say counts: an event can also be written of a project that is damaged in one place."""
+    said = []
+    for table, last in (("project_revisions", " ORDER BY revision LIMIT 1"), ("projects", "")):
+        for text, in db.execute(f"SELECT record_json FROM {table} WHERE project_id = ?{last}", (project_id,)):
+            with contextlib.suppress(LookupError, TypeError, ValueError):
+                said.append(strictjson.loads(text)["repo"]["canonical_remote"])
+    said += [name for name, in db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,))]
     names = collections.Counter(name for name in said if isinstance(name, str) and _REPO.fullmatch(name)).most_common(1)
     if not names:
         raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
@@ -134,7 +136,7 @@ def phase_of(db, run_id) -> str | None:
     for text, in db.execute("SELECT record_json FROM events WHERE run_id = ? AND type = 'phase.transition' ORDER BY event_id DESC", (run_id,)):
         try:
             e = strictjson.loads(text)
-            if e["type"] == "phase.transition" and not _wrong(e["type"], e["payload_schema"], e["payload"]):
+            if e["type"] == "phase.transition" and not _wrong(e["type"], e["payload_schema"], e["payload"]) and e["phase"] == e["payload"]["to"]:
                 return e["payload"]["to"]
         except (LookupError, TypeError, ValueError):
             continue
@@ -166,17 +168,17 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
-    out, repos, tickets = [], {}, {None: None}
+    out, repos, tickets = [], {}, {}
     for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
         n, project, its_key, kind, its_run, at, text = row
         try:
             e = strictjson.loads(text)
             fact = its_key.removeprefix(key(project, its_run, kind, ""))
             repo = repos[project] if project in repos else repos.setdefault(project, _repo(db, project))
-            if its_run not in tickets:
-                tickets[its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
+            if its_run and (project, its_run) not in tickets:
+                tickets[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
             whole = not validator.errors("event", e) and not _wrong(kind, e["payload_schema"], e["payload"]) and _FACT.fullmatch(fact) \
-                and e == event(kind, e["payload"], n, at, project, repo, fact, tickets[its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])
+                and e == event(kind, e["payload"], n, at, project, repo, fact, its_run and tickets[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])
         except (LookupError, TypeError, ValueError, AttributeError):
             whole = False
         out.append({"event_id": n, "project_id": project, "event": e} if whole else {"event_id": n, "project_id": None, "event": None})

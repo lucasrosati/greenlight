@@ -67,10 +67,10 @@ def _models(x) -> str | None:
 
 
 def sound(provider, u) -> bool:
-    """Whether this is something that usage() gives: each number known with its source, or not known and null."""
+    """Whether this is something that read() gives: each number known with its source, or not known and null. Codex says neither a model nor a cost."""
     try:
         tokens = (_count(u["input_tokens"]), _count(u["output_tokens"])) if u["quality"] == "observed" else None
-        return strictjson.dumps(u) == strictjson.dumps(usage(provider, _models(u["model"]), tokens, _money(u["cost_usd"])))
+        return (provider == "claude" or u["model"] is None and u["cost_usd"] is None) and strictjson.dumps(u) == strictjson.dumps(usage(provider, _models(u["model"]), tokens, _money(u["cost_usd"])))
     except (LookupError, TypeError, ValueError):
         return False
 

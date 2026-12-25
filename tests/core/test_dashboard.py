@@ -140,6 +140,7 @@ class Shown(Runs, Looks):
                              "what it used is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '2220', '\"canary\"') WHERE run_id = '{run_id}'", "how it ended is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"exit\": 0', '\"exit\": \"canary\"') WHERE run_id = '{run_id}'",
                              "one number of two is missing": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"input_tokens\": 2220', '\"input_tokens\": null') WHERE run_id = '{run_id}'", "unknown, and there are numbers": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"quality\": \"observed\"', '\"quality\": \"unknown\"') WHERE run_id = '{run_id}'",
                              "what it used is of another provider": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage', json('{json.dumps(providers.usage('codex', None, (1, 2)))}')) WHERE run_id = '{run_id}'",
+                             "it took less than no time": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.duration_ms', -1) WHERE run_id = '{run_id}'", "it ended in another way": f"UPDATE attempt_ends SET outcome = 'canary' WHERE run_id = '{run_id}'",
                              "it cost more than there is": f"UPDATE attempt_ends SET result_json = replace(result_json, '0.254', '1e308') WHERE run_id = '{run_id}'", "more is said of what it used": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage.outcome', 'done', '$.outcome', '/home/canary') WHERE run_id = '{run_id}'",
                              "a time": f"UPDATE attempts SET started_at = 'canary' WHERE run_id = '{run_id}'", "a commit": f"UPDATE claims SET base_commit = '/home/canary' WHERE run_id = '{run_id}'", "a criterion": f"UPDATE claim_criteria SET criterion = 'canary' || seq WHERE run_id = '{run_id}'",
                              "what it was allowed": "UPDATE project_revisions SET record_json = replace(record_json, '\"max_attempts\": 3', '\"max_attempts\": \"canary\"')" + f" WHERE project_id = '{self.ids['api']}' AND revision = (SELECT revision FROM claims WHERE run_id = '{run_id}')",
@@ -149,6 +150,7 @@ class Shown(Runs, Looks):
                 with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
                     for name, in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
                         c.execute(f"DROP TRIGGER {name}")
+                    c.execute("PRAGMA ignore_check_constraints = ON")
                     c.execute(change)
                 said = self.ask()
                 self.assertEqual((said["projects"]["total"], said["projects"]["damaged"], [(a["project_id"], a["what"]) for a in said["attention"] if a["what"] == "damaged"]), (3, 1, [(self.ids["api"], "damaged")]))

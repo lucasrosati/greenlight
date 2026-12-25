@@ -73,7 +73,7 @@ Filters for the project, the state, the provider and the period are in the addre
 `/api/stream` gives Server-Sent Events. The first message is `hello`; then each event of the Journal is a message `journal`, whose `id` is its `event_id`.
 
 - A client that lost the connection comes back with `Last-Event-ID`, as a browser does by itself, or with `after`. It gets everything after that, each event once and in order, also from a server that was started again.
-- A cursor needs `journal`, the name of the journal that it is of, as every answer gives it. Without it, with another one, or for an event that is not there, `hello` has `"reset": true` and what follows begins now: what the client has does not belong to it.
+- A cursor needs `journal`, the name of the journal that it is of, as every answer gives it: put it in the address before the first connection, so that it is there when the browser comes back. Only `after=0`, from the beginning, needs none. Without it, with another one, or for an event that is not there, `hello` has `"reset": true` and what follows begins now: what the client has does not belong to it.
 - At most 16 clients can listen. A page that nobody sees lets go of its stream, and goes on from its cursor. If there is no stream, the page still asks every 15 seconds.
 
 The API has no version of its own yet, and can change with the page. ADR-0004 also names `evidence` and `resources`: nothing writes those yet.

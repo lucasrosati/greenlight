@@ -14,7 +14,7 @@ import zlib
 from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, worktrees
 from test_checkpoints import WORK, Runs
 from test_integrity import VALIDATOR
-from test_leases import ALIASES, START, Host, stamp
+from test_leases import ALIASES, START, Host, project, stamp
 
 HASH = "sha256:" + "a" * 64
 RUN = {"run_id": "run_" + "0" * 26, "issue": 12, "spec_hash": HASH}
@@ -95,7 +95,8 @@ class Append(Events):
         unknown = {**good, **providers.usage("claude")}
         with self.store() as s:
             for what, payload in {"one number is missing": {**good, "input_tokens": None}, "no source": {**good, "source": None}, "unknown, and 0": {**unknown, "input_tokens": 0, "output_tokens": 0}, "unknown, with a source": {**unknown, "source": good["source"]}, "a cost that is unknown": {**good, "cost_quality": "unknown"},
-                                  "an unknown cost of 0": {**unknown, "cost_usd": 0}, "a cost without its quality": {**unknown, "cost_quality": "estimated"}, "the source of another provider": {**good, "provider": "codex"}, "estimated tokens": {**good, "quality": "estimated"}}.items():
+                                  "an unknown cost of 0": {**unknown, "cost_usd": 0}, "a cost without its quality": {**unknown, "cost_quality": "estimated"}, "the source of another provider": {**good, "provider": "codex"}, "estimated tokens": {**good, "quality": "estimated"},
+                                  "a cost that Codex does not say": {**good, **providers.usage("codex", None, (1, 2), 0.5)}, "a model that Codex does not say": {**good, **providers.usage("codex", "claude-opus-5-6", (1, 2))}}.items():
                 with self.subTest(what), self.nothing(), self.assertRaises(ValueError):
                     self.add(s, "usage.observed", payload, fact="attempt-1")
 
@@ -345,7 +346,8 @@ class Told(Runs, Events):
 
     def test_a_damaged_event_keeps_nobody_out(self):
         """The last phase is read to say where the next one began. If it cannot be read, the one before it is the last that is known, and the lease is let go of all the same."""
-        for what, change in {"no JSON": "record_json = '{'", "another phase": "record_json = replace(record_json, 'IMPLEMENTING', 'CANARY')", "another type": "record_json = replace(record_json, '\"type\"', '\"kind\"')"}.items():
+        for what, change in {"no JSON": "record_json = '{'", "another phase": "record_json = replace(record_json, 'IMPLEMENTING', 'CANARY')", "another type": "record_json = replace(record_json, '\"type\"', '\"kind\"')",
+                             "it went somewhere else": "record_json = replace(record_json, '\"to\": \"IMPLEMENTING\"', '\"to\": \"FAILED\"')"}.items():
             with self.subTest(what):
                 run_id = self.crashed_("api")
                 self.sql("DROP TRIGGER events_no_update")
@@ -367,6 +369,20 @@ class Told(Runs, Events):
         self.assertEqual(self.reconcile()["api"], "interrupted")
         self.assertEqual([(k, r) for k, r in self.sql("SELECT type, run_id FROM events ORDER BY event_id DESC LIMIT 1")], [("lease.expired", run_id)])
         self.assertNotIn("canary", repr(self.sql("SELECT * FROM events")))
+
+    def test_a_name_that_one_place_says_differently(self):
+        """A project with one revision only: its row, its record and its history. Any one of them can be damaged, and what was written stays whole."""
+        with self.store() as s:
+            s.register(project("fresh"))
+            its, = [r["project_id"] for r in s.list() if r["alias"] == "fresh"]
+        for what, change in {"the column": "UPDATE projects SET canonical_remote = 'github.com/synthetic/canary' WHERE alias = 'fresh'", "the record": "UPDATE projects SET record_json = replace(record_json, 'synthetic/fresh', 'synthetic/canary') WHERE alias = 'fresh'",
+                             "the history": "UPDATE project_revisions SET record_json = replace(record_json, 'synthetic/fresh', 'synthetic/canary') WHERE project_id = (SELECT project_id FROM projects WHERE alias = 'fresh')"}.items():
+            with self.subTest(what), contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+                c.execute("BEGIN")
+                c.execute("DROP TRIGGER project_revisions_no_update")
+                c.execute(change)
+                self.assertEqual([e["event"] and e["event"]["repo"] for e in journal.read(c, VALIDATOR, project_id=its)], ["github.com/synthetic/fresh"])
+                c.execute("ROLLBACK")
 
     def test_a_damaged_history_keeps_nobody_out(self):
         """Nor if it is the history that is damaged, and the record is not."""
@@ -444,6 +460,14 @@ class Read(Events):
         self.sql("UPDATE events SET record_json = replace(record_json, '\"phase\": \"CLAIMED\"', '\"phase\": \"MERGED\"') WHERE type = 'phase.transition'")
         with contextlib.closing(sqlite3.connect(self.db)) as c:
             self.assertEqual([e["event"] for e in journal.read(c, VALIDATOR, run_id=run_id) if not e["event"]], [None])
+
+    def test_a_run_under_another_project(self):
+        """Also when the same run was read right before, as what it is."""
+        run_id = self.claimed("api")
+        self.sql("DROP TRIGGER events_no_update")
+        self.sql("UPDATE events SET project_id = ?1, idempotency_key = replace(idempotency_key, ?2, ?1), record_json = replace(replace(record_json, ?2, ?1), 'synthetic/api', 'synthetic/web') WHERE run_id = ?3 AND type = 'phase.transition'", self.ids["web"], self.ids["api"], run_id)
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual([bool(e["event"]) for e in journal.read(c, VALIDATOR, after=6)], [True, True, False])
 
     def test_each_journal_has_a_name(self):
         """So that nobody goes on with the cursor of another one."""
