@@ -63,7 +63,7 @@ overrides of the others are compared byte by byte, also with real concurrent pro
 `approval_model.py` is the approval of a project (ADR-0007) as a small program that Greenlight does not use, and `test_approval_model.py` its cases, which also ask the core and want the same answer for the same reason, with throwaway
 keys and local repositories: what ends an approval, what only stops it, what does not affect it, and what happens at the same time.
 
-`test_groups.py` has the cases of the guard of the groups in which CI runs this suite, `tests/ci/check_core_groups.py`, and of the program that runs a group, `tests/ci/run_core_group.py`, and proves what CI may do and which checks it gives ([What CI runs](#what-ci-runs)).
+`test_groups.py` has the cases of the guard of the groups in which CI runs this suite, `tests/ci/check_core_groups.py`, of the program that runs a group, `tests/ci/run_core_group.py`, and of the one that looks at what the browser tests did, `tests/ci/check_browser_tests.py`. It proves what CI may do and which checks it gives ([What CI runs](#what-ci-runs)).
 `test_tickets.py` covers [tickets.md](tickets.md): the text of an Issue, its approval, dependencies, and the whole answer. GitHub is the `gh` shim. An "eligible" answer needs a ledger and a
 `READY` record that Greenlight cannot have, so those tests hand them to the command, and one checks that without them there is no such answer. A bootstrap is killed at every point.
 `test_leases.py` covers [leases.md](leases.md): real processes that compete for a lease, with the lock of the kernel and with the database alone; a kill and an error before and after every write of every operation, each followed by the recovery; a clock that
@@ -94,7 +94,8 @@ PICTURES=../docs/images npx playwright test --workers=1 pictures   # new picture
 
 They go through the pages with the mouse and the keyboard, use every filter, look at seven widths from 320 to 1920 pixels in light and dark, watch a run happen, stop the server and start it again, hide the page, and put another registry in the place of the one that is shown. Every test fails if the page asks another address, asks with anything but GET, or the browser complains.
 
-**CI does not run them.** That would be another check, and a change of the workflow (#54 was not to change it). Spec §15 wants them there, so it is for a ticket of its own. Until then, whoever changes `dashboard/`, `views.py` or `dashboard.py` runs them. What the server promises is tested in CI without a browser.
+**CI runs all of them** in the job `dashboard`, on Ubuntu, with the same one worker and with the pictures, which go into a temporary directory and nowhere else. `tests/ci/check_browser_tests.py` then compares each `test(` that is written in `dashboard/` with the report of Playwright. The job fails if one did not run exactly once and pass: if it is skipped, focused, expected to fail, passes only when it is tried again, or is in a file or under a filter where Playwright does not find it.
+Playwright itself says nothing about most of these. A `test(` in a comment counts as written too: delete it. On macOS they run where somebody starts them, and it is the same page.
 
 ### The computer that runs the tests
 
@@ -155,7 +156,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives twelve checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub can start none, for example for a pull request with conflicts or because of `[skip ci]` in a commit message; a required check is missing then, and that is no success.
+`.github/workflows/ci.yml` gives thirteen checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub can start none, for example for a pull request with conflicts or because of `[skip ci]` in a commit message; a required check is missing then, and that is no success.
 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|
@@ -165,12 +166,13 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 | `harness-macos` | macOS, bash 3.2 | the legacy runner end to end, the findings F2–F6 | 15 min |
 | `core-ubuntu (1)` to `(4)` | Ubuntu | one group of the core suite each | 15 min each |
 | `core-macos (1)` to `(4)` | macOS, launcher under bash 3.2 | the same groups | 15 min each |
+| `dashboard` | Ubuntu, Chromium | the pages of the dashboard on the synthetic demo, **every browser test once and in its first try** | 10 min |
 
 The jobs are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others.
 
 ### Checks to require
 
-`main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all twelve, as GitHub shows them:
+`main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all thirteen, as GitHub shows them:
 
 ```text
 contracts
@@ -185,9 +187,10 @@ core-macos (1)
 core-macos (2)
 core-macos (3)
 core-macos (4)
+dashboard
 ```
 
-- **None of them stands for another one.** Whoever required the ten of #48 has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1088 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 271 of the 1091 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -199,7 +202,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
 | 1 | `test_providers` (317 s), `test_integrity` (59), and in six runs of #54 `test_dashboard` (74) | 198 | about 450 s |
-| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 262 | about 377 s |
+| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), and `test_policy`, `test_schema` (2 together) | 265 | about 377 s |
 | 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_isolation` (87), `test_canon`, `test_discover` (1 together), and in six runs of #54 `test_journal` (100) | 357 | about 477 s |
 | 4 | `test_tickets` (93 s), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 271 | about 377 s |
 
@@ -215,6 +218,27 @@ In those five runs there were three groups, and one took up to 618 s of 900 for 
 - When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes more than two thirds of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has five. When more than five are ready, each one that gets no machine waits until another ends. That happens with two runs at once, and would happen within one run if there were a fifth group. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
+
+### What comes from outside
+
+Only the job `dashboard` installs something, and only for the time of the job. Nothing that it makes is uploaded.
+
+| What | From | What holds it |
+|---|---|---|
+| `@playwright/test` and its two parts | npm | the exact version in `dashboard/package.json`, and the sha512 of each in the lock file. `npm ci --ignore-scripts`: none of them runs a script of its own. `test_groups.py` fails for one without a digest, or from another place |
+| Chromium, without a window, and the `ffmpeg` that comes with it | the server of Playwright | the build that this version of Playwright names. Playwright does not look at the bytes, so the workflow has the sha256 of all files, and nothing of it runs before that is compared. The archive of Chromium is, byte for byte, the one that Google publishes |
+| Node, npm and the libraries that Chromium needs | the machine of GitHub (`ubuntu-latest`) | nothing. It is the machine that also gives bash, git, jq and Python to the other jobs. There is no second action for it, and no `apt` |
+
+- **When one of the servers does not answer,** both programs try again by themselves, and then the job fails. There is no other source, no cache and no way around the browser. Run the job again when they answer.
+- **For another version of Playwright,** change it in `dashboard/` (`npm install --save-dev --save-exact --ignore-scripts @playwright/test@<version>`). The job then fails and prints the new sha256. Do not copy it from there: make it on another computer, and compare the archive with the one of Google. `browserVersion` is in `node_modules/playwright-core/browsers.json`. Then write it into the workflow, and the digest of the workflow into its guard.
+
+```bash
+cd dashboard && npm ci --ignore-scripts
+export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d)" PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu26.04-x64   # the files for Linux, also on a Mac
+npx --no playwright install --only-shell chromium
+(cd "$PLAYWRIGHT_BROWSERS_PATH" && find . ! -type d ! -path './.links/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256)
+curl -fsSO "https://storage.googleapis.com/chrome-for-testing-public/<browserVersion>/linux64/chrome-headless-shell-linux64.zip"   # its files have to be the same
+```
 
 ## Real-repo smoke
 

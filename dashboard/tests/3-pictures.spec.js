@@ -2,7 +2,7 @@
 import path from "node:path";
 import { expect, go, runOf, test } from "./help.js";
 
-test.skip(!process.env.PICTURES, "only when somebody wants new ones");
+test.skip(!process.env.PICTURES, "only with a directory for them: CI gives a temporary one");
 const LOOKS = [["overview", "light", 1280, 860], ["overview", "dark", 1280, 860], ["projects", "light", 1280, 860], ["runs", "dark", 1280, 640], ["run-blocked", "dark", 1280, 1010], ["run-resumed", "light", 1280, 860], ["journal", "light", 1280, 760], ["usage", "dark", 1280, 1100], ["overview-phone", "dark", 390, 844], ["run-phone", "light", 390, 844]];
 for (const [name, colorScheme, width, height] of LOOKS) test(`${name} in ${colorScheme}`, async ({ page, request }) => {
   await page.setViewportSize({ width, height });

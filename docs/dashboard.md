@@ -100,4 +100,4 @@ The API has no version of its own yet, and can change with the page. ADR-0004 al
 
 ## Tests
 
-`tests/core/test_dashboard.py` has the server, the answers and the stream, and runs in CI. The pages are tested in Chromium with [Playwright](testing.md#the-dashboard-in-a-browser), on the synthetic demo.
+`tests/core/test_dashboard.py` has the server, the answers and the stream, and runs in CI. The pages are tested in Chromium with [Playwright](testing.md#the-dashboard-in-a-browser), on the synthetic demo, and that runs in CI too.
