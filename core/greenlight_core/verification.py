@@ -1,0 +1,329 @@
+"""Whether the commit of a run does what its ticket asks for, by commands that a person approved and by nobody's opinion (C2; spec v1 §7, §9, §12; docs/verification.md).
+
+A verification has a manifest: everything that its answer depends on, and nothing else. It is written down before anything starts. The answer is good for as long as the manifest that is made now is the same
+one and what is kept as evidence is what it was: that is worked out each time, and is stored nowhere.
+
+What runs is the code of a worker. It runs in a copy of the commit and under the supervisor of B3, and is taken for what it is: its output is counted and not kept, and its reports are only counted too.
+
+It is in shadow mode: it says what it found, and what comes next is for a person. No command uses it yet: no host has a runner (runner()), and nothing says which check shows which criterion (shown_by()).
+"""
+from __future__ import annotations
+
+import collections
+import contextlib
+import hashlib
+import os
+import time
+import typing
+
+from . import attempts, checkpoints, checks, executables, ids, journal, policy, registry, statefiles, strictjson, supervisor, worktrees
+
+MOST = 8 << 20  # bytes of a report or of a picture. A larger one is not read
+GONE, MOVED, LOOSE = "nobody saw it end", "something that it depends on was changed meanwhile", "the work is not committed"  # why a verification says nothing, whatever its checks do
+_ENTRY = {"kind": str, "commit": (str, type(None)), "sha256": str, "bytes": int}
+_CHECK = {"id": str, "adapter": str, "result": str, "reason": str, "evidence": [_ENTRY]}
+
+
+class NotSetUp(registry.RegistryError):
+    """This host cannot run the checks of the project. Nothing was started or recorded."""
+
+
+class Runner(typing.NamedTuple):
+    """What a host gives to the checks: the program of each name that a configuration can use, and all of their environment. Nothing of Greenlight's own environment is added."""
+    programs: dict
+    env: dict
+
+
+def runner() -> Runner | None:
+    """None, until what a worker wrote can run apart from Greenlight and from the operator, and that is proved (ADR-0009, #47)."""
+    return None
+
+
+def shown_by(store, run) -> dict:
+    """{criterion of the ticket: the ids of the checks that show it}. Empty: nothing that a person approves says it yet, and it is not guessed. So every criterion is UNKNOWN."""
+    return {}
+
+
+# ------------------------------------------------------------------------------------------ what it depends on
+def _digest(path) -> str:
+    with open(path, "rb") as f:
+        return f"sha256:{hashlib.file_digest(f, 'sha256').hexdigest()}"
+
+
+def manifest(h, run, proof, env) -> dict:
+    """Everything that the answer depends on, for the work that is there now. The same facts give the same manifest: no time, no number of a process and no path is in it."""
+    its, wrapper = runner(), attempts.command("HEAVY_WRAPPER", env)
+    if its is None:
+        raise NotSetUp("this host has nothing to run checks with; the owner has to set it up (spec §17)")
+    rec, inputs = h.store.get_config(h.project_id)
+    doc, db, git = policy.resolve(h.store.validator, inputs, h.project_id, rec["base_branch"]).doc, h.store.db, proof.git
+    made, todo = attempts.of(db, run["run_id"]), doc.get("verification", [])
+    if missing := sorted({c["argv"][0] for c in todo} - its.programs.keys()):
+        raise NotSetUp(f"this host has no program for {', '.join(map(repr, missing))}, which the checks of this project need; the owner has to set it up. No other one is used")
+    loose = git["uncommitted"]["changed_files"] or git["uncommitted"]["untracked_files"]
+    return {"kind": "verification-manifest", "schema_version": 1, "project_id": h.project_id, "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "attempt": made[-1]["number"],
+            "base_sha": run["base_commit"], "head_sha": None if loose else git["head_sha"],  # work that is not committed has no name
+            "checkpoint_id": checkpoints.holds(h, run, made, proof), "fingerprint": proof.fingerprint,
+            "configuration": {"revision": db.execute("SELECT max(revision) FROM config_revisions WHERE project_id = ?", (h.project_id,)).fetchone()[0],  # one that was changed, and changed back, is another one
+                              "effective_config_hash": rec["config"]["effective_config_hash"], "policy_hash": rec["policy"]["policy_hash"], "skills_hash": policy.digest(doc["skills"]) if "skills" in doc else None},
+            "criteria": [c for c, in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))], "shown_by": {c: sorted(by) for c, by in shown_by(h.store, run).items()},
+            "checks": todo, "programs": {n: _digest(executables.given(n, its.programs[n])) for n in sorted({c["argv"][0] for c in todo})}, "environment": policy.digest(its.env),
+            "wrapper": {"argv": policy.digest(wrapper), "program": _digest(wrapper[0])} if wrapper else None, "rules": checks.RULES}
+
+
+# ------------------------------------------------------------------------------------------ the ledger
+def _says(plan, done, reason) -> tuple[dict, str]:
+    """(the matrix of the criteria, the status). It is worked out from what the checks said, whenever it is asked for."""
+    matrix, status = checks.sum_up(done, plan["shown_by"], plan["criteria"])
+    return matrix, status if status == "fail" or not reason else "inconclusive"
+
+
+def of(conn, run_id) -> list[dict]:
+    """The verifications of a run, oldest first, each with its `manifest` and its `end` or None. Only if all of them add up."""
+    found = conn.execute("SELECT v.*, e.status, e.result_json, e.recorded_at AS ended_at FROM verifications v LEFT JOIN verification_ends e USING (run_id, number) WHERE v.run_id = ? ORDER BY v.seq", (run_id,))
+    names, out = [c[0] for c in found.description], []
+    for row in found.fetchall():
+        v = dict(zip(names, row))
+        plan, status, result, at = (v.pop(k) for k in ("manifest_json", "status", "result_json", "ended_at"))
+        try:
+            v |= {"manifest": (plan := strictjson.loads(plan)), "end": None}
+            good = v["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == v["manifest_hash"] and (plan["run_id"], plan["project_id"]) == (run_id, v["project_id"])
+            if status is not None:
+                end = strictjson.loads(result)
+                matrix, its = _says(plan, end["checks"], end["reason"])
+                good = good and status == its and strictjson.fits(end, {"reason": str, "checks": [_CHECK]}) and [(c["id"], c["adapter"]) for c in end["checks"]] == [(c["id"], c["adapter"]) for c in plan["checks"]] and all(c["reason"] in REASONS for c in end["checks"]) \
+                    and end["reason"] in ((GONE, LOOSE) if plan["head_sha"] is None else ("", GONE, MOVED)) and all(journal.HASH.fullmatch(e["sha256"]) for c in end["checks"] for e in c["evidence"])
+                v["end"] = {**end, "status": status, "matrix": matrix, "recorded_at": at}
+        except (LookupError, TypeError, ValueError, AttributeError):
+            good = False
+        if not good:
+            raise registry.InconsistentRecord(f"verification {len(out) + 1} of {run_id} does not add up")
+        out.append(v)
+    return out
+
+
+# ------------------------------------------------------------------------------------------ evidence
+def _where(store, run):
+    return store.path.parent / "artifacts" / run["project_id"] / run["run_id"] / "evidence"
+
+
+def _taken(path, most) -> bytes | None:
+    """A file, if it is one and not larger than that."""
+    try:
+        with os.fdopen(statefiles.open_checked(path, os.O_RDONLY), "rb") as f:
+            data = f.read(most + 1)
+    except (OSError, statefiles.StateError) as e:
+        if statefiles.of_the_computer(e):
+            raise worktrees.Unavailable("evidence cannot be read now: it can be asked again") from None
+        return None
+    return data if len(data) <= most else None
+
+
+def _named(data) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def _there(store, run, entry) -> bytes | None:
+    """What is kept under a name, only if it is that."""
+    data = _taken(_where(store, run) / entry["sha256"].removeprefix("sha256:"), entry["bytes"])
+    return data if data is not None and (len(data), _named(data)) == (entry["bytes"], entry["sha256"]) else None
+
+
+def _keep(store, run, kind, commit, data) -> dict:
+    """Keep something by its digest, for nobody else to read, and say what it is of."""
+    entry = {"kind": kind, "commit": commit, "sha256": _named(data), "bytes": len(data)}
+    if _there(store, run, entry) is None:
+        path = _where(store, run) / entry["sha256"].removeprefix("sha256:")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{path}.new")
+        with open(f"{path}.new", "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+            f.write(data)
+        os.replace(f"{path}.new", path)
+    return entry
+
+
+def _about(run, v, c) -> dict:
+    """Whose result it is. It is in what is kept of it, so that what is kept of another verification, run or project never passes for it."""
+    return {"kind": "verification-result", "schema_version": 1, "project_id": run["project_id"], "run_id": run["run_id"], "verification": v["number"], "manifest": v["manifest_hash"], **{k: c[k] for k in ("id", "adapter", "result", "reason")}}
+
+
+def whole(store, run, v) -> bool:
+    """Whether all that a verification kept is there as it was, and says what the ledger says. It is read each time that somebody goes by it."""
+    for c in v["end"]["checks"]:
+        first, *more = c["evidence"] or [None]
+        try:
+            said = strictjson.loads(_there(store, run, first).decode())
+            if not registry._same_json({k: said[k] for k in (*_about(run, v, c), "pictures")}, {**_about(run, v, c), "pictures": more}) or (first["kind"], first["commit"]) != ("result", v["manifest"]["head_sha"]) or any(_there(store, run, e) is None for e in more):
+                return False
+        except worktrees.Unavailable:
+            raise
+        except (LookupError, TypeError, ValueError, AttributeError):
+            return False
+    return True
+
+
+def commands(store, run, v) -> list[dict]:
+    """What a checkpoint says of what ran for a verification, each with the digest of its result."""
+    return [{"command": f"check {c['id']}", "exit_code": s["exit"], "started_at": s["started_at"], "duration_ms": s["duration_ms"], "evidence_sha256": c["evidence"][0]["sha256"]}
+            for c in v["end"]["checks"] for s in strictjson.loads(_there(store, run, c["evidence"][0]).decode())["sessions"] if s["exit"] is not None]
+
+
+# ------------------------------------------------------------------------------------------ what comes next
+def stage(h, run, made, proof, env) -> tuple[str, str, int | None, str | None]:
+    """checkpoints.stage(), and what the verifications of exactly this work add to it: whether one holds, whether another one could say more, or whether a person has to look."""
+    found = checkpoints.stage(h, run, made, proof)
+    if found[1] != "verify":
+        return found
+    try:
+        now = policy.digest(manifest(h, run, proof, env))
+    except (NotSetUp, executables.ProgramError):
+        return found
+    same = [v for v in of(h.store.db, run["run_id"]) if v["manifest_hash"] == now]
+    if not same:
+        return found
+    last, ck = same[-1], found[3]
+    status, reason, passed = last["end"]["status"], last["end"]["reason"], last["end"]["status"] == "pass"
+    if passed and whole(h.store, run, last):
+        return "VERIFYING", "review", None, checkpoints.verified(h.store, run, made, last["number"])
+    phase = "IMPLEMENTED" if passed or last["manifest"]["head_sha"] is None else "VERIFYING"  # evidence that is not there any more has to be made again
+    over = status == "fail" or reason == LOOSE or any(v["end"]["status"] == "fail" for v in same) or len(same) >= h.store.get(h.project_id)["limits"]["max_attempts"]  # nobody asks until the answer is another one
+    return phase, "person" if over else "verify", None, ck
+
+
+# ------------------------------------------------------------------------------------------ one check
+def _inside(copied, name) -> int:
+    """The directory of a copy that a check is started in. No link is followed: it could lead out of it."""
+    fd = os.open(copied, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in name.split("/") if name != "." else ():
+            its = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = its
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+_WHY = {**{why: said for why, (_, said) in attempts._ENDS.items()}, "not-started": "the directory that it starts in is not there", "gone": GONE}
+REASONS = checks.REASONS | set(_WHY.values())
+
+
+def _session(h, run, files, c, commit, until, env) -> tuple[dict, dict]:
+    """(how one run of a check ended, {name: bytes} of the files that its adapter reads). In a copy that nobody used before, under the supervisor and its limits, and with nothing left of it afterwards."""
+    its, run_id, began = runner(), run["run_id"], ids.now()
+    said = {"commit": commit, "started_at": began, "why": "not-started", "exit": None, "duration_ms": None, "stopped": None, "printed": None}
+    attempts._space(h, its)
+    copied = worktrees.copy(h, run, commit, env)
+    h.beat(run_id)  # that took its time
+    try:
+        where = _inside(copied / "copy", c["cwd"])
+    except OSError:
+        worktrees.discard(copied)
+        return said, {}
+    try:
+        with contextlib.suppress(FileNotFoundError):  # of the one before it: if this one is killed, that is not how it ended
+            os.unlink(f"{files}.end")
+        mark = attempts._mark(run_id, files.name)
+        supervisor.write(f"{files}.processes", supervisor.nobody(mark))
+        name, *rest = c["argv"]
+        attempts._supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [*attempts.command("HEAVY_WRAPPER", env), executables.given(name, its.programs[name]), *(a.replace("{evidence}", str(copied / "evidence")) for a in rest)],
+                                        "env": its.env, "where": where, "prompt": "", "reads": None, "timeout_s": max(0, min(c["timeout_s"], until - time.monotonic())), **attempts._limits()})
+    finally:
+        os.close(where)
+    h.quiet(run_id)
+    said["why"] = "gone"
+    if end := attempts._told(files):
+        said |= {k: end[k] for k in ("why", "exit", "duration_ms", "stopped", "printed")}
+    got = {n: data for n in checks.ADAPTERS[c["adapter"]].reads if (data := _taken(copied / "evidence" / n, MOST)) is not None}
+    worktrees.discard(copied)
+    return said, got
+
+
+def _check(h, run, v, files, c, until, env) -> dict:
+    """What one check says, with its evidence. The raw report is not kept, only how long it is and its digest: there can be anything in it. A picture is, if it is one."""
+    adapter, plan, ran, got = checks.ADAPTERS[c["adapter"]], v["manifest"], [], {}
+    for at in adapter.at:
+        said, its = _session(h, run, files, c, plan["base_sha"] if at == "base" else plan["head_sha"], until, env)
+        ran.append(said)
+        got |= its if len(adapter.at) == 1 else {f"{'before' if at == 'base' else 'after'}.png": data for data in its.values()}
+    ends = [s["exit"] if s["why"] == "exited" else None for s in ran]
+    result, facts, reason = adapter.judge(None if None in ends else next((n for n in ends if n), 0), got)
+    why = next((s["why"] for s in ran if s["why"] != "exited"), None)
+    out = {"id": c["id"], "adapter": c["adapter"], "result": result, "reason": _WHY.get(why, reason)}
+    pictures = [_keep(h.store, run, n.removesuffix(".png"), s["commit"], got[n]) for n, s in zip(("before.png", "after.png"), ran) if result == checks.PASS and n in got]
+    record = {**_about(run, v, out), "facts": facts, "sessions": ran, "read": {n: {"sha256": _named(data), "bytes": len(data)} for n, data in sorted(got.items())}, "pictures": pictures}
+    return {**out, "evidence": [_keep(h.store, run, "result", plan["head_sha"], strictjson.dumps(record).encode()), *pictures]}
+
+
+# ------------------------------------------------------------------------------------------ a verification
+def verify(h, run_id, number, env) -> tuple[str, dict]:
+    """("ended", the verification), or ("unchanged", the verification) when this number was made before, whatever it said. Waits until it is over.
+
+    Only of what resume() says is to be verified. The approvals of the claim are asked for right before it: to run what a worker wrote is an effect.
+    """
+    from . import resume
+    h.run(run_id)  # of this project
+    settle(h, run_id)
+    made = of(h.store.db, run_id)
+    if 0 < number <= len(made):
+        return "unchanged", made[number - 1]
+    if number != len(made) + 1:
+        raise ValueError(f"the next verification of {run_id} is number {len(made) + 1}")
+
+    def refuse(following):
+        if following != "verify":
+            raise registry.Conflict(f"what comes next of {run_id} is {following or 'nothing'}, and not to verify it")
+    if (its := runner()) is None:
+        raise NotSetUp("this host has nothing to run checks with; the owner has to set it up (spec §17)")
+    refuse(resume.resume(h, run_id, env)["next"])
+    files = attempts._place(h, run_id)
+    for d in (files.parent.parent, files.parent, files, files / "evidence"):
+        statefiles.directory(d)
+    files = files / f"verification-{number}"
+    attempts._space(h, its)
+    attempts._room(h, run_id, env)
+    commit = checkpoints.going_on(h, run_id, env)
+    run = h.run(run_id)
+    proof = checkpoints.observed(h, run, env)
+    refuse(stage(h, run, attempts.of(h.store.db, run_id), proof, env)[1])
+    plan = manifest(h, run, proof, env)
+    supervisor.write(f"{files}.processes", supervisor.nobody(attempts._mark(run_id, files.name)))  # before it is recorded: when that is there and this is not, somebody took it away
+    with h.as_found():
+        h.at_work(run_id)
+        attempts._as_claimed(h, run)
+        h.store.db.execute("INSERT INTO verifications VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, policy.digest(plan), strictjson.dumps(plan), commit, ids.now()))
+        if plan["head_sha"]:
+            journal.moved(h.store, run, "VERIFYING", f"verification {number} began", f"verification-{number}")
+    v, until = of(h.store.db, run_id)[-1], time.monotonic() + h.store.get(h.project_id)["limits"]["task_timeout_s"]
+    try:
+        done = [_check(h, run, v, files, c, until, env) for c in plan["checks"]]
+        now = checkpoints.observed(h, run, env)
+        _end(h, run_id, v, done, LOOSE if plan["head_sha"] is None else "" if policy.digest(manifest(h, run, now, env)) == v["manifest_hash"] else MOVED, now)
+    finally:
+        settle(h, run_id)
+    return "ended", of(h.store.db, run_id)[-1]
+
+
+def _end(h, run_id, v, done, reason, proof=None):
+    """Write down how a verification ended, what the Journal says of it, and its checkpoint if it passed: all of it, or nothing."""
+    plan, number = v["manifest"], v["number"]
+    matrix, status = _says(plan, done, reason)
+    with h._tx():
+        run = h.run(run_id)
+        h.store.db.execute("INSERT INTO verification_ends VALUES (NULL, ?, ?, ?, ?, ?)", (run_id, number, status, strictjson.dumps({"reason": reason, "checks": done}), ids.now()))
+        count = collections.Counter(m["result"] for m in matrix.values())
+        journal.append(h.store, "gate.decision", {"gate": "verification", "mode": "shadow" if plan["head_sha"] else "diagnosis", "number": number, "status": status, "manifest": v["manifest_hash"],
+                                                  "passed": count[checks.PASS], "failed": count[checks.FAIL], "unknown": count[checks.UNKNOWN], "skipped": count[checks.SKIPPED]}, h.project_id, f"verification-{number}", run)
+        if status == "pass":
+            checkpoints.write(h, h.at_work(run_id), attempts.of(h.store.db, run_id), "VERIFIED", number, "VERIFYING", proof)
+
+
+def settle(h, run_id):
+    """Write down that the last verification of a run ended without an answer, if it has no end: whoever made it is gone, or failed. Refused until it is proved, or confirmed, that nothing is left of what it started."""
+    made = of(h.store.db, run_id)
+    if not made or made[-1]["end"]:
+        return
+    h.quiet(run_id)
+    worktrees.discard_all(h, h.run(run_id))
+    _end(h, run_id, made[-1], [{"id": c["id"], "adapter": c["adapter"], "result": checks.UNKNOWN, "reason": GONE, "evidence": []} for c in made[-1]["manifest"]["checks"]], GONE)

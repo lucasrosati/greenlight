@@ -102,16 +102,24 @@ def _space(h, worker):
             raise Deferred(f"the disk has no room for a session at {place}: {free} bytes are free, and {statefiles.SPARE + DISK} are needed; nothing was started")
 
 
-def _room(h, run_id, env):
-    """Refuse when LOAD_CHECK of the operator (spec §11) says so: a program by its absolute path, and its arguments. Any answer but 0 defers."""
-    said = env.get("LOAD_CHECK", "")
+def command(name, env) -> list:
+    """A command of the operator (spec §11): a program by its absolute path, and its arguments. Empty if there is none."""
+    said = env.get(name, "")
     if not said.strip():
-        return
+        return []
     try:
         argv = shlex.split(said)
-        executables.given("LOAD_CHECK", argv[0])
     except ValueError:
-        raise executables.ProgramError("LOAD_CHECK is not a command") from None
+        raise executables.ProgramError(f"{name} is not a command") from None
+    executables.given(name, argv[0])
+    return argv
+
+
+def _room(h, run_id, env):
+    """Refuse when LOAD_CHECK of the operator says so. Any answer but 0 defers."""
+    argv = command("LOAD_CHECK", env)
+    if not argv:
+        return
     files, slash = _place(h, run_id) / f"load-{os.urandom(8).hex()}", os.open("/", os.O_RDONLY)
     text = {k: v for k, v in env.items() if (k + v).encode("utf-8", "ignore").decode() == k + v}
     try:
@@ -152,6 +160,8 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
     """
     run, prompt_hash = h.run(run_id), "sha256:" + hashlib.sha256(prompt.encode()).hexdigest()
     settle(h, run_id, env)
+    from . import verification
+    verification.settle(h, run_id)
     made = of(h.store.db, run_id)
     if 0 < number <= len(made):
         if made[number - 1]["prompt_hash"] != prompt_hash:
@@ -206,7 +216,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
             last = journal.phase_of(h.store.db, run_id)
-            if last == "IMPLEMENTED":  # _not_again() saw that its work was changed, and nobody had asked what comes next
+            if last in ("IMPLEMENTED", "VERIFYING"):  # _not_again() saw that its work was changed, and nobody had asked what comes next
                 journal.moved(h.store, run, "IMPLEMENTING", journal.CHANGED)
             elif last == "CLAIMED":  # its worktree is open here, and the event that said so is damaged
                 journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")

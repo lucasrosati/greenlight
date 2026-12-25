@@ -96,12 +96,25 @@ test("the timeline of a run that was interrupted and went on", async ({ page, re
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toBeHidden();
   await expect(page.locator(".phases [aria-current]")).toHaveText("Implemented");
-  await expect(page.getByText("that is not “verified”")).toBeVisible();
+  await expect(page.getByText("“Implemented” is not “verified”")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verifications" }).locator("..")).toContainText("None yet.");
+});
+
+test("a run that was verified, criterion by criterion", async ({ page, request }) => {
+  await go(page, `runs/${await runOf(request, 36)}`);
+  await expect(page.locator(".phases [aria-current]")).toHaveText("Verifying");
+  await expect(page.locator(".story li > span").filter({ hasText: /erif/ })).toHaveText(["Now verifying: verification 1 began", "Verification 1 passed: 2 of 2 criteria met", "Checkpoint: verified"]);
+  const row = page.getByRole("table", { name: "Verifications of the run" }).locator("tbody tr");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(/commit [0-9a-f]{10}.*It passed.*AC1 PASS.*AC2 PASS.*links-work PASS.*site-builds PASS/);
+  await expect(page.getByText("Nothing goes on because of one")).toBeVisible();
+  await go(page, "journal?period=30d&kind=verification");
+  await expect(page.locator("[data-event]")).toHaveCount(1);
 });
 
 test("a run that is blocked, with its budget", async ({ page, request }) => {
   await go(page, `runs/${await runOf(request, 81)}`);
-  await expect(page.locator(".phases li")).toHaveText(["Claimed", "Implementing", "Implemented", "Blocked"]);
+  await expect(page.locator(".phases li")).toHaveText(["Claimed", "Implementing", "Implemented", "Verifying", "Blocked"]);
   await expect(page.locator(".story")).toContainText("Now blocked: an approval of the claim could not be used");
   await expect(page.locator(".meter")).toHaveCount(5);
   await expect(page.getByRole("meter", { name: "Budget of the run in tokens" })).toHaveAttribute("aria-valuenow", "71");

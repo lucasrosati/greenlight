@@ -14,9 +14,10 @@ import subprocess
 import threading
 import time
 import unittest
+import unittest.mock
 import zlib
 
-from greenlight_core import cli, dashboard, ids, journal, leases, policy, providers, registry, statefiles, views
+from greenlight_core import cli, dashboard, ids, journal, leases, policy, providers, registry, statefiles, verification, views
 from support import CLI, PYTHON, ROOT
 from test_checkpoints import WORK, Runs
 from test_integrity import VALIDATOR
@@ -71,6 +72,40 @@ class Shown(Runs, Looks):
         self.assertEqual(r["sessions"][1]["duration_ms"], a["end"]["duration_ms"])
         self.assertEqual([(c["classification"], c["pending_criteria"], set(c["gates"].values())) for c in r["checkpoints"]], [("IMPLEMENTED", ["AC1", "AC2"], {"not_run"})])
         self.assertEqual([e["event"]["run_id"] for e in r["events"]], [run_id] * len(self.sql("SELECT 1 FROM events WHERE run_id = ?", run_id)))
+
+    def test_a_run_that_was_verified(self):
+        """C2: what it says of each criterion, and nothing that a check printed."""
+        self.profile, secret = "web-react", "sk-synthetic-0123456789"
+        with self.store() as s, s.tx():
+            rec = s.get("web")
+            s._write_config(rec, {**self.shipped(), "overrides": {"schema_version": 1, "project_id": rec["project_id"], "restrict": {"add_verification": [{"id": "unit", "adapter": "command", "argv": ["sh", "-c", "cat $HOME/says; exit $(cat $HOME/exit)"], "cwd": ".", "timeout_s": 60}]}}})
+        (self.worker_home / "says").write_text(secret)
+        (self.worker_home / "exit").write_text("0")
+        with unittest.mock.patch.object(verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"HOME": str(self.worker_home), "PATH": "/usr/bin:/bin"})), unittest.mock.patch.object(verification, "shown_by", lambda *_: {"AC1": ["unit"]}), self.working() as (h, run_id, where):
+            self.assertEqual(self.ask(f"/api/runs/{run_id}")["verifications"], [])
+            self.implement(h, run_id, WORK, "git add -A; git commit -q -m work")
+            verification.verify(h, run_id, 1, self.env)
+            r, head = self.ask(f"/api/runs/{run_id}"), self.git("rev-parse", "HEAD", cwd=where)
+            self.assertEqual((r["phase"], r["verifications"]), ("VERIFYING", [{"number": 1, "head_sha": head, "started_at": stamp(START), "recorded_at": stamp(START), "status": "inconclusive", "reason": "", "criteria": {"AC1": "PASS", "AC2": "UNKNOWN"},
+                                                                               "checks": [{"id": "unit", "adapter": "command", "result": "PASS", "reason": ""}]}]))
+            self.assertNotIn(secret, json.dumps(r))
+            for t in ("verifications", "verification_ends"):
+                self.sql(f"DROP TRIGGER {t}_no_update")
+            for change in (("UPDATE verification_ends SET status = 'pass'",), ("UPDATE verification_ends SET result_json = replace(result_json, '\"reason\": \"\"', ?)", f'"reason": "{secret}"'), ("UPDATE verifications SET started_at = ?", secret)):
+                self.sql(*change)
+                r = self.ask(f"/api/runs/{run_id}")
+                self.assertIsNone(r["verifications"])
+                self.assertNotIn(secret, json.dumps(r))
+
+    def test_a_registry_from_before_there_were_verifications(self):
+        """The dashboard makes no table. It says what does."""
+        for t in ("verification_ends", "verifications"):
+            self.sql(f"DROP TABLE {t}")
+        with self.assertRaisesRegex(registry.RegistryError, "an earlier version of Greenlight: `greenlight projects list`"):
+            self.ask()
+        with self.store():
+            pass
+        self.assertEqual(self.ask()["origin"], "real")
 
     def test_what_waits_for_somebody(self):
         blocked = self.crashed(None)
@@ -224,7 +259,7 @@ class Shown(Runs, Looks):
     def test_what_cannot_be_asked(self):
         run_id = ids.new_run_id()
         for where, pairs in (("/api/runs", [("state", "open")]), ("/api/runs", [("state", "finished"), ("state", "blocked")]), ("/api/runs", [("limit", "0")]), ("/api/runs", [("limit", "1000")]), ("/api/runs", [("provider", "x")]), ("/api/runs", [("project", "web")]), ("/api/runs", [("project", "prj_' OR 1")]),
-                             ("/api/runs", [("since", "yesterday")]), ("/api/events", [("after", "-1")]), ("/api/events", [("after", "1" * 30)]), ("/api/events", [("type", "gate.decision")]), ("/api/events", [("x", "1")]), ("/api/summary", [("state", "active")]), ("/api/usage", [("tz", "1e3")])):
+                             ("/api/runs", [("since", "yesterday")]), ("/api/events", [("after", "-1")]), ("/api/events", [("after", "1" * 30)]), ("/api/events", [("type", "effect.intent")]), ("/api/events", [("x", "1")]), ("/api/summary", [("state", "active")]), ("/api/usage", [("tz", "1e3")])):
             with self.subTest(where, pairs=pairs), self.assertRaises(views.Bad) as e:
                 views.answer(self.db, VALIDATOR, where, pairs)
             self.assertNotIn("OR 1", str(e.exception))

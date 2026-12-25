@@ -73,6 +73,7 @@ belongs to the test; every order of up to five events; and the whole way from th
 parents, and Greenlight, the supervisor and both are killed while they work. Around them there are processes of others that look the same, and each has to be there afterwards. A secret is put wherever a provider can put a text, and has to be in no file and no row of Greenlight.
 `test_checkpoints.py` covers [checkpoints.md](checkpoints.md) with the same repositories and provider: every field of a checkpoint, every kind of change in a worktree, some thirty ways in which what is recorded can contradict itself, each step that can come next, and the core killed or without a disk before and after each write while a run is resumed.
 `test_journal.py` covers [journal.md](journal.md): what every operation writes and that both are there or neither, ids, the same event twice, many processes at once, what cannot get into an event, and what a damaged one hides. Its class `Phases` has every transition of a run that is allowed and every one that is not, compared with the table of the [spec](spec/v1.md#history-phase-and-end): what takes a phase back, the one way out of `FAILED`, and that nobody comes back from an end.
+`test_verification.py` covers [verification.md](verification.md) with small programs of `/bin/sh`: what a configuration can name, every way in which a command, a report or a picture says nothing, the matrix, that a copy is the commit and only that, also when a worker changed the objects of its repository, each thing that a verification depends on changed alone, evidence that was changed, is gone or is of somebody else, some twenty ways in which what is recorded can contradict itself, and a verification that was killed, was late or could not write. The commands are synthetic; the processes, the repositories and the supervisor are real.
 `test_skills.py` covers [skills.md](skills.md) with synthetic skills: everything that a catalog, an entry, a name, a file or a text can have wrong, the layers, that every change is another configuration and ends an approval and a claim, who is given what, byte for byte, and that nothing else on the computer is read. Its class `Shipped` holds the skills that come with Greenlight, each version by its digest in `skills-golden.json`.
 `test_dashboard.py` covers the server of [dashboard.md](dashboard.md), always as another process that the command started: who gets an answer, that nothing changes whatever is asked, each filter, what is unknown or damaged, and a stream that is lost again and again while somebody writes and the server is started anew.
 `dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests.
@@ -191,23 +192,23 @@ core-macos (4)
 dashboard
 ```
 
-- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 305 of the 1159 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 384 of the 1222 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of five complete runs, four of #51 and the one of `main` at `238b899`. The groups were made anew from them in #52.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs, of #62 to #64. The groups were made anew from them in #65, because `test_verification` is a tenth of the whole.
 
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
-| 1 | `test_providers` (317 s), `test_integrity` (59), and in six runs of #54 `test_dashboard` (74) | 198 | about 450 s |
-| 2 | `test_checkpoints` (221 s), `test_doctor` (58), `test_executables` (42), `test_registry_cli` (32), `test_groups` (14), `test_lifecycle` (8), `test_policy`, `test_schema` (2 together), and since #63 `test_skills`, which is not in the sum | 333 | about 377 s |
-| 3 | `test_onboarding` (183 s), `test_approval_model` (106), `test_canon`, `test_discover` (1 together), and in six runs of #54 `test_journal` (100) | 323 | about 390 s |
-| 4 | `test_tickets` (93 s), `test_isolation` (87), `test_policy_verification` (77), `test_config_cli` (67), `test_leases` (54), `test_worktrees` (52), `test_bootstrap_cli` (33), `test_paths` (1) | 305 | about 464 s |
+| 1 | `test_providers` (323 s), `test_dashboard` (71), `test_integrity` (59), `test_executables` (40) | 244 | about 493 s |
+| 2 | `test_checkpoints` (265 s), `test_verification` (about 200, on another computer), `test_registry_cli` (31) | 159 | about 496 s |
+| 3 | `test_onboarding` (189 s), `test_journal` (109), `test_approval_model` (108), `test_doctor` (60), `test_skills` (17), `test_groups` (14), `test_canon`, `test_discover` (2 together) | 435 | about 499 s |
+| 4 | `test_isolation` (101 s), `test_policy_verification` (85), `test_tickets` (81), `test_config_cli` (68), `test_leases` (64), `test_worktrees` (53), `test_bootstrap_cli` (36), `test_lifecycle` (7), `test_paths` (3), `test_policy`, `test_schema` (2 together) | 384 | about 500 s |
 
-In those five runs there were three groups, and one took up to 618 s of 900 for the whole job. The same tree can take a third longer from one run to the next, because the machines differ.
+The same tree can take a third longer from one run to the next, because the machines differ: in those four runs a group of the ones before took between 319 and 585 s, of 900 for the whole job.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),

@@ -2,13 +2,20 @@
 
 What comes next follows from what is observed now: the same facts give the same step, whoever asks and whenever. The text of a checkpoint, of a reason or of a provider is no fact.
 
-No command uses this yet: nothing is eligible, and there is no step after the implementation.
+No command uses this yet: nothing is eligible, and there is no step after the verification.
 """
 from __future__ import annotations
 
-from . import attempts, checkpoints, journal, leases, worktrees
+from . import attempts, checkpoints, journal, leases, verification, worktrees
 
-_FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED}
+_FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED,
+          ("IMPLEMENTED", "VERIFYING"): journal.HOLDS, ("VERIFYING", "IMPLEMENTED"): journal.OVER, ("VERIFYING", "IMPLEMENTING"): journal.CHANGED}
+
+
+def _way(last, phase) -> list[str]:
+    """The phases from one to another, with nothing left out."""
+    through = "IMPLEMENTED" if phase == "VERIFYING" else "IMPLEMENTING"
+    return [phase] if (last, phase) in _FOUND or through in (last, phase) else [*_way(last, through), phase]
 
 
 def _record(h, run, phase, env, found, look):
@@ -29,7 +36,7 @@ def _record(h, run, phase, env, found, look):
     with h.as_found() if last == "FAILED" else h._tx():
         if last == "FAILED":
             h.at_work(run_id)
-        for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:
+        for to in _way(last, phase):
             journal.moved(h.store, run, to, _FOUND.get((last, to), "it was found so"))  # which is no reason, and refused
             last = to
 
@@ -37,8 +44,8 @@ def _record(h, run, phase, env, found, look):
 def resume(h, run_id, env) -> dict:
     """{phase, next, attempt, checkpoint} of a run, once everything is written down that happened before. Starts nothing, and changes nothing in the worktree.
 
-    `next`: "prepare" its worktree, "implement" (with the number of the attempt), "verify", a "person" has to look, or None when the run is closed. `checkpoint` is the one that proves the
-    implementation when it is to be verified, and the last one if not. Refused while something that the run started could be alive, and when what is recorded does not add up.
+    `next`: "prepare" its worktree, "implement" (with the number of the attempt), "verify", "review", a "person" has to look, or None when the run is closed. `checkpoint` is the one of the
+    implementation when it is to be verified, the one of the verification when that holds, and the last one if not. Refused while something that the run started could be alive, and when what is recorded does not add up.
     """
     def said(phase, following, attempt=None, checkpoint=None):
         last = checkpoints.of(h.store, h.run(run_id), attempts.of(h.store.db, run_id))
@@ -49,6 +56,7 @@ def resume(h, run_id, env) -> dict:
         return said(None, None)
     h.reconcile()
     attempts.settle(h, run_id, env)
+    verification.settle(h, run_id)
     made = attempts.of(h.store.db, run_id)
     checkpoints.noted(h, run_id, made, env)
     if h.run(run_id)["state"] != "blocked":
@@ -57,7 +65,7 @@ def resume(h, run_id, env) -> dict:
             run = h.run(run_id)
 
             def look():
-                return checkpoints.stage(h, run, made, checkpoints.observed(h, run, env))
+                return verification.stage(h, run, made, checkpoints.observed(h, run, env), env)
             phase, following, attempt, proof = found = look()
             try:
                 if following == "implement":

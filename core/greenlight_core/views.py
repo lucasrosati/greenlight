@@ -15,7 +15,7 @@ import math
 import re
 import sqlite3
 
-from . import VERSION, attempts, checkpoints, ids, journal, leases, providers, registry, strictjson
+from . import VERSION, attempts, checkpoints, checks, ids, journal, leases, providers, registry, strictjson, verification
 
 STATES = ("active", "interrupted", "blocked", "finished", "abandoned")
 _DAYS = 366  # the most days that a chart gets
@@ -216,6 +216,18 @@ def runs(store, q) -> dict:
     return {"runs": page[:limit], "total": len(found), "next": page[limit - 1]["seq"] if len(page) > limit else None}
 
 
+def _verifications(store, run_id) -> list | None:
+    """Each verification of a run, with what it says of each criterion. None if they do not add up, or have a word in them that the core does not know."""
+    try:
+        made = [{"number": v["number"], "head_sha": v["manifest"]["head_sha"], "started_at": v["started_at"], "recorded_at": v["end"] and v["end"]["recorded_at"], "status": v["end"] and v["end"]["status"], "reason": v["end"] and v["end"]["reason"],
+                 "criteria": {c: m["result"] for c, m in v["end"]["matrix"].items()} if v["end"] else {}, "checks": [{k: c[k] for k in ("id", "adapter", "result", "reason")} for c in v["end"]["checks"]] if v["end"] else []} for v in verification.of(store.db, run_id)]
+        good = all(journal.TIME.fullmatch(t) for v in made for t in (v["started_at"], v["recorded_at"]) if t is not None) and all(v["head_sha"] is None or journal.COMMIT.fullmatch(v["head_sha"]) for v in made) \
+            and all(_CRITERION.fullmatch(c) for v in made for c in v["criteria"]) and all(re.fullmatch(checks._NAME, c["id"]) for v in made for c in v["checks"])
+        return made if good else None
+    except (registry.RegistryError, TypeError):
+        return None
+
+
 def run(store, run_id) -> dict:
     row = store and store.db.execute("SELECT project_id FROM claims WHERE run_id = ?", (run_id,)).fetchone()
     if not row:
@@ -231,7 +243,7 @@ def run(store, run_id) -> dict:
         kept = None
     worktree = store.db.execute("SELECT status FROM worktree_events WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
     return {**p.run(r), "damaged": False, "base_commit": r["base_commit"], "spec_hash": r["spec_hash"], "config_hash": r["effective_config_hash"], "criteria": r["criteria"],
-            "worktree": worktree and worktree[0], "timeout_s": r["rec"]["limits"]["task_timeout_s"], "checkpoints": kept,
+            "worktree": worktree and worktree[0], "timeout_s": r["rec"]["limits"]["task_timeout_s"], "checkpoints": kept, "verifications": _verifications(store, run_id),
             "sessions": [{"number": a["number"], "provider": a["provider"], "started_at": a["started_at"], "timeout_s": a["timeout_s"], "allowed_tokens": a["tokens"], "allowed_cents": a["cents"],
                           **{k: a["end"] and a["end"][k] for k in ("outcome", "recorded_at", "exit", "duration_ms", "usage")}, "work": a["end"] and a["end"]["work"] and {k: a["end"]["work"][k] for k in ("commits", "changed", "added")}} for a in r["made"]],
             "budgets": _budgets(r["rec"]["limits"], r["rec"]["agents"]["implementer"], r, r["made"], [a for other in p.runs if other["ticket_approval"] == r["ticket_approval"] for a in other["made"] if a["provider"] == r["rec"]["agents"]["implementer"]]),
@@ -277,7 +289,7 @@ def looking(path, validator):
     with contextlib.closing(store):
         store.db.execute("BEGIN")
         try:
-            if journal.name(store.db) is None:  # it gets its new tables, and a name, from any command that opens it to write. This one never does
+            if journal.name(store.db) is None or not store.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'verification_ends'").fetchone():  # it gets its new tables, and a name, from any command that opens it to write. This one never does
                 raise registry.RegistryError("this registry was last used by an earlier version of Greenlight: `greenlight projects list` brings it up to date, and then the dashboard can read it")
             yield store
         finally:

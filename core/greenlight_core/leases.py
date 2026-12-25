@@ -225,7 +225,8 @@ class Holder:
     def _doubts(self, run_id) -> tuple[set, dict]:
         """(processes that are alive, {session: why nothing proves that all of it has ended}), of the sessions of a run that have no end in the ledger, and that nobody confirmed."""
         where, alive, doubts, db = self.store.path.parent / "artifacts" / self.project_id / run_id, set(), {}, self.store.db
-        made = {str(n): outcome for n, outcome in db.execute("SELECT number, outcome FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
+        made = {str(n): outcome for n, outcome in db.execute("SELECT number, outcome FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ?", (run_id,))} \
+            | {f"verification-{n}": status for n, status in db.execute("SELECT number, status FROM verifications LEFT JOIN verification_ends USING (run_id, number) WHERE run_id = ?", (run_id,))}
         sure = {n for n, outcome in made.items() if outcome} | {s for (s,) in db.execute("SELECT session FROM confirmations WHERE run_id = ?", (run_id,))}
         try:
             there = {n.removesuffix(".processes") for n in os.listdir(where) if n.endswith(".processes")} if os.path.lexists(where) else set()
@@ -457,6 +458,8 @@ class Holder:
             self.quiet(run_id)
             if self.store.db.execute("SELECT 1 FROM attempts LEFT JOIN attempt_ends USING (run_id, number) WHERE run_id = ? AND outcome IS NULL", (run_id,)).fetchone():
                 raise registry.RegistryError(f"an attempt of {run_id} has no end: settle it first")
+            if self.store.db.execute("SELECT 1 FROM verifications LEFT JOIN verification_ends USING (run_id, number) WHERE run_id = ? AND status IS NULL", (run_id,)).fetchone():
+                raise registry.RegistryError(f"a verification of {run_id} has no end: settle it first")
             if status == "finished":
                 if run["state"] == "blocked" or unrecorded:
                     raise Blocked(f"{run_id} is blocked: it cannot be finished")

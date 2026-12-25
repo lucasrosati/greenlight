@@ -76,7 +76,9 @@ const quality = (q) => h("span", { class: QUALITY[q][0] }, QUALITY[q][1]);
 
 const stateOf = (r) => (r.state === "active" && r.late ? "late" : r.phase === "FAILED" && r.state !== "blocked" && !r.ended_at ? "failed" : r.state);
 const lampOf = (r) => { const [shape, words] = STATES[stateOf(r)]; return state(shape, words, stateOf(r) === "active"); };
-const PHASES = { READY: "Ready", CLAIMED: "Claimed", IMPLEMENTING: "Implementing", IMPLEMENTED: "Implemented", BLOCKED: "Blocked", FAILED: "Failed" };
+const PHASES = { READY: "Ready", CLAIMED: "Claimed", IMPLEMENTING: "Implementing", IMPLEMENTED: "Implemented", VERIFYING: "Verifying", BLOCKED: "Blocked", FAILED: "Failed" };
+const SAYS = { pass: ["done", "passed"], fail: ["cross", "failed"], inconclusive: ["late", "gave no answer"], skip: ["late", "left something out"] };
+const RESULTS = { PASS: "done", FAIL: "cross", UNKNOWN: "late", SKIPPED: "late" };
 
 // what an event says, in a sentence. Its data are words that the core knows
 const TELLS = {
@@ -84,14 +86,15 @@ const TELLS = {
   "onboarding.planned": () => ["dot", "Onboarding began"], "onboarding.applied": () => ["done", "Onboarding applied"], "onboarding.verified": () => ["done", "Onboarding verified"],
   "run.started": (p) => ["on", `Run began at commit ${p.base_commit.slice(0, 10)}`], "run.finished": (p) => (p.outcome === "finished" ? ["done", "Run finished"] : ["off", "Run abandoned"]),
   "phase.transition": (p) => [p.to === "BLOCKED" ? "stop" : p.to === "FAILED" ? "cross" : p.to === "IMPLEMENTED" ? "done" : "dot", p.from === p.to ? p.reason[0].toUpperCase() + p.reason.slice(1) : p.to === "CLAIMED" && p.from === "READY" ? "The ticket was claimed" : `Now ${(PHASES[p.to] || p.to).toLowerCase()}: ${p.reason}`],
-  "checkpoint.written": (p) => [p.classification === "IMPLEMENTED" ? "flag" : "flagoff", `Checkpoint: ${p.classification.toLowerCase()}`],
+  "checkpoint.written": (p) => [p.classification === "IMPLEMENTED" || p.classification === "VERIFIED" ? "flag" : "flagoff", `Checkpoint: ${p.classification.toLowerCase()}`],
   "lease.acquired": (p) => ["dot", p.resumed ? "Went on after an interruption" : "Took the lease of the repository"], "lease.released": () => ["dot", "Let go of the lease"], "lease.expired": (p) => ["pause", `Interrupted: ${p.why}`],
   "usage.observed": (p) => [OUTCOMES[p.outcome][0], [`Attempt ${p.attempt} ended: ${OUTCOMES[p.outcome][1].toLowerCase()}. Tokens `, amount(one(p), "tokens"), ", cost ", amount(one(p), "cost")]],
   "github.observed": () => ["late", "An approval has ended"],
+  "gate.decision": (p) => [SAYS[p.status][0], `${p.mode === "diagnosis" ? "Diagnosis" : "Verification"} ${p.number} ${SAYS[p.status][1]}: ${p.passed} of ${count(p.passed + p.failed + p.unknown + p.skipped, "criterion", "criteria")} met`],
 };
 const told = (e) => (e.event ? TELLS[e.event.type](e.event.payload) : ["cross", `Event ${e.event_id} is damaged, and is not shown`]);
 const KINDS = { project: ["Projects", ["registry.registered", "registry.updated", "registry.lifecycle", "onboarding.planned", "onboarding.applied", "onboarding.verified"]], run: ["Runs", ["run.started", "run.finished", "phase.transition"]], lease: ["Leases", ["lease.acquired", "lease.expired", "lease.released"]],
-  checkpoint: ["Checkpoints", ["checkpoint.written"]], usage: ["Usage", ["usage.observed"]], approval: ["Approvals", ["github.observed"]] };
+  checkpoint: ["Checkpoints", ["checkpoint.written"]], usage: ["Usage", ["usage.observed"]], approval: ["Approvals", ["github.observed"]], verification: ["Verifications", ["gate.decision"]] };
 
 // ---------------------------------------------------------------- where we are: all of it is in the address
 const PAGES = { overview: "Overview", projects: "Projects", runs: "Runs", journal: "Event Journal", usage: "Usage" };
@@ -247,8 +250,11 @@ const pages = {
         panel("What happened", null, h("ol", { class: "story" }, [...r.events].reverse().map((e) => { const [shape, words] = told(e); return h("li", null, lamp(shape), h("span", null, words), e.event ? time(e.event.recorded_at, false) : null); })), r.events.length ? null : h("p", { class: "muted" }, "It was claimed before there was a Journal.")),
         h("div", { class: "head", "data-column": true },
           panel("Budget", r.budgets.length ? "A session that does not say what it used counts for all that it was allowed." : null, r.budgets.length ? r.budgets.map(meter) : h("p", { class: "muted" }, `None is set for ${PROVIDERS[r.provider]}. A run has ${count(r.max_attempts, "attempt")} of ${lasted(r.timeout_s * 1000)}.`)),
-          panel("Checkpoints", "What was observed. A checkpoint is no approval, and nothing is verified yet.", r.checkpoints === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.checkpoints.length ? h("ul", { class: "list" }, [...r.checkpoints].reverse().map((c) => h("li", null, state(c.classification === "IMPLEMENTED" ? "flag" : "flagoff", c.classification[0] + c.classification.slice(1).toLowerCase()), h("span", { class: "muted" }, `attempt ${c.attempt}, ${c.head_sha ? `commit ${c.head_sha.slice(0, 10)}, ` : ""}${count(c.changed_files + c.untracked_files, "file")} not committed`), time(c.created_at)))) : h("p", { class: "muted" }, "None yet.")),
-          panel("Of the ticket", null, h("dl", { class: "facts" }, fact("Began at commit", hash(r.base_commit)), fact("Text of the ticket", hash(r.spec_hash)), fact("Configuration", hash(r.config_hash)), fact("Criteria, all pending", r.criteria.join(", ") || "none on record"), fact("Worktree", r.worktree || "none"), fact("Last sign", time(r.last_sign)))))),
+          panel("Checkpoints", "What was observed. A checkpoint is no approval.", r.checkpoints === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.checkpoints.length ? h("ul", { class: "list" }, [...r.checkpoints].reverse().map((c) => h("li", null, state(c.classification === "IMPLEMENTED" || c.classification === "VERIFIED" ? "flag" : "flagoff", c.classification[0] + c.classification.slice(1).toLowerCase()), h("span", { class: "muted" }, `attempt ${c.attempt}, ${c.head_sha ? `commit ${c.head_sha.slice(0, 10)}, ` : ""}${count(c.changed_files + c.untracked_files, "file")} not committed`), time(c.created_at)))) : h("p", { class: "muted" }, "None yet.")),
+          panel("Of the ticket", null, h("dl", { class: "facts" }, fact("Began at commit", hash(r.base_commit)), fact("Text of the ticket", hash(r.spec_hash)), fact("Configuration", hash(r.config_hash)), fact("Criteria", r.criteria.join(", ") || "none on record"), fact("Worktree", r.worktree || "none"), fact("Last sign", time(r.last_sign)))))),
+      panel("Verifications", "By commands that the configuration names, and by nobody’s opinion. Nothing goes on because of one: it only says what it found.", r.verifications === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.verifications.length ? table("Verifications of the run", [["No.", (v) => v.number],
+        ["Of", (v) => (v.head_sha ? h("span", null, "commit ", hash(v.head_sha)) : "work that is not committed: a diagnosis")], ["Says", (v) => (v.status ? h("span", null, state(SAYS[v.status][0], `It ${SAYS[v.status][1]}`), v.reason ? h("span", { class: "under" }, v.reason) : null) : state("on", "Not yet", true))],
+        ["Criteria", (v) => results(Object.entries(v.criteria))], ["Checks", (v) => results(v.checks.map((c) => [c.id, c.result, c.reason]))], ["Ended", (v) => time(v.recorded_at, false)]], r.verifications) : h("p", { class: "muted" }, "None yet.")),
       panel("Sessions", null, attempts ? table("Sessions of the run", [["Attempt", (a) => a.number], ["Provider", (a) => PROVIDERS[a.provider]], ["Ended", (a) => (a.outcome ? state(...OUTCOMES[a.outcome]) : state("on", "Not yet", true))], ["Began", (a) => time(a.started_at, false)], ["Took", (a) => (a.duration_ms === null ? unknown("Nobody saw it end") : lasted(a.duration_ms)), true],
         ["Tokens", (a) => [amount(one(a.usage), "tokens", true), " ", a.usage && a.usage.quality !== "unknown" ? quality(a.usage.quality) : null], true], ["Cost", (a) => [amount(one(a.usage), "cost"), " ", a.usage && a.usage.cost_quality !== "unknown" ? quality(a.usage.cost_quality) : null], true], ["Model", (a) => (a.usage && a.usage.model ? a.usage.model.split(",").join(", ") : unknown("The provider did not say it, or it is a name that the core does not know"))]], r.sessions) : h("p", { class: "muted" }, "No provider was started yet."))]];
   },
@@ -282,10 +288,12 @@ let last = { at: null, id: 0 };
 const fact = (term, value) => h("div", null, h("dt", null, term), h("dd", null, value));
 const figure = (term, value, words) => h("div", null, h("dt", null, term), h("dd", null, h("p", { class: "big" }, value), h("p", { class: "small" }, words)));
 
+const results = (all) => h("ul", { class: "list" }, all.map(([name, result, why]) => h("li", null, state(RESULTS[result], `${name} ${result}`), why ? h("span", { class: "muted" }, why) : null)));
+
 function phases(r) {
-  const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED"], n = at.indexOf(r.phase), reached = new Set(r.events.map((e) => e.event?.type === "phase.transition" && e.event.payload.to));
+  const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING"], n = at.indexOf(r.phase), reached = new Set(r.events.map((e) => e.event?.type === "phase.transition" && e.event.payload.to));
   return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(i === n && r.phase !== "IMPLEMENTED" ? "on" : n < 0 ? (reached.has(p) ? "done" : "off") : i <= n ? "done" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
-    h("p", { class: "muted" }, "Verification, review, pull request and merge are not built yet. No run has got past “implemented”, and that is not “verified”."));
+    h("p", { class: "muted" }, "Review, pull request and merge are not built yet. “Implemented” is not “verified”, and “verifying” does not say with what result: that is below."));
 }
 
 function meter(b) {

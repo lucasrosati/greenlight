@@ -15,6 +15,7 @@ import errno
 import hashlib
 import os
 import pathlib
+import shutil
 import stat
 import tempfile
 import typing
@@ -68,9 +69,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(h, where, args, env, most=None, spool=None, **extra) -> bytes:
-    """It keeps the lease of the project while it runs, also if whoever started it is gone."""
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={where}", *args], where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
+def _git(h, where, args, env, most=None, spool=None, tree=None, given=b"", **extra) -> bytes:
+    """It keeps the lease of the project while it runs, also if whoever started it is gone. `tree`: other files than those of the worktree."""
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={tree or where}", *args], tree or where, env, PATIENCE, given, {**_ALONE, **extra}, (h.lock,), most, spool)
     if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
@@ -365,6 +366,67 @@ def evidence(h, run, env) -> Evidence:
            "uncommitted": {"diff_sha256": _digest_of(tracked) if changed else None, "untracked_sha256": _digest_of(b"".join(b"%s %s\n" % (n, inside) for n, _, inside in new)) if added else None,
                            "changed_files": len(changed), "untracked_files": len(added)}}
     return Evidence(git, own, _digest_of(b"\0\0".join((str(own).encode(), seen["head"].encode(), repr(inner).encode(), tracked, *(b"%s %s %s" % n for n in new)))))
+
+
+def copy(h, run, commit, env) -> pathlib.Path:
+    """A new directory next to the worktree of a run, with the files of a commit in its `copy`, or, without a commit, with those that are in the worktree now and that git does not ignore. Nothing in the
+    worktree changes, and nothing that is only there gets in: no other file, no hook and no setting. It is for whoever asked to delete it.
+
+    A copy of a commit is what the commit names: its files, its directories and the commit itself are proved to have its digests, whatever a worker wrote in its .git.
+    """
+    where = path(h.store, run)
+    new = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.verifying-", dir=where.parent))
+    try:
+        with tempfile.TemporaryDirectory(prefix=f".{where.name}.looking-", dir=where.parent) as tmp:
+            own = {"spool": tmp, "GIT_INDEX_FILE": f"{tmp}/index", "GIT_OBJECT_DIRECTORY": f"{tmp}/objects"}  # who writes sees no other objects: git would set the date of those that are there already
+            its = {**own, "GIT_ALTERNATE_OBJECT_DIRECTORIES": f"{where}/.git/objects"}
+            os.mkdir(f"{tmp}/objects")
+
+            def listed(tree) -> bytes:
+                """The files of a tree, as an index takes them. A tree can name one file any number of times: before anything of it is written, it is known how much that is."""
+                files = [(*about.split(), name) for about, _, name in (e.partition(b"\t") for e in _git(h, where, ["ls-tree", "-r", "-l", "-z", tree], env, LISTING, **its).split(b"\0")[:-1])]
+                need = sum(int(size) for *_, size, _ in files if size.isdigit())  # a submodule has none
+                if (free := statefiles.free(tmp)) < statefiles.SPARE + need:
+                    raise Unavailable(f"there is no room on the disk for a copy: {free} bytes are free, and {statefiles.SPARE + need} are needed")
+                return b"".join(b"%s %s %s\t%s\0" % (mode, kind, digest, name) for mode, kind, digest, _, name in files)
+            _git(h, where, ["update-index", "-z", "--index-info"], env, given=listed(commit or "HEAD"), **own)
+            if not commit:
+                _git(h, where, ["add", "--all"], env, **own)
+            tree = _git(h, where, ["write-tree", "--missing-ok"], env, **own).strip()  # worked out from the names and the digests of all files
+            if not commit:
+                listed(tree.decode())
+            _git(h, where, ["checkout-index", "--all", f"--prefix={new}/copy/"], env, **its)
+            if commit:
+                said = _git(h, where, ["cat-file", "commit", commit], env, LISTING, **its)
+                if (hashlib.sha1 if len(commit) == 40 else hashlib.sha256)(b"commit %d\0" % len(said) + said).hexdigest() != commit or said.split(b"\n")[0] != b"tree " + tree:
+                    raise WorktreeError("a commit in it is not what its name says")
+                _git(h, where, ["update-index", "--refresh"], env, tree=new / "copy", **its)  # reads every file, and fails if one is not what its digest says
+        for d in ("copy", "evidence"):
+            statefiles.directory(new / d)
+        return new
+    except WorktreeError:
+        discard(new)
+        raise
+    except _FAILURES as e:
+        discard(new)
+        raise _unexamined(e, where) from None
+
+
+def discard(copied):
+    """Delete a copy, and whatever was done in it. What cannot be deleted stays, for a person."""
+    for at, dirs, _ in os.walk(copied):  # from above: a program can leave directories that nobody may change
+        for d in (os.path.join(at, d) for d in dirs):
+            if not os.path.islink(d):
+                with contextlib.suppress(OSError):
+                    os.chmod(d, 0o700)
+    shutil.rmtree(copied, ignore_errors=True)
+
+
+def discard_all(h, run):
+    """The copies of a run that somebody made who is gone. Only when nothing is left of what the run started."""
+    where = path(h.store, run)
+    for its in where.parent.glob(f".{where.name}.verifying-*"):
+        discard(its)
 
 
 def changed_after(h, run, moment) -> bool:

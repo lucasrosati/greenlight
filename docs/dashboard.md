@@ -49,7 +49,7 @@ A page that is open goes on with the new server, from the last event that it had
 |---|---|
 | Overview | what is at work now, what waits for somebody (blocked, interrupted, no sign, no attempt left, a project that is blocked or damaged), the sums of the period, the last events |
 | Projects | each project: its state, its open run, who implements and reviews, its limits and budget, its last check |
-| Runs | all runs. One of them has its timeline: when somebody was at work, each session and how it ended, what was written down; then its budget, its checkpoints and every event |
+| Runs | all runs. One of them has its timeline: when somebody was at work, each session and how it ended, what was written down; then its budget, its checkpoints, its verifications criterion by criterion, and every event |
 | Event Journal | every event as it was written, the newest first |
 | Usage | tokens and cost by day, project, provider and model, and each session |
 
@@ -58,6 +58,7 @@ Filters for the project, the state, the provider and the period are in the addre
 | | |
 |---|---|
 | ![A run that is blocked, in dark](images/dashboard-run-blocked-dark.png) | ![Usage, in dark](images/dashboard-usage-dark.png) |
+| ![A run that was verified](images/dashboard-run-verified-light.png) | |
 | ![The Event Journal](images/dashboard-journal-light.png) | ![Projects](images/dashboard-projects-light.png) |
 
 ## What is real, and what is known
@@ -65,7 +66,7 @@ Filters for the project, the state, the provider and the period are in the addre
 - **Synthetic data says so on every page,** in the title, and in every answer of the API (`"origin": "synthetic"`). The mark is in the database and is written before anything else. A registry without it is real. The two are never in one place, and if another registry takes the place of the one that a page shows, the page starts anew.
 - **Unknown is not 0.** A session that did not say what it used is counted as unknown, and each sum says how many of them are missing in it. In a budget it counts for all that it was allowed, as the core counts it.
 - **An estimate is marked** (`≈`, `estimated`). The cost is what Claude Code works out from API prices. It is no bill, and says nothing of a subscription. Codex says no cost.
-- **“Implemented” is not “verified”.** There is no verification yet, and the page says so.
+- **“Implemented” is not “verified”.** A run has a table of its [verifications](verification.md), with what each says of every criterion. They are in shadow mode, and on a real host there are none yet. That a run is in the phase “verifying” does not say with what result.
 - **A project whose records do not add up** is shown as damaged, and nothing else is said of it. The others are not affected.
 
 ## What it cannot do, and for whom it is
