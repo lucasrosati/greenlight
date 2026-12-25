@@ -31,6 +31,9 @@ A payload has exactly the keys of its contract, and each value is a number, a ti
 
 An attempt that begins is a `phase.transition` to `IMPLEMENTING`, also from `IMPLEMENTING`: the phase begins anew.
 
+**A phase can go back, and that is for the owner to decide.** The Journal records the phase as [checkpoints.md](checkpoints.md#how-a-run-goes-on) defines it, which is what the evidence allows now. So a run whose work was changed goes from `IMPLEMENTED` back to `IMPLEMENTING`, or to `FAILED` if no attempt is left, and from there to `IMPLEMENTED` again if the work was put back.
+That follows §9.4 of the spec (a proof whose inputs changed is stale, and its phase is run again). §7 says that transitions are monotonic, and has no way out of `FAILED`. Both cannot be taken literally. `READY`, where a claim comes from, is never recorded itself: the claim is the first transition that there is.
+
 **Not in it:**
 
 - `effect.*`: there is no effect outside of the host yet (branches, pull requests, comments), and the checkpoints say so too. The first ticket that has one brings its intent and its confirmation.
