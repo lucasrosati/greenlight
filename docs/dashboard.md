@@ -41,7 +41,7 @@ git switch --detach origin/main
 bin/greenlight dashboard start            # or the demo
 ```
 
-A page that is open goes on with the new server, from the last event that it had, but with its old script: reload it. If the new version says that the registry was last used by an earlier one, it names the command that brings it up to date.
+A page that is open goes on with the new server, from the last event that it had, but with its old script: reload it. (The demo makes new projects each time, so its page starts anew by itself.) If the new version says that the registry was last used by an earlier one, it names the command that brings it up to date.
 
 ## The pages
 

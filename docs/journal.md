@@ -24,7 +24,7 @@ A payload has exactly the keys of its contract, and each value is a number, a ti
 | `registry.registered`, `registry.updated`, `registry.lifecycle`, `onboarding.planned`, `onboarding.applied`, `onboarding.verified` | each revision of a project has one, by what changed | `registry.revision/1`: `revision`, `lifecycle`, `onboarding`, `configuration` (its hash) |
 | `run.started`, `run.finished` | a claim, and its end | `base_commit`; `outcome` (`finished` or `abandoned`) |
 | `lease.acquired`, `lease.expired`, `lease.released` | the lease of a repository was taken (`resumed`: after an interruption), its holder was gone or late, it was let go of | `expires_at`, `resumed`; `why`, `last_sign`; nothing |
-| `phase.transition` | the ticket was claimed, its worktree is ready, an attempt began, implemented it, or an approval could not be used; or `resume` found that the work was changed, was put back, or has no attempt left | `from`, `to`, `reason` (one of a few sentences) |
+| `phase.transition` | the ticket was claimed, its worktree is ready, an attempt began, implemented it, or an approval could not be used; or `resume` found that the work was changed, was put back, or has no attempt left. An attempt that begins on work that was changed says that first | `from`, `to`, `reason` (one of a few sentences) |
 | `usage.observed` | a session of a provider ended | `attempt`, `provider`, `outcome`, `duration_ms`, `model`, tokens and cost with their quality and source; what is not known is `null` |
 | `checkpoint.written` | [checkpoints.md](checkpoints.md) | `checkpoint_id`, `classification` |
 | `github.observed` | an approval was found to have ended, for good | `found`, `approval` (its hash) |

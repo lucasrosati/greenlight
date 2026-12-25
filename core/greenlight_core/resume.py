@@ -6,21 +6,26 @@ No command uses this yet: nothing is eligible, and there is no step after the im
 """
 from __future__ import annotations
 
-from . import attempts, checkpoints, journal, leases
+import time
+
+from . import attempts, checkpoints, journal, leases, worktrees
 
 _FOUND = {("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTED", "IMPLEMENTING"): journal.CHANGED, ("IMPLEMENTING", "IMPLEMENTED"): journal.RESTORED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): journal.RESTORED}
 
 
-def _record(h, run_id, phase):
+def _record(h, run_id, phase, moment, env):
     """Write down in which phase the run was found, one transition after the other: that work was changed is said before anything that follows from it (spec §7).
 
-    In one transaction in which the lease is held in time, and the project, its files and the ledger are as they were when the approvals of the claim were found.
+    Looking at the work took its time, so the approvals of the claim are asked for again. Then all of it is one transaction, in which the lease is held in time, the project, its files and the ledger are as they were
+    when the approvals were found, and nothing in the worktree was changed since the `moment` before it was looked at.
     """
     last, run = journal.phase_of(h.store.db, run_id), h.run(run_id)
     if last in (None, phase):
         return
+    checkpoints.going_on(h, run_id, env)
     with h.as_found():
         h.at_work(run_id)
+        worktrees.still(h, run, moment)
         for to in [phase] if (last, phase) in _FOUND else ["IMPLEMENTING", phase]:
             journal.moved(h.store, run, to, _FOUND.get((last, to), "it was found so"))  # which is no reason, and refused
             last = to
@@ -46,14 +51,14 @@ def resume(h, run_id, env) -> dict:
     if h.run(run_id)["state"] != "blocked":
         try:
             checkpoints.going_on(h, run_id, env)  # the approvals of the claim, and no newer ones: a checkpoint is none
-            run = h.run(run_id)
+            run, moment = h.run(run_id), time.time_ns()
             phase, following, attempt, proof = checkpoints.stage(h, run, made, checkpoints.observed(h, run, env))
             try:
                 if following == "implement":
                     attempts.allowed(h, run)
             except attempts.Exhausted:
                 phase, following, attempt = "FAILED", "person", None
-            _record(h, run_id, phase)
+            _record(h, run_id, phase, moment, env)
             return said(phase, following, attempt, proof)
         except leases.Blocked:
             pass

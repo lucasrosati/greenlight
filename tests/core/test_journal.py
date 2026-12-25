@@ -506,49 +506,120 @@ class Phases(Story):
             self.assertEqual(self.phases(after=first), [("FAILED", "IMPLEMENTED", self.RESTORED)])
 
     def test_that_gives_no_attempt_and_no_budget_back(self):
-        self.limit(budget={"claude": {"run": {"tokens": 7000}}})  # one session uses 2241
+        """A budget that is used up to the last token, with an attempt to spare."""
+        self.limit(budget={"claude": {"run": {"tokens": 2 * 2241}}})
         with self.working() as (h, run_id, where):
-            for n in (1, 2, 3):
+            for n in (1, 2):
                 (where / f"n{n}.txt").write_text("x")
                 self.implement(h, run_id, f"echo {n} > code/a.txt", number=n)
             made = self.sql("SELECT * FROM attempts"), self.sql("SELECT * FROM attempt_ends")
             (where / "code/a.txt").write_text("by hand\n")
             self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
-            (where / "code/a.txt").write_text("3\n")
+            (where / "code/a.txt").write_text("2\n")
             self.assertEqual(self.next(h, run_id)["phase"], "IMPLEMENTED")
             (where / "code/a.txt").write_text("by hand\n")
-            with self.assertRaises(attempts.Exhausted):  # it is spent, before and after
-                self.implement(h, run_id, number=4)
+            with self.assertRaisesRegex(attempts.Exhausted, "the budget of the run is used up: 4482 of 4482 tokens"):  # before and after
+                self.implement(h, run_id, number=3)
             self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
-            self.assertEqual((self.sql("SELECT * FROM attempts"), self.sql("SELECT * FROM attempt_ends")), made)
-            limits = h.store.get("web")["limits"]
-            self.assertEqual((limits["max_attempts"], limits["budget"]["claude"]["run"]["tokens"], sum(attempts._used(a, "tokens") for a in attempts.of(h.store.db, run_id))), (3, 7000, 3 * 2241))
+            self.assertEqual((self.sql("SELECT * FROM attempts"), self.sql("SELECT * FROM attempt_ends"), h.store.get("web")["limits"]["max_attempts"]), (*made, 3))
+
+    def test_a_ticket_whose_budget_an_earlier_run_used_up(self):
+        self.limit(budget={"claude": {"ticket": {"tokens": 2241}}})
+        with self.working() as (h, run_id, _):
+            self.implement(h, run_id)
+            h.release(run_id, "abandoned")
+        first = self.last()
+        with self.working() as (h, run_id, _):
+            self.assertEqual((self.next(h, run_id)["phase"], self.next(h, run_id)["next"]), ("FAILED", "person"))
+            self.assertEqual(self.phases(after=first), [("READY", "CLAIMED", "it was claimed"), ("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "FAILED", self.LEFT)])
+            self.assertEqual(attempts.of(h.store.db, run_id), [])
 
     def test_out_of_failed_only_with_the_approvals_of_the_claim(self):
-        """They are asked for right before, and have to hold still when it is written down."""
+        """They are asked for after the work was looked at, and have to hold still until it is written down."""
         with self.failed() as (h, run_id, _, back):
             back()
-            first = self.last()
-            clock = self.clock
-            for what, change in {"the lease": lambda: setattr(self, "clock", clock + 3 * leases.SECONDS), "the policy": lambda: setattr(self, "reread", (["the policy changed"], [])), "the ledger": lambda: self.sql("INSERT INTO seen_commits VALUES (NULL, ?, 'ledger', ?, ?, 'x')", self.ids["api"], self.ledger, "5" * 40), "the project": lambda: self.sql("UPDATE projects SET updated_at = 'x' WHERE alias = 'web'")}.items():
+            first, clock, real = self.last(), self.clock, leases.Holder.as_found
+            for what, change in {"the lease": lambda: setattr(self, "clock", clock + 3 * leases.SECONDS), "the policy": lambda: setattr(self, "reread", (["the policy changed"], [])),
+                                 "the ledger": lambda: self.sql("INSERT INTO seen_commits VALUES (NULL, ?, 'ledger', ?, ?, 'x')", self.ids["api"], self.ledger, "5" * 40), "the project": lambda: self.sql("UPDATE projects SET updated_at = 'x' WHERE alias = 'web'")}.items():
                 with self.subTest(what):
-                    whole, real = self.sql("SELECT updated_at FROM projects WHERE alias = 'web'")[0], checkpoints.observed
-
-                    def looked(*a):
-                        change()  # while the work is looked at, which takes its time
-                        return real(*a)
-                    with unittest.mock.patch.object(checkpoints, "observed", looked), self.assertRaises(registry.RegistryError):
+                    whole = self.sql("SELECT updated_at FROM projects WHERE alias = 'web'")[0]
+                    with unittest.mock.patch.object(leases.Holder, "as_found", lambda h: (change(), real(h))[1]), self.assertRaises(registry.RegistryError):
                         self.next(h, run_id)
                     self.assertEqual(self.phases(after=first), [])
                     self.reread, self.clock = ([], []), clock
                     self.sql("UPDATE projects SET updated_at = ? WHERE alias = 'web'", *whole)
             self.heads = "5" * 40, self.heads[1]
-            self.wrong = {"web": {"ticket": ("failed", None)}}
-            self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")
+            with self.meanwhile(lambda: setattr(self, "wrong", {"web": {"ticket": ("failed", None)}})):  # it was in force when the run was asked for, and is not after its work was looked at
+                self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")
             self.assertEqual(self.phases(after=first), [("FAILED", "BLOCKED", "an approval of the claim could not be used")])
             self.wrong = {}
             with self.nothing():
                 self.assertEqual(self.next(h, run_id)["phase"], "BLOCKED")  # and not when they are good again
+
+    @contextlib.contextmanager
+    def meanwhile(self, change, time=1):
+        """Something changes right after the work was looked at for the first, second… time."""
+        real, times = checkpoints.observed, []
+
+        def observed(*a):
+            seen = real(*a)
+            times.append(1)
+            if len(times) == time:
+                change()
+            return seen
+        with unittest.mock.patch.object(checkpoints, "observed", observed):
+            yield
+        self.assertGreaterEqual(len(times), time)
+
+    def test_what_changes_while_it_is_looked_at_is_not_written_down(self):
+        """Neither that the work was put back, nor that it was changed: what is there is something else by then, and whoever asks again gets the answer."""
+        with self.failed() as (h, run_id, where, back):
+            back()
+            with self.nothing(), self.meanwhile(lambda: (where / "code/a.txt").write_text("again\n")), self.assertRaises(worktrees.Unavailable):
+                self.next(h, run_id)
+            self.assertEqual(self.next(h, run_id)["phase"], "FAILED")
+            h.release(run_id, "abandoned")
+        self.wrong = {"web": {"ticket": policy.digest("another")}}
+        with self.working() as (h, run_id, where):
+            self.implement(h, run_id)
+            work, first = (where / "code/a.txt").read_text(), self.last()
+            for ask, time in ((lambda: self.next(h, run_id), 1), (lambda: self.implement(h, run_id, number=2), 2)):
+                (where / "code/a.txt").write_text("by hand\n")
+                with self.meanwhile(lambda: (where / "code/a.txt").write_text(work), time), self.assertRaises(worktrees.Unavailable):
+                    ask()
+                self.assertEqual((self.next(h, run_id)["phase"], len(attempts.of(h.store.db, run_id)), self.phases(after=first)), ("IMPLEMENTED", 1, []))
+
+    def test_a_phase_keeps_no_attempt_from_its_end(self):
+        """The session was over when its process died, and then the run was blocked, or what the Journal says of it was damaged. How it ended is written down all the same, or nobody could ever let go of the repository."""
+        blocked = ("IMPLEMENTING", "BLOCKED", "an approval of the claim could not be used")
+        for what, damaged, after in (("damaged", "IMPLEMENTING", [("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED)]), ("blocked", None, [blocked]), ("blocked, and that is damaged", "BLOCKED", [None])):
+            with self.subTest(what):
+                with self.working() as (h, run_id, _), unittest.mock.patch.object(attempts, "settle", lambda *_: None):
+                    self.implement(h, run_id)
+                self.reconcile()
+                first = self.last()
+                with self.at("web") as h:
+                    if what != "damaged":
+                        self.wrong = {"web": {"ticket": ("failed", None)}}
+                        with self.assertRaises(leases.Blocked):
+                            h.go_on(run_id)
+                        self.wrong = {}
+                    if damaged:
+                        self.sql("DROP TRIGGER events_no_update")
+                        self.sql("UPDATE events SET record_json = '{' WHERE run_id = ? AND type = 'phase.transition' AND record_json LIKE ?", run_id, f"%{damaged}%")
+                    self.assertEqual(journal.phase_of(h.store.db, run_id), {"IMPLEMENTING": "CLAIMED", "BLOCKED": "IMPLEMENTING", None: "BLOCKED"}[damaged])
+                    self.assertEqual(attempts.settle(h, run_id, self.env)["end"]["outcome"], "done")
+                    self.assertEqual(self.next(h, run_id)["next"], "verify" if what == "damaged" else "person")
+                    found = [e["event"] and e["event"]["payload"] for e in journal.read(h.store.db, VALIDATOR, after=first) if not e["event"] or e["event"]["type"] == "phase.transition"]
+                    self.assertEqual([p and (p["from"], p["to"], p["reason"]) for p in found], after)
+                    self.assertEqual(h.release(run_id, "abandoned")[0], "released")
+            self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
+    def test_only_who_has_proved_it_says_so(self):
+        """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
+        said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
+        self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
+                         {"attempts.py": {"CHANGED": 1, "moved": 3}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 1, "RESTORED": 2, "moved": 1}, "worktrees.py": {"moved": 1}})
 
     def test_nobody_comes_back_from_an_end(self):
         """Finished, abandoned or blocked for good: the work can be as it was, and the approvals good. Nothing is written of its phase any more."""

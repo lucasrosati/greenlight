@@ -21,13 +21,14 @@ so its Journal had transitions that go back, one from `IMPLEMENTED` straight to 
 2. **The phase of an open run is operational:** what its evidence allows now. It goes back only when evidence was invalidated, to the phase whose evidence has to be made again, with a transition of its own that says so. So work that was changed is always `IMPLEMENTED` to `IMPLEMENTING` first, also if the run
    then turns out to have no attempt left, or if an attempt begins without anybody having asked what comes next.
 3. **An end is terminal.** A run that is finished, abandoned, or blocked because an approval of its claim could not be used has no transition any more, and neither has a ticket that is merged, but for `RETRO` and `DONE`.
-4. **`FAILED` is a phase, and no end, while the claim is open.** Its only ways are to `BLOCKED`, and to `IMPLEMENTED` if the claim is open, the work is proved to be exactly as its last checkpoint says, and the approvals of the claim are usable. All of it holds in the transaction that records it. No attempt and no budget comes back.
+4. **`FAILED` is a phase, and no end, while the claim is open.** Its only ways are to `BLOCKED`, and to `IMPLEMENTED` if the claim is open, the work is proved to be exactly as its last checkpoint says, and the approvals of the claim are usable. The approvals are asked for again after the work was looked at, and the transaction that records it is refused if anything in the worktree was changed meanwhile. No attempt and no budget comes back.
 5. **The transitions are a closed table** in the spec and in the core, which a test compares. The core refuses to write another one, and an event with another one is damaged for whoever reads it.
 
 ## Consequences
 
 - `schemas/v1` does not change: `phase.transition/1` has `from`, `to` and `reason`, and that is enough. The reason is one of a few sentences, and each transition allows its own.
 - A new revision of the spec ends every approval that names the old one. There are none.
+- The end of an attempt is written down whatever its run became meanwhile: if the run was blocked first, without a transition. A phase never keeps the ledger from saying what happened.
 - A phase says nothing about the attempts that are left, and a checkpoint of work that was restored is no verification.
 - A phase that is built later (verification, review, a pull request) adds its rows to the table with its ticket. What takes it back has to be evidence of its own that was invalidated, for example another head commit.
 - What a run does next is decided from the ledger, the worktree and the checkpoint, as before. The Journal is asked only for the last phase, to say where a transition begins, and to refuse one that cannot be.
