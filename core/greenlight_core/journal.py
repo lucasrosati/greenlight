@@ -42,6 +42,8 @@ PAYLOADS = {
                                             "output_tokens": (_COUNT, None), "source": (_words(*(s for s, _ in providers._SOURCES.values())), None), "cost_quality": _words(*QUALITIES), "cost_usd": (_MONEY, None), "cost_source": (_words(*(c for _, c in providers._SOURCES.values() if c)), None)}),
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
+_REPO = re.compile(r"github\.com/[a-z0-9-]+/[a-z0-9._-]+|local/[a-z0-9-]+")  # as in schemas/v1/common.schema.json
+_FACT = re.compile(r"(?:(?:revision|attempt|implemented|found|IMPLEMENTED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
@@ -64,7 +66,10 @@ def _wrong(kind, schema, payload) -> str | None:
     named, shape = PAYLOADS[kind]
     if schema != named or not isinstance(payload, dict) or payload.keys() != shape.keys():
         return f"its payload does not have the keys of {named}"
-    return next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
+    bad = next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
+    if kind == "usage.observed" and not bad and not providers.sound(payload["provider"], {k: v for k, v in payload.items() if k not in ("attempt", "outcome", "duration_ms")}):
+        return "its numbers, their qualities and their sources do not belong together"
+    return bad
 
 
 # ------------------------------------------------------------------------------------------ what is written
@@ -87,12 +92,18 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
 
 
 def _repo(db, project_id) -> str:
-    """From the first record of the project. What it is called never changes, and nobody can change that record: an event can also be written of a project whose record is damaged now."""
-    row = db.execute("SELECT record_json FROM project_revisions WHERE project_id = ? ORDER BY revision LIMIT 1", (project_id,)).fetchone()
-    try:
-        return strictjson.loads(row[0])["repo"]["canonical_remote"]
-    except (LookupError, TypeError, ValueError):
-        raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of") from None
+    """What the repository of a project is called. That never changes, so each of its records says it, and one that can be read is enough: an event can also be written of a project that is damaged."""
+    for text, in db.execute("SELECT record_json FROM project_revisions WHERE project_id = ? ORDER BY revision", (project_id,)):
+        try:
+            repo = strictjson.loads(text)["repo"]["canonical_remote"]
+            if _REPO.fullmatch(repo):
+                return repo
+        except (LookupError, TypeError, ValueError):
+            continue
+    row = db.execute("SELECT canonical_remote FROM projects WHERE project_id = ?", (project_id,)).fetchone()
+    if row and isinstance(row[0], str) and _REPO.fullmatch(row[0]):
+        return row[0]
+    raise registry.InconsistentRecord("an event cannot be written: there is no project that it could be of")
 
 
 def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None) -> dict:
@@ -104,7 +115,7 @@ def append(store, kind, payload, project_id, fact, run=None, phase=None, at=None
     if not db.in_transaction:
         raise RuntimeError("an event is written in the transaction of what it tells of")
     new = event(kind, payload, following(db), at or ids.now(), project_id, _repo(db, project_id), fact, run, phase)
-    wrong = _wrong(kind, new["payload_schema"], payload)
+    wrong = _wrong(kind, new["payload_schema"], payload) or (None if _FACT.fullmatch(fact) else "it does not say which fact it is about")
     if wrong:
         raise ValueError(f"an event {kind if kind in PAYLOADS else 'of another type'} cannot be written: {wrong}")
     there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (new["idempotency_key"],)).fetchone()
@@ -136,7 +147,9 @@ def phase_of(db, run_id) -> str | None:
 
 def moved(store, run, to, reason, fact=None):
     """A run is in another phase now, or in the same one anew. Without a `fact` of its own it is what was found when somebody looked."""
-    before, fact = phase_of(store.db, run["run_id"]), fact or f"found-{following(store.db)}"
+    db, fact = store.db, fact or f"found-{following(store.db)}"
+    there = db.execute("SELECT record_json FROM events WHERE idempotency_key = ?", (key(run["project_id"], run["run_id"], "phase.transition", fact),)).fetchone()
+    before = strictjson.loads(there[0])["payload"]["from"] if there else phase_of(db, run["run_id"])  # told again, it began where it began then
     append(store, "phase.transition", {"from": before or ("READY" if to == "CLAIMED" else "CLAIMED"), "to": to, "reason": reason}, run["project_id"], fact, run, to)
 
 
@@ -148,7 +161,7 @@ def name(db) -> str | None:
 
 
 def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None) -> list[dict]:
-    """[{event_id, project_id, event}] in the order of their ids, or the newest first. `event` is None for one that is damaged: it hides none of the others, and nothing of it is told."""
+    """[{event_id, project_id, event}] in the order of their ids, or the newest first. One that is not exactly what the core would write is damaged: only its number is told, and it hides none of the others."""
     where, args = ["event_id > ?"], [after]
     for condition, value in (("event_id < ?", before), ("project_id = ?", project_id), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
         if value is not None:
@@ -157,13 +170,20 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
-    out = []
-    for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)):
+    out, repos = [], {}
+    for row in db.execute(f"SELECT event_id, project_id, idempotency_key, type, run_id, recorded_at, record_json FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
+        n, project, its_key, kind, its_run, at, text = row
         try:
-            e = strictjson.loads(row[6])
-            whole = not validator.errors("event", e) and not _wrong(e["type"], e["payload_schema"], e["payload"]) and row[:6] == tuple(e[k] for k in ("event_id", "project_id", "idempotency_key", "type", "run_id", "recorded_at")) \
-                and e["idempotency_key"].startswith(key(e["project_id"] or "host", e["run_id"], e["type"], ""))
-        except (LookupError, TypeError, ValueError):
+            e = strictjson.loads(text)
+            fact = its_key.removeprefix(key(project, its_run, kind, ""))
+            repo = repos[project] if project in repos else repos.setdefault(project, _repo(db, project))
+            whole = not validator.errors("event", e) and not _wrong(kind, e["payload_schema"], e["payload"]) and _FACT.fullmatch(fact) \
+                and e == event(kind, e["payload"], n, at, project, repo, fact, its_run and {"run_id": its_run, **e["ticket"]}, e["phase"])
+        except (LookupError, TypeError, ValueError, AttributeError):
             whole = False
-        out.append({"event_id": row[0], "project_id": row[1], "event": e if whole else None})
+        out.append({"event_id": n, "project_id": project, "event": e} if whole else {"event_id": n, "project_id": None, "event": None})
     return out
+
+
+def there_is(db, event_id) -> bool:
+    return db.execute("SELECT 1 FROM events WHERE event_id = ?", (event_id,)).fetchone() is not None

@@ -9,6 +9,7 @@ import re
 import sqlite3
 import unittest
 import unittest.mock
+import zlib
 
 from greenlight_core import attempts, checkpoints, ids, journal, leases, policy, providers, registry, worktrees
 from test_checkpoints import WORK, Runs
@@ -33,6 +34,11 @@ class Events(Host):
     def add(self, s, kind="registry.updated", payload=None, fact="revision-9", alias="web", **more):
         with s.tx():
             return journal.append(s, kind, {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None} if payload is None else payload, self.ids[alias], fact, **more)
+
+    @staticmethod
+    def fact(word):
+        """A fact has the form that the core gives it. The same word is the same one."""
+        return f"found-{zlib.crc32(word.encode())}"
 
 
 class Append(Events):
@@ -70,8 +76,31 @@ class Append(Events):
                 self.assertEqual(self.add_(h.store, run), first)
         self.assertEqual(first["phase"], "CLAIMED")
 
+    def test_a_transition_told_again(self):
+        """AC2: with the phase that it began in then, whatever the run did since."""
+        run_id = ids.new_run_id()
+        with self.at("web") as h:
+            run = h.claim(run_id, 12)[1]
+            for reason in ("its worktree is ready", "attempt 1 began"):
+                with h.store.tx():
+                    journal.moved(h.store, run, "IMPLEMENTING", reason, "attempt-1" if "attempt" in reason else "found-5")
+            with self.nothing(), h.store.tx():
+                journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready", "found-5")
+            with self.nothing(), self.assertRaises(registry.Conflict), h.store.tx():
+                journal.moved(h.store, run, "BLOCKED", "an approval of the claim could not be used", "found-5")
+
+    def test_what_a_session_used_is_one_thing(self):
+        """AC9: a number is known with its source, or not known and not there. Nothing between."""
+        good = {"attempt": 1, "outcome": "done", "duration_ms": 5, **providers.usage("claude", "claude-opus-5-6", (1, 2), 0.5)}
+        unknown = {**good, **providers.usage("claude")}
+        with self.store() as s:
+            for what, payload in {"one number is missing": {**good, "input_tokens": None}, "no source": {**good, "source": None}, "unknown, and 0": {**unknown, "input_tokens": 0, "output_tokens": 0}, "unknown, with a source": {**unknown, "source": good["source"]}, "a cost that is unknown": {**good, "cost_quality": "unknown"},
+                                  "an unknown cost of 0": {**unknown, "cost_usd": 0}, "a cost without its quality": {**unknown, "cost_quality": "estimated"}, "the source of another provider": {**good, "provider": "codex"}, "estimated tokens": {**good, "quality": "estimated"}}.items():
+                with self.subTest(what), self.nothing(), self.assertRaises(ValueError):
+                    self.add(s, "usage.observed", payload, fact="attempt-1")
+
     def add_(self, s, run):
-        return journal.append(s, "lease.acquired", {"expires_at": stamp(START), "resumed": True}, self.ids["web"], "again", run=run)
+        return journal.append(s, "lease.acquired", {"expires_at": stamp(START), "resumed": True}, self.ids["web"], "7", run=run)
 
     def test_only_with_what_it_tells_of(self):
         """AC1: not on its own, and gone if that did not happen."""
@@ -79,7 +108,7 @@ class Append(Events):
             with self.assertRaisesRegex(RuntimeError, "in the transaction"):
                 journal.append(s, "run.finished", {"outcome": "finished"}, self.ids["web"], "x")
             with self.assertRaises(KeyboardInterrupt), s.tx():
-                journal.append(s, "registry.updated", {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, self.ids["web"], "x")
+                journal.append(s, "registry.updated", {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, self.ids["web"], "1")
                 raise KeyboardInterrupt
 
     def test_only_what_is_known(self):
@@ -87,7 +116,7 @@ class Append(Events):
         good = {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}
         usage = {"attempt": 1, "provider": "codex", "outcome": "done", "duration_ms": 5, "model": None, "quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_quality": "unknown", "cost_usd": None, "cost_source": None}
         with self.store() as s:
-            self.add(s, "usage.observed", usage, fact="fine")
+            self.add(s, "usage.observed", usage, fact=self.fact("fine"))
             for what, kind, payload in (
                     ("a type that nobody writes yet", "gate.decision", {}), ("a type that is none", "x", {}), ("a key more", "registry.updated", {**good, "reason": "x"}), ("a key less", "registry.updated", {"revision": 9}),
                     ("a secret", "registry.updated", {**good, "token": "sk-ant-x"}), ("a key with a control character", "registry.updated", {**good, "to\nken": 1}), ("a path", "registry.updated", {**good, "lifecycle": "/home/somebody"}), ("a line more", "registry.updated", {**good, "lifecycle": "REGISTERED\n"}),
@@ -95,10 +124,10 @@ class Append(Events):
                     ("another model", "usage.observed", {**usage, "model": "canary-1"}), ("another source", "usage.observed", {**usage, "source": "somebody"}), ("a cost that is no number", "usage.observed", {**usage, "cost_usd": "1"}), ("less than no cost", "usage.observed", {**usage, "cost_usd": -1}),
                     ("a reason of somebody", "phase.transition", {"from": "READY", "to": "CLAIMED", "reason": "because of canary"}), ("a phase that is none", "phase.transition", {"from": "READY", "to": "X", "reason": "claimed"})):
                 with self.subTest(what), self.nothing(), self.assertRaises(ValueError) as e:
-                    self.add(s, kind, payload, fact="wrong")
+                    self.add(s, kind, payload, fact=self.fact("wrong"))
                 for word in ("canary", "somebody", "sk-ant"):
                     self.assertNotIn(word, str(e.exception))
-            for fact in ("with a space", "a\nb", ""):
+            for fact in ("with a space", "a\nb", "", "/home/canary", "canary", "attempt-canary", "sha256:canary", "7\n", "canary-7"):
                 with self.subTest(fact=fact), self.nothing(), self.assertRaises(ValueError):
                     self.add(s, fact=fact)
 
@@ -114,7 +143,7 @@ class Append(Events):
         self.assertEqual({p for p in providers.ADAPTERS}, set(journal.PROVIDERS))
         with self.store() as s:  # what an adapter can say of its usage, the Journal can too
             for n, u in enumerate((providers.usage("claude", "claude-opus-5-6", (1, 2), 0.5), providers.usage("codex", None, (1, 2)), providers.usage("claude"), providers.usage("claude", None, None, 0))):
-                self.add(s, "usage.observed", {"attempt": 1, "outcome": "done", "duration_ms": None, **u}, fact=f"u{n}")
+                self.add(s, "usage.observed", {"attempt": 1, "outcome": "done", "duration_ms": None, **u}, fact=self.fact(f"u{n}"))
 
     def test_of_its_own_project(self):
         """AC4: by the core, and by the database if the core were wrong."""
@@ -122,7 +151,7 @@ class Append(Events):
         with self.store() as s:
             for whose, run in (("web", {**RUN, "run_id": run_id}), ("web", RUN)):
                 with self.nothing(), self.assertRaisesRegex(sqlite3.IntegrityError, "of its own project"):
-                    self.add(s, "run.finished", {"outcome": "finished"}, alias=whose, run=run, fact="x")
+                    self.add(s, "run.finished", {"outcome": "finished"}, alias=whose, run=run, fact=self.fact("x"))
             self.ids["none"] = ids.new_project_id()
             with self.nothing(), self.assertRaisesRegex(registry.InconsistentRecord, "no project"):
                 self.add(s, alias="none")
@@ -153,8 +182,8 @@ class Append(Events):
                     os.read(gate, 1)
                     with self.store() as s:
                         for k in range(10):
-                            self.add(s, fact=f"p{n}-{k}", alias=ALIASES[n % 3])
-                            self.add(s, fact=f"all-{k}", alias="web")  # the same one, of everybody
+                            self.add(s, fact=self.fact(f"p{n}-{k}"), alias=ALIASES[n % 3])
+                            self.add(s, fact=self.fact(f"all-{k}"), alias="web")  # the same one, of everybody
                     code = 0
                 finally:
                     os._exit(code)
@@ -339,12 +368,29 @@ class Told(Runs, Events):
         self.assertEqual(self.reconcile()["api"], "interrupted")
         self.assertEqual([(k, r) for k, r in self.sql("SELECT type, run_id FROM events ORDER BY event_id DESC LIMIT 1")], [("lease.expired", run_id)])
 
+    def test_a_damaged_history_keeps_nobody_out(self):
+        """Nor if it is the history that is damaged, and the record is not."""
+        for what, change in {"the first revision": "record_json = '{' WHERE revision = 1", "another name in it": "record_json = replace(record_json, 'github.com/synthetic/api', '/home/canary') WHERE revision = 1", "all of them": "record_json = '{' WHERE 1"}.items():
+            with self.subTest(what):
+                run_id = self.claimed("api")
+                self.sql("DROP TRIGGER project_revisions_no_update")
+                whole = self.sql("SELECT rowid, record_json FROM project_revisions")
+                self.sql(f"UPDATE project_revisions SET {change} AND project_id = ?", self.ids["api"])
+                self.assertEqual(self.reconcile()["api"], "interrupted")
+                (kind, text), = self.sql("SELECT type, record_json FROM events ORDER BY event_id DESC LIMIT 1")
+                self.assertEqual((kind, json.loads(text)["repo"]), ("lease.expired", "github.com/synthetic/api"))
+                self.sql("DROP TRIGGER project_revisions_no_update")
+                for n, record in whole:
+                    self.sql("UPDATE project_revisions SET record_json = ? WHERE rowid = ?", record, n)
+                with self.at("api") as h:
+                    h.release(run_id, "abandoned")
+
 
 class Read(Events):
     def test_from_a_cursor(self):
         with self.store() as s:
             for n in range(5):
-                self.add(s, fact=f"n{n}", alias=ALIASES[n % 2])
+                self.add(s, fact=self.fact(f"n{n}"), alias=ALIASES[n % 2])
             every = journal.read(s.db, VALIDATOR, limit=1000)
             self.assertEqual([e["event_id"] for e in every], list(range(1, self.last() + 1)))
             cursor, seen = 0, []
@@ -376,6 +422,8 @@ class Read(Events):
         doc = json.loads(text)
         for what, row in {"no JSON": {"record_json": "{canary"}, "a field more": {"record_json": json.dumps({**doc, "canary": 1})}, "another payload": {"record_json": json.dumps({**doc, "payload": {"base_commit": "canary"}})}, "another payload contract": {"record_json": json.dumps({**doc, "payload_schema": "canary/1"})},
                           "another id": {"record_json": json.dumps({**doc, "event_id": n + 1})}, "another project": {"project_id": self.ids["web"]}, "another run": {"run_id": None}, "another type": {"type": "run.finished"}, "another time": {"recorded_at": stamp(START + 1)}, "another key": {"idempotency_key": "canary"},
+                          "whose name is in it": {"record_json": json.dumps({**doc, "source": {"source": "core", "actor": "canary"}})}, "somebody else's repository": {"record_json": json.dumps({**doc, "repo": "github.com/canary/canary"})}, "a project that is a text": {"project_id": "canary"}, "another moment": {"record_json": json.dumps({**doc, "occurred_at": stamp(START + 9)})},
+                          "a fact that is a text": {"idempotency_key": (other := f"{self.ids['api']}:{run_id}:run.started:/home/canary"), "record_json": json.dumps({**doc, "idempotency_key": other})},
                           "a key of another project": {"idempotency_key": (key := f"{self.ids['web']}:{run_id}:run.started:1"), "record_json": json.dumps({**doc, "idempotency_key": key})}}.items():
             with self.subTest(what), self.store() as s:  # to open it makes the triggers again
                 self.sql("DROP TRIGGER events_no_update")

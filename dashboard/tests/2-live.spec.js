@@ -63,6 +63,19 @@ test("a page that nobody sees lets go of its stream, and goes on from its cursor
   expect(streams[1].get("journal")).toBe(streams[0].get("journal"));
 });
 
+test("answers of two registries never make one page", async ({ page }) => {
+  await page.route("**/api/runs*", async (route) => { const r = await route.fetch(), d = await r.json(); await route.fulfill({ response: r, json: { ...d, origin: "real", journal: "0".repeat(32) } }); }, { times: 1 });
+  let loads = 0;
+  page.on("load", () => { loads++; });
+  await page.goto("/#/runs?period=all");
+  await expect(page.getByRole("table", { name: "Runs" })).toBeVisible();  // the page began anew, and now both are of one
+  expect(loads).toBe(2);
+  await expect(page.locator("#source")).toHaveText("Synthetic data");
+  await page.goto(`/#/runs/run_${"0".repeat(26)}`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("There is no such run");
+  await expect(page.getByRole("note")).toBeVisible();  // also a page that has nothing says whose nothing it is
+});
+
 test("another registry at the same address: nothing of the synthetic one stays, and it is called real", async ({ page }) => {
   const { env } = demo(), home = fs.mkdtempSync(path.join(os.tmpdir(), "greenlight-empty-"));
   await go(page, "runs?period=all");

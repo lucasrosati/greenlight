@@ -118,11 +118,13 @@ function period() {
   return p === "custom" ? { since: day(here.q.from, 0), until: day(here.q.to, 1) } : {};
 }
 
+function anew() { location.reload(); throw Object.assign(new Error("another registry is in its place"), { status: 0 }); }
 async function ask(where, q = {}) {
   const text = new URLSearchParams();
   for (const [name, value] of Object.entries(q)) for (const v of [value].flat()) if (v !== null && v !== undefined && v !== "") text.append(name, v);
   const r = await fetch(`/api/${where}${text.size ? `?${text}` : ""}`), doc = await r.json();
   if (!r.ok) throw Object.assign(new Error(doc.error), { status: r.status });
+  if (known !== undefined && doc.journal !== known) anew();  // two answers of two registries never make one page
   skew = Date.parse(doc.now) - Date.now();
   return doc;
 }
@@ -324,6 +326,7 @@ function frame(d) {
 let lamps = {};
 async function projectNames() {
   const d = await ask("projects");
+  if (known === undefined) { known = d.journal; cursor = d.last_event_id; }
   names = Object.fromEntries(d.projects.map((p) => [p.project_id, p.alias || "damaged project"]));
   lamps = Object.fromEntries(d.projects.map((p) => [p.project_id, p.damaged ? "cross" : p.lifecycle === "BLOCKED" ? "stop" : p.open_run ? STATES[stateOf(p.open_run)][0] : "dot"]));
   return d;
@@ -340,9 +343,9 @@ function focused() {
 async function draw(moved = false) {
   const mine = ++turn, main = $("main");
   if (moved) main.classList.add("waiting");
+  let first = null;
   try {
-    const first = await projectNames();
-    if (known === undefined) { known = first.journal; cursor = first.last_event_id; }
+    first = await projectNames();
     const [d, page] = await pages[here.page]();
     if (mine !== turn) return;
     main.classList.remove("waiting");
@@ -360,7 +363,7 @@ async function draw(moved = false) {
   } catch (e) {
     if (mine !== turn) return;
     main.classList.remove("waiting");
-    if (e.status === 404 || e.status === 400) { shown = ""; main.replaceChildren(head(e.status === 404 ? "There is no such run" : "This address cannot be read"), h("p", null, h("a", { href: "#/overview" }, "To the overview"))); }
+    if (first && (e.status === 404 || e.status === 400)) { shown = ""; frame(first); main.replaceChildren(head(e.status === 404 ? "There is no such run" : "This address cannot be read"), h("p", null, h("a", { href: "#/overview" }, "To the overview"))); }
     else live("off");  // what is there stays, and it says that it is not of now
   }
 }
@@ -381,7 +384,7 @@ function listen() {
   mine.addEventListener("hello", (m) => {
     const d = JSON.parse(m.data);
     if (known === undefined) known = d.journal;
-    if (d.reset || d.journal !== known) { mine.close(); location.reload(); return; }  // another journal: nothing of what is shown belongs to it
+    if (d.reset || d.journal !== known) { mine.close(); location.reload(); return; }  // it says so also when the cursor is of no event that is there  // another journal: nothing of what is shown belongs to it
     live("on");
     later();
   });

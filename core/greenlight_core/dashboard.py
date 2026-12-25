@@ -121,7 +121,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Every event after a cursor, each once and in order, for as long as the browser listens (text/event-stream).
 
         The id of each message is that of its event. A browser that lost its connection says the last one that it got (Last-Event-ID), whether this server or another one had sent it.
-        A cursor is of one journal. If it is of another one, or of what this one does not have, the first message says so, and what follows begins now.
+        A cursor is of one journal, and says which. If it does not, or it is of another one, or of an event that is not there, the first message says so, and what follows begins now.
         """
         if self.command == "HEAD":
             return self._send(200, "text/event-stream", b"")
@@ -134,7 +134,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cursor, which = int(last) if last is not None else q.get("after"), q.get("journal")
             with views.looking(self.server.db, self.server.validator) as store:
                 now = views.head(store)
-            reset = which is not None and which != now["journal"] or cursor is not None and cursor > now["last_event_id"]
+                reset = which is not None and which != now["journal"] or bool(cursor) and (which is None or not store or not journal.there_is(store.db, cursor))  # from 0 on is from the beginning of any
             cursor = now["last_event_id"] if reset or cursor is None else cursor
             self.close_connection = True
             self.send_response(200)

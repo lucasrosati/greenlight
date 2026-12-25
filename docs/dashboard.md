@@ -58,13 +58,14 @@ Filters for the project, the state, the provider and the period are in the addre
 
 ## For another program
 
-`GET`, JSON, on the same address. An unknown parameter is an error (400). Every answer has `origin`, `journal`, `last_event_id`, `now` and `version`.
+`GET`, JSON, on the same address. Every answer has `origin`, `journal`, `last_event_id`, `now` and `version`. An error (`400` for a parameter that is not known, `404`, `503` while the registry cannot be read) has only `error`.
 
 | | Parameters |
 |---|---|
 | `/api/summary` | `project`, `since`, `until`, `tz` |
 | `/api/projects` | `project`, `lifecycle`, `provider` |
-| `/api/runs`, `/api/runs/<run_id>` | `project`, `state`, `provider`, `since`, `until`, `before`, `limit` |
+| `/api/runs` | `project`, `state`, `provider`, `since`, `until`, `before`, `limit` |
+| `/api/runs/<run_id>` | none. It has up to 500 events of the run, the last ones |
 | `/api/events` | `project`, `run`, `type` (can be there many times), `since`, `until`, `after`, `before`, `limit` |
 | `/api/usage` | `project`, `provider`, `since`, `until`, `tz`, `limit` |
 | `/api/stream` | `after`, `journal`, `project` |
@@ -72,7 +73,7 @@ Filters for the project, the state, the provider and the period are in the addre
 `/api/stream` gives Server-Sent Events. The first message is `hello`; then each event of the Journal is a message `journal`, whose `id` is its `event_id`.
 
 - A client that lost the connection comes back with `Last-Event-ID`, as a browser does by itself, or with `after`. It gets everything after that, each event once and in order, also from a server that was started again.
-- `journal` says which journal the cursor is of. If it is of another one, or of an event that is not there, `hello` has `"reset": true` and what follows begins now: what the client has does not belong to it.
+- A cursor needs `journal`, the name of the journal that it is of, as every answer gives it. Without it, with another one, or for an event that is not there, `hello` has `"reset": true` and what follows begins now: what the client has does not belong to it.
 - At most 16 clients can listen. A page that nobody sees lets go of its stream, and goes on from its cursor. If there is no stream, the page still asks every 15 seconds.
 
 The API has no version of its own yet, and can change with the page. ADR-0004 also names `evidence` and `resources`: nothing writes those yet.

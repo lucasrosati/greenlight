@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import unittest
+import zlib
 
 from greenlight_core import cli, dashboard, ids, journal, leases, policy, registry, statefiles, views
 from support import CLI, PYTHON, ROOT
@@ -137,6 +138,7 @@ class Shown(Runs, Looks):
         for what, change in {"its record": "UPDATE projects SET record_json = '{\"canary\": 1}' WHERE alias = 'api'", "its claims": f"DELETE FROM claim_events WHERE run_id = '{run_id}'", "its sessions": f"UPDATE attempts SET number = 7 WHERE run_id = '{run_id}'", "its name": "UPDATE projects SET alias = 'canary' WHERE alias = 'api'",
                              "the end of a session is no JSON": f"UPDATE attempt_ends SET result_json = '{{canary' WHERE run_id = '{run_id}'", "it is something else": f"UPDATE attempt_ends SET result_json = '[\"canary\"]' WHERE run_id = '{run_id}'",
                              "what it used is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '2220', '\"canary\"') WHERE run_id = '{run_id}'", "how it ended is a text": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"exit\": 0', '\"exit\": \"canary\"') WHERE run_id = '{run_id}'",
+                             "one number of two is missing": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"input_tokens\": 2220', '\"input_tokens\": null') WHERE run_id = '{run_id}'", "unknown, and there are numbers": f"UPDATE attempt_ends SET result_json = replace(result_json, '\"quality\": \"observed\"', '\"quality\": \"unknown\"') WHERE run_id = '{run_id}'",
                              "a time": f"UPDATE attempts SET started_at = 'canary' WHERE run_id = '{run_id}'", "a commit": f"UPDATE claims SET base_commit = '/home/canary' WHERE run_id = '{run_id}'", "a criterion": f"UPDATE claim_criteria SET criterion = 'canary' || seq WHERE run_id = '{run_id}'",
                              "what it was allowed": "UPDATE project_revisions SET record_json = replace(record_json, '\"max_attempts\": 3', '\"max_attempts\": \"canary\"')" + f" WHERE project_id = '{self.ids['api']}' AND revision = (SELECT revision FROM claims WHERE run_id = '{run_id}')",
                              "its row is gone": "DELETE FROM projects WHERE alias = 'api'"}.items():
@@ -290,7 +292,7 @@ class Served(Looks):
 
     def add(self, s, fact, alias="web"):
         with s.tx():
-            return journal.append(s, "registry.updated", {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, self.ids[alias], fact)["event_id"]
+            return journal.append(s, "registry.updated", {"revision": 9, "lifecycle": "REGISTERED", "onboarding": "none", "configuration": None}, self.ids[alias], f"found-{zlib.crc32(fact.encode())}")["event_id"]
 
 
 class Door(Served):
@@ -560,7 +562,9 @@ class Stream(Served):
         hello = self.listen()()
         with self.store() as s:
             missed = self.add(s, "missed")
-        self.assertEqual((int(hello["id"]), int((again := self.listen(last=hello["id"]))()["id"]), int(again()["id"])), (missed - 1, missed - 1, missed))
+        which = hello["data"]["journal"]
+        self.assertEqual((int(hello["id"]), int((again := self.listen(last=hello["id"], journal=which))()["id"]), int(again()["id"])), (missed - 1, missed - 1, missed))
+        self.assertTrue(self.listen(last=hello["id"])()["data"]["reset"])  # a number alone could be of any journal
 
     def test_a_long_absence(self):
         """More than one look can bring."""
@@ -576,7 +580,7 @@ class Stream(Served):
         """It would go on in the middle of something else, and show it next to what is there already."""
         self.serve()
         which, last = self.ask()["journal"], self.ask()["last_event_id"]
-        for q, reset in (({"after": 2, "journal": which}, False), ({"after": 2, "journal": "0" * 32}, True), ({"after": last + 1, "journal": which}, None), ({"last": 999}, True), ({"last": 1, "after": 999}, False)):
+        for q, reset in (({"after": 2, "journal": which}, False), ({"after": 2, "journal": "0" * 32}, True), ({"after": last + 1, "journal": which}, None), ({"last": 999, "journal": which}, True), ({"last": 2}, True), ({"after": 2}, True), ({"last": 1, "after": 999, "journal": which}, False), ({"after": 0}, False)):
             with self.subTest(q):
                 if reset is None:  # the first that there is not
                     q, reset = {**q, "after": last + 1}, True
@@ -589,6 +593,11 @@ class Stream(Served):
                 else:
                     self.assertEqual(int(events()["id"]), q.get("last", q.get("after")) + 1)
                 events.close()
+        self.sql("DROP TRIGGER events_no_delete")
+        self.sql("DELETE FROM events WHERE event_id = 3")
+        events = self.listen(after=3, journal=which)
+        self.assertTrue(events()["data"]["reset"])  # one that is not there is nobody's cursor
+        events.close()
         events = self.listen(after=last, journal=which)
         events()
         self.sql("UPDATE meta SET value = ? WHERE key = 'journal_id'", "1" * 32)  # as if another registry had taken its place
@@ -608,9 +617,10 @@ class Stream(Served):
         self.serve()
         self.sql("DROP TRIGGER events_no_update")
         self.sql("UPDATE events SET record_json = '{\"canary\": 1}' WHERE event_id = ?", n - 1)
-        events = self.listen(after=n - 2)
+        events = self.listen(after=n - 2, journal=self.ask()["journal"])
         events()
-        self.assertEqual([events()["data"]["event"] is None for _ in range(2)], [True, False])
+        self.assertEqual(events()["data"], {"origin": "real", "event_id": n - 1, "project_id": None, "event": None})
+        self.assertIsNotNone(events()["data"]["event"])
 
     def last_(self):
         return self.sql("SELECT max(event_id) FROM events")[0][0]
