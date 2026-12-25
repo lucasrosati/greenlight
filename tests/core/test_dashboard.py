@@ -129,6 +129,15 @@ class Shown(Runs, Looks):
         total = self.ask("/api/usage")["total"]
         self.assertEqual((total["cost_usd"], total["cost_unknown"], total["tokens_unknown"], total["sessions"], total["input_tokens"]), (0.3, 1, 0, 3, 6660))
 
+    def test_a_sum_that_no_number_can_say(self):
+        """A provider can say any number. Two of them can be more than JSON has a number for: the sum is not known then, and the rest is answered."""
+        with self.working() as (h, run_id, _):
+            for n in (1, 2):
+                self.do(h, run_id, n, self.says(claude(total_cost_usd=1.7e308)))
+        total = self.ask("/api/usage")["total"]
+        self.assertEqual((total["cost_usd"], total["cost_unknown"], total["cost_quality"], total["input_tokens"]), (None, 2, "unknown", 4440))
+        self.assertEqual([s["usage"]["cost_usd"] for s in self.ask(f"/api/runs/{run_id}")["sessions"]], [1.7e308] * 2)
+
     def test_a_damaged_project_hides_nobody(self):
         """AC4."""
         run_id = self.crashed(alias="api")
@@ -142,7 +151,7 @@ class Shown(Runs, Looks):
                              "what it used is of another provider": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage', json('{json.dumps(providers.usage('codex', None, (1, 2)))}')) WHERE run_id = '{run_id}'",
                              "its record is no text": "UPDATE projects SET record_json = CAST(X'FF' AS TEXT) WHERE alias = 'api'", "a time that is no text": f"UPDATE attempts SET started_at = CAST(X'FF' AS TEXT) WHERE run_id = '{run_id}'", "its result is no text": f"UPDATE attempt_ends SET result_json = CAST(X'FF' AS TEXT) WHERE run_id = '{run_id}'",
                              "it took less than no time": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.duration_ms', -1) WHERE run_id = '{run_id}'", "it ended in another way": f"UPDATE attempt_ends SET outcome = 'canary' WHERE run_id = '{run_id}'", "it ended in no way": f"UPDATE attempt_ends SET outcome = '' WHERE run_id = '{run_id}'",
-                             "it cost more than there is": f"UPDATE attempt_ends SET result_json = replace(result_json, '0.254', '1e308') WHERE run_id = '{run_id}'", "more is said of what it used": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage.outcome', 'done', '$.outcome', '/home/canary') WHERE run_id = '{run_id}'",
+                             "what it was allowed is a text": f"UPDATE attempts SET tokens = '/home/canary' WHERE run_id = '{run_id}'", "its cents are no text": f"UPDATE attempts SET cents = CAST(X'63616E617279FF' AS TEXT) WHERE run_id = '{run_id}'", "more is said of what it used": f"UPDATE attempt_ends SET result_json = json_set(result_json, '$.usage.outcome', 'done', '$.outcome', '/home/canary') WHERE run_id = '{run_id}'",
                              "a time": f"UPDATE attempts SET started_at = 'canary' WHERE run_id = '{run_id}'", "a commit": f"UPDATE claims SET base_commit = '/home/canary' WHERE run_id = '{run_id}'", "a criterion": f"UPDATE claim_criteria SET criterion = 'canary' || seq WHERE run_id = '{run_id}'",
                              "what it was allowed": "UPDATE project_revisions SET record_json = replace(record_json, '\"max_attempts\": 3', '\"max_attempts\": \"canary\"')" + f" WHERE project_id = '{self.ids['api']}' AND revision = (SELECT revision FROM claims WHERE run_id = '{run_id}')",
                              "its row is gone": "DELETE FROM projects WHERE alias = 'api'"}.items():

@@ -57,7 +57,7 @@ def _count(x) -> int:
 
 
 def _money(x) -> int | float | None:
-    return x if strictjson.fits(x, (int, float)) and 0 <= x < 10 ** 9 else None  # more than that is no cost of a session, and could not be added up
+    return x if strictjson.fits(x, (int, float)) and x >= 0 else None
 
 
 def _models(x) -> str | None:

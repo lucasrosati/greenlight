@@ -150,7 +150,7 @@ def moved(store, run, to, reason, fact=None):
 def name(db) -> str | None:
     """Which journal this is: a cursor is of one of them, and says nothing in another."""
     row = db.execute("SELECT value FROM meta WHERE key = 'journal_id'").fetchone()
-    return row and row[0]
+    return row[0] if row and isinstance(row[0], str) and re.fullmatch(r"[0-9a-f]{32}", row[0]) else None
 
 
 _ROW = "event_id, " + ", ".join(f"CAST({c} AS BLOB)" for c in ("project_id", "idempotency_key", "type", "run_id", "recorded_at", "record_json"))  # a text that is damaged is found out one at a time

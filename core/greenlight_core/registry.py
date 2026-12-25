@@ -361,7 +361,7 @@ class Store:
             elif row[0] != DB_SCHEMA_VERSION:
                 raise RegistryError(f"registry database schema {row[0]} is not supported (expected {DB_SCHEMA_VERSION})")
             if journal.name(self.db) is None:  # which journal this is: a cursor of another one says nothing here
-                self.db.execute("INSERT INTO meta VALUES ('journal_id', ?)", (os.urandom(16).hex(),))
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('journal_id', ?)", (os.urandom(16).hex(),))
 
     def close(self):
         self.db.close()

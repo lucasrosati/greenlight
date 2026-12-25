@@ -11,6 +11,7 @@ import collections
 import contextlib
 import datetime
 import decimal
+import math
 import re
 import sqlite3
 
@@ -59,9 +60,12 @@ def _total(made) -> dict:
     """What these sessions used, as far as it is known, and how many of them do not say."""
     ended = [a["end"]["usage"] for a in made if a["end"]]
     tokens, money = [u for u in ended if u["quality"] != "unknown"], [u for u in ended if u["cost_quality"] != "unknown"]
+    cost = float(sum(decimal.Decimal(str(u["cost_usd"])) for u in money))
+    if math.isinf(cost):  # what they said is more than a number of JSON can be: then the sum is not known
+        money = []
     return {"sessions": len(made), "open": len(made) - len(ended), "tokens_unknown": len(ended) - len(tokens), "cost_unknown": len(ended) - len(money),
             "input_tokens": sum(u["input_tokens"] for u in tokens) if tokens else None, "output_tokens": sum(u["output_tokens"] for u in tokens) if tokens else None,
-            "cost_usd": float(sum(decimal.Decimal(str(u["cost_usd"])) for u in money)) if money else None, "cost_quality": "estimated" if any(u["cost_quality"] == "estimated" for u in money) else "observed" if money else "unknown"}
+            "cost_usd": cost if money else None, "cost_quality": "estimated" if any(u["cost_quality"] == "estimated" for u in money) else "observed" if money else "unknown"}
 
 
 def _budgets(limits, provider, run, made, of_ticket) -> list[dict]:
@@ -88,7 +92,7 @@ def _sound(run, criteria) -> bool:
     limits = run["rec"]["limits"]
     return all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]), (journal.TIME, run["claimed_at"]), *((journal.TIME, e["recorded_at"]) for e in run["events"]),
                                                         *((_CRITERION, c) for c in criteria), *((journal.TIME, a["started_at"]) for a in run["made"]))) \
-        and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]))) \
+        and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]), *(n for a in run["made"] for n in (a["tokens"], a["cents"]) if n is not None))) \
         and all(who in journal.PROVIDERS and scope in ("attempt", "run", "ticket") and what in attempts._MEASURES and strictjson.fits(n, int) for who, scopes in limits.get("budget", {}).items() for scope, amounts in scopes.items() for what, n in amounts.items()) \
         and all(strictjson.fits(end, _END) and journal.TIME.fullmatch(end["recorded_at"]) and (end["work"] is None or strictjson.fits(end["work"], _WORK))
                 and providers.sound(a["provider"], end["usage"]) and not journal._wrong("usage.observed", "usage.observed/1", {**end["usage"], "attempt": a["number"], "outcome": end["outcome"], "duration_ms": end["duration_ms"]}) for a in run["made"] if (end := a["end"]))

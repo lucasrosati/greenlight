@@ -487,6 +487,11 @@ class Read(Events):
         with self.store() as s:
             self.assertEqual(journal.name(s.db), name)
         self.assertRegex(name, "^[0-9a-f]{32}$")
+        self.sql("UPDATE meta SET value = '/home/canary' WHERE key = 'journal_id'")
+        with contextlib.closing(sqlite3.connect(self.db)) as c:
+            self.assertIsNone(journal.name(c))
+        with self.store() as s:  # one that is none gets another: whoever has a cursor starts anew
+            self.assertNotIn(journal.name(s.db), (None, name))
         with contextlib.closing(registry.Store(self.tmp / "other" / "greenlight.db", VALIDATOR)) as s:
             self.assertNotEqual(journal.name(s.db), name)
 

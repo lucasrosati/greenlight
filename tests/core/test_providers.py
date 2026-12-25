@@ -90,7 +90,7 @@ class Answers(unittest.TestCase):
             with self.subTest(name):
                 said = self.read("claude", claude(modelUsage=bad))
                 self.assertEqual({k: said.usage[k] for k in ("quality", "input_tokens", "output_tokens", "source", "cost_usd")}, {"quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_usd": 0.254})
-        for bad in (None, "1", True, -0.1, 1e308, 10 ** 9):  # nothing costs that much: it is no cost
+        for bad in (None, "1", True, -0.1):
             said = self.read("claude", claude(total_cost_usd=bad))
             self.assertEqual({k: said.usage[k] for k in ("quality", "cost_quality", "cost_usd", "cost_source")}, {"quality": "observed", "cost_quality": "unknown", "cost_usd": None, "cost_source": None})
         self.assertEqual(self.read("claude", claude(total_cost_usd=0)).usage["cost_usd"], 0)  # it says so
