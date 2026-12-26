@@ -293,7 +293,8 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   state      TEXT NOT NULL,
   checks     TEXT,                                 -- of a pull request. NULL: not known
   commit_id  TEXT,                                 -- the one that a pull request asks to merge
-  seen_at    TEXT NOT NULL
+  seen_at    TEXT NOT NULL,
+  after      INTEGER NOT NULL CHECK (after >= 0)   -- the last event that there was then: what has a greater one happened later, also in the same second
 )""",
 # The Event Journal (B5, journal.py): the events of schemas/v1/event.schema.json, each in the transaction of what it tells of
 """CREATE TABLE IF NOT EXISTS events (

@@ -4,10 +4,11 @@ The views are asked directly. What they show comes from real operations of the c
 """
 import contextlib
 import json
+import sqlite3
 import unittest
 import unittest.mock
 
-from greenlight_core import attempts, opinions, policy, review, sightings, verification, views, worktrees
+from greenlight_core import attempts, journal, opinions, policy, review, sightings, verification, views, worktrees
 from test_checkpoints import COMMIT, WORK
 from test_dashboard import Looks
 from test_leases import START, stamp
@@ -149,6 +150,13 @@ class Reviews(Center):
             review.settle(h, run_id)
             its, = self.of(run_id)["reviews"]
             self.assertEqual((its["asked"], its["reason"], self.ask("/api/usage")["roles"][1]["sessions"]), (False, verification.GONE, 0))
+        self.sql("DROP TRIGGER review_ends_no_update")
+        whole = self.saved()
+        for change in ("'$.found.high', 1", "'$.alarm', json('true')", "'$.duration_ms', 5", "'$.said', 'PASS'"):  # whoever was not asked said nothing
+            with self.subTest(change):
+                self.restore(whole)
+                self.sql(f"UPDATE review_ends SET result_json = json_set(result_json, {change})")
+                self.assertIsNone(self.of(run_id)["reviews"])
 
     def test_a_day_that_there_is_not(self):
         """It has the form of a time. It stops nobody else from being shown."""
@@ -156,12 +164,35 @@ class Reviews(Center):
             self.review(h, run_id)
         self.seen("api")
         whole = self.saved()
-        for table, column in (("reviews", "started_at"), ("review_ends", "recorded_at"), ("attempts", "started_at"), ("attempt_ends", "recorded_at"), ("sightings", "seen_at"), ("verifications", "started_at")):
+        for table, column in (("events", "recorded_at"), ("reviews", "started_at"), ("review_ends", "recorded_at"), ("attempts", "started_at"), ("attempt_ends", "recorded_at"), ("sightings", "seen_at"), ("verifications", "started_at")):
             with self.subTest(table):
                 self.restore(whole)
                 self.sql(f"DROP TRIGGER {table}_no_update")
                 self.sql(f"UPDATE {table} SET {column} = '2026-02-31T12:00:00Z'")
                 self.assertNotIn("2026-02-31", self.everything(run_id))
+
+    def test_a_text_anywhere_in_a_run(self):
+        """Every value of the answer about a run is one that the core writes. A list in the place of a word stops nobody else from being shown."""
+        with self.verified() as (h, run_id, _, head):
+            self.review(h, run_id)
+        self.pull(head)
+        self.seen("api", number=9, issue=9)
+        whole = self.saved()
+        for table, change in (("worktree_events", "status = '/home/canary'"), ("attempt_ends", "result_json = json_set(result_json, '$.work.head', json('[\"canary\"]'))"), ("attempt_ends", "result_json = json_set(result_json, '$.work.head', '/home/canary')"), ("attempts", "provider = '/home/canary'"),
+                              ("leases", "heartbeat_at = '2026-02-31T12:00:00Z'"), ("leases", "expires_at = '/home/canary'"), ("claims", "issue = '/home/canary'"), ("claim_criteria", "criterion = '/home/canary' || seq"), ("events", "record_json = replace(record_json, 'REVIEWING', '/home/canary')"),
+                              ("checkpoints", "record_json = replace(record_json, 'REVIEWED', '/home/canary')"), ("verification_ends", "result_json = replace(result_json, 'PASS', '/home/canary')"), ("review_ends", "result_json = replace(result_json, 'PASS', '/home/canary')")):
+            with self.subTest(table, change=change):
+                self.restore(whole)
+                with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+                    for name, in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+                        c.execute(f"DROP TRIGGER {name}")
+                    c.execute("PRAGMA ignore_check_constraints = ON")
+                    c.execute("PRAGMA foreign_keys = OFF")
+                    c.execute(f"UPDATE {table} SET {change}")
+                said = self.everything(run_id)
+                self.assertNotIn("canary", said)
+                self.assertNotIn("2026-02-31", said)
+                self.assertIn(9, [t["issue"] for t in self.ask("/api/tickets")["tickets"]])
 
     def test_a_manifest_with_a_text_in_it(self):
         """Its digest is right, so the ledger adds up. What is shown is still only what the core writes."""
@@ -185,6 +216,51 @@ class Counts(Center):
     def both(self, run_id):
         r = self.of(run_id)
         return [v["counts"] for v in r["verifications"]], [x["counts"] for x in r["reviews"]]
+
+    def test_what_is_back_counts_again(self):
+        """A result that says that something was changed meanwhile counts for nothing, until the core finds that there is one of exactly this: that it was back."""
+        with self.verified() as (h, run_id, where, _):
+            real, before = attempts._supervise, self.host
+
+            def supervise(*args):
+                real(*args)
+                self.host = before._replace(env={**before.env, "X": "1"})
+            with unittest.mock.patch.object(attempts, "_supervise", supervise):
+                self.assertEqual(self.review(h, run_id)["end"]["reason"], verification.MOVED)
+            self.assertEqual(self.both(run_id), ([None], [False]))
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([False], [False]))
+            self.host = before
+            self.next(h, run_id)
+            self.assertEqual((self.phases(run_id)[-1][2], self.both(run_id)), (journal.REVIEW_OF_THIS, ([True], [True])))
+
+    def test_a_verification_that_is_back(self):
+        with self.implemented(check()) as (h, run_id, where):
+            real, before = verification._check, self.host
+
+            def check_(*args):
+                out = real(*args)
+                self.host = before._replace(env={**before.env, "X": "1"})
+                return out
+            with unittest.mock.patch.object(verification, "_check", check_):
+                self.assertEqual(self.verify(h, run_id)["end"]["reason"], verification.MOVED)
+            self.assertEqual(self.both(run_id), ([False], []))
+            self.next(h, run_id)
+            self.assertEqual(self.phases(run_id)[-1][1], "IMPLEMENTED")
+            self.host = before
+            self.next(h, run_id)
+            self.assertEqual((self.phases(run_id)[-1][2], self.both(run_id)), (journal.OF_THIS, ([True], [])))
+
+    def test_a_review_that_names_another_verification(self):
+        """Its number and its digest have to be of one."""
+        with self.verified() as (h, run_id, _, _):
+            r = self.review(h, run_id)
+        self.sql("DROP TRIGGER reviews_no_update")
+        for change in ({"number": 2}, {"manifest": "sha256:" + "0" * 64}):
+            m = {**r["manifest"], "verification": {**r["manifest"]["verification"], **change}}
+            self.sql("UPDATE reviews SET manifest_json = ?, manifest_hash = ?", json.dumps(m), policy.digest(m))
+            with self.subTest(change):
+                self.assertEqual(self.both(run_id)[0], [None])
 
     def test_until_the_work_is_another_one(self):
         with self.verified() as (h, run_id, where, _):
@@ -282,6 +358,28 @@ class Counts(Center):
                 p.unlink()
             self.assertEqual(self.of(run_id)["verifications"][0]["evidence"], "gone")
 
+    def test_evidence_that_was_lost_before_the_end(self):
+        """That is not the same as none."""
+        with self.implemented(check()) as (h, run_id, _):
+            real = verification._check
+
+            def check_(*args):
+                out = real(*args)
+                for p in self.evidence(run_id).iterdir():
+                    p.unlink()
+                return out
+            with unittest.mock.patch.object(verification, "_check", check_):
+                v = self.verify(h, run_id)
+            self.assertEqual((v["end"]["checks"][0]["evidence"], self.of(run_id)["verifications"][0]["evidence"]), ([], "gone"))
+
+    def test_no_evidence_at_all(self):
+        with self.implemented(check()) as (h, run_id, _):
+            with unittest.mock.patch.object(verification, "_check", side_effect=KeyboardInterrupt), unittest.mock.patch.object(verification, "settle"), contextlib.suppress(KeyboardInterrupt):
+                self.verify(h, run_id)
+            verification.settle(h, run_id)
+            its, = self.of(run_id)["verifications"]
+            self.assertEqual((its["status"], its["reason"], its["evidence"]), ("inconclusive", verification.GONE, "none"))
+
     def test_a_review_that_nobody_ended(self):
         with self.verified() as (h, run_id, _, _):
             with unittest.mock.patch.object(attempts, "_supervise", side_effect=KeyboardInterrupt), unittest.mock.patch.object(review, "settle"), contextlib.suppress(KeyboardInterrupt):
@@ -363,6 +461,16 @@ class Tickets(Center):
             (where / "code/a.txt").write_text("by hand\n")
             self.next(h, run_id)
             self.assertEqual(self.ticket()["pulls"][1]["commit_is"], "implemented")  # what was said of it does not count any more
+
+    def test_what_happened_in_the_same_second(self):
+        """By the order of the events, and not by the clock."""
+        with self.verified() as (h, run_id, _, _):
+            self.seen()
+            self.assertEqual(self.ticket()["seen"]["before"], False)
+            self.review(h, run_id)
+            self.assertEqual(self.ticket()["seen"], {"state": "open", "seen_at": stamp(START), "before": True})
+            self.seen()  # nothing new, and a later look
+            self.assertEqual(self.ticket()["seen"]["before"], False)
 
     def test_a_commit_that_nobody_answered_for(self):
         """That somebody was asked is no answer."""

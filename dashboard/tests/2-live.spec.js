@@ -24,6 +24,7 @@ test("a run appears, goes on and ends without a reload", async ({ page, request 
 });
 
 test("a review begins, goes on and ends without a reload", async ({ page, request }) => {
+  test.setTimeout(120_000);
   await go(page, "reviews?period=24h&provider=codex");
   await expect(page.locator("#live")).toHaveText("Live");
   const first = page.getByRole("table", { name: "Reviews" }).locator("tbody tr").first(), before = await page.locator("tbody tr").count();
@@ -34,9 +35,11 @@ test("a review begins, goes on and ends without a reload", async ({ page, reques
   try {
     await expect(first).toContainText("Not ended", { timeout: 30_000 });
     await expect(first).toContainText("not ended");  // and not 0 s
-    await first.locator("summary").focus();
-    await page.waitForTimeout(16_000);  // it was drawn again meanwhile, and nobody lost their place
-    await expect(first.locator("summary")).toBeFocused();
+    const summary = first.locator("summary");
+    await summary.focus();
+    await summary.evaluate((x) => { window.before = x; return draw(true); });  // the page is drawn again, and nobody loses their place
+    expect(await page.evaluate(() => window.before.isConnected)).toBe(false);
+    await expect(summary).toBeFocused();
   } finally {
     fs.rmSync(hold);
   }

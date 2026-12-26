@@ -20,6 +20,13 @@ def _sound(x) -> bool:
         and ((x["checks"], x["commit"], x["issue"]) == (None, None, x["number"]) if x["kind"] == "issue" else x["checks"] in (None, *CHECKS) and x["commit"] is not None and journal.COMMIT.fullmatch(x["commit"]) is not None and x["issue"] != x["number"])
 
 
+def _both(there, x) -> bool:
+    """Whether a number would be an Issue and a pull request. What a pull request is for is an Issue, also if nobody looked at it."""
+    pulls = {n for kind, n in there if kind == "pull"}
+    issues = {y["issue"] for y in there.values()}
+    return x["issue"] in pulls or x["kind"] == "pull" and x["number"] in issues
+
+
 def seen(store, ref, what) -> dict:
     """Write down that this was seen now, and return it. The Journal tells of it if it is not what was seen last.
 
@@ -30,13 +37,13 @@ def seen(store, ref, what) -> dict:
     with store.tx():
         project_id = store.get(ref)["project_id"]
         there = of(store.db, project_id)
-        if any(number == what["number"] and kind != what["kind"] for kind, number in there):
-            raise registry.Conflict(f"#{what['number']} was seen as something else: it cannot be both an Issue and a pull request")
+        if _both(there, what):
+            raise registry.Conflict(f"#{what['number']}, or the Issue that it is for, was seen as something else: a number cannot be both an Issue and a pull request")
         last = there.get((what["kind"], what["number"]))
         if last and last["issue"] != what["issue"]:
             raise registry.Conflict(f"pull request #{what['number']} is of another Issue, #{last['issue']}")
         at = ids.now()
-        row = store.db.execute("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)", (project_id, *(what[k] for k in _KEYS), at)).lastrowid
+        row = store.db.execute("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (project_id, *(what[k] for k in _KEYS), at, journal.following(store.db) - 1)).lastrowid
         if last is None or any(last[k] != what[k] for k in _KEYS):
             payload = {k: what[k] for k in (("number", "state") if what["kind"] == "issue" else ("number", "issue", "state", "checks", "commit"))}
             journal.append(store, "github.observed", payload, project_id, f"sighting-{row}")
@@ -49,14 +56,14 @@ def looked(conn, project_id, since="", until="9") -> set:
 
 
 def of(conn, project_id) -> dict:
-    """{(kind, number): what was seen last, when (`seen_at`), and since when it looks like that (`since`)} of one project. Only if all of it adds up."""
+    """{(kind, number): what was seen last, when (`seen_at`), after which event (`after`), and since when it looks like that (`since`)} of one project. Only if all of it adds up."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sightings'").fetchone():  # a registry from before there were any, for whoever only reads
         return {}
     out = {}
-    for *values, at in conn.execute("SELECT kind, number, issue, state, checks, commit_id, seen_at FROM sightings WHERE project_id = ? ORDER BY seq", (project_id,)):
+    for *values, at, after in conn.execute("SELECT kind, number, issue, state, checks, commit_id, seen_at, after FROM sightings WHERE project_id = ? ORDER BY seq", (project_id,)):
         x = dict(zip(_KEYS, values))
         last = out.get((x["kind"], x["number"]))
-        if not _sound(x) or not journal.a_time(at) or last and last["issue"] != x["issue"] or ("pull" if x["kind"] == "issue" else "issue", x["number"]) in out:  # as seen() refuses them
+        if not _sound(x) or not journal.a_time(at) or not strictjson.fits(after, int) or last and last["issue"] != x["issue"] or _both(out, x):  # as seen() refuses them
             raise registry.InconsistentRecord("what was seen on GitHub does not add up")
-        out[x["kind"], x["number"]] = {**x, "seen_at": at, "since": last["since"] if last and all(last[k] == x[k] for k in _KEYS) else at}
+        out[x["kind"], x["number"]] = {**x, "seen_at": at, "after": after, "since": last["since"] if last and all(last[k] == x[k] for k in _KEYS) else at}
     return out

@@ -31,7 +31,7 @@ class Seen(Host):
         self.seen(ISSUE)
         self.clock += 60
         self.seen(PULL)
-        self.assertEqual(self.last(), {("issue", 12): {**ISSUE, "seen_at": stamp(START), "since": stamp(START)}, ("pull", 40): {**PULL, "seen_at": stamp(START + 60), "since": stamp(START + 60)}})
+        self.assertEqual(self.last(), {("issue", 12): {**ISSUE, "seen_at": stamp(START), "since": stamp(START), "after": 6}, ("pull", 40): {**PULL, "seen_at": stamp(START + 60), "since": stamp(START + 60), "after": 7}})
         first, second = self.told()
         self.assertEqual((first["payload_schema"], first["payload"], first["run_id"], first["severity"]), ("github.observed.issue/1", {"number": 12, "state": "open"}, None, "info"))
         self.assertEqual((second["payload_schema"], second["payload"]), ("github.observed.pull/1", {"number": 40, "issue": 12, "state": "draft", "checks": "pending", "commit": HEAD}))
@@ -59,7 +59,7 @@ class Seen(Host):
         self.seen(PULL)
         with self.nothing(), self.assertRaisesRegex(registry.Conflict, "another Issue"):
             self.seen({**PULL, "issue": 13})
-        for one, other in ((ISSUE, {**PULL, "number": 12, "issue": 9}), (PULL, {**ISSUE, "number": 40, "issue": 40})):  # GitHub gives a number once in a repository
+        for one, other in ((ISSUE, {**PULL, "number": 12, "issue": 9}), (PULL, {**ISSUE, "number": 40, "issue": 40}), (PULL, {**PULL, "number": 41, "issue": 40}), (PULL, {**PULL, "number": 12, "issue": 9})):  # GitHub gives a number once in a repository
             self.seen(one)
             with self.nothing(), self.assertRaisesRegex(registry.Conflict, "cannot be both"):
                 self.seen(other)
@@ -91,7 +91,7 @@ class Seen(Host):
     def test_what_does_not_add_up(self):
         self.seen(ISSUE)
         self.seen(PULL)
-        for change in ("state = 'canary'", "commit_id = 'canary'", "checks = 'canary'", "seen_at = 'canary'", "issue = 'canary'", "issue = 40", "number = -1", "kind = 'canary'", "state = CAST(X'FF' AS TEXT)"):
+        for change in ("state = 'canary'", "commit_id = 'canary'", "checks = 'canary'", "seen_at = 'canary'", "after = 'canary'", "issue = 'canary'", "issue = 40", "number = -1", "kind = 'canary'", "state = CAST(X'FF' AS TEXT)"):
             with self.subTest(change), contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
                 c.execute("DROP TRIGGER IF EXISTS sightings_no_update")
                 c.execute("PRAGMA ignore_check_constraints = ON")
@@ -101,15 +101,15 @@ class Seen(Host):
                     self.last()
                 self.assertNotIn("canary", str(e.exception))
                 self.assertEqual(self.last("api"), {})
-                c.execute("UPDATE sightings SET (seq, project_id, kind, number, issue, state, checks, commit_id, seen_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE seq = 2", before)
+                c.execute("UPDATE sightings SET (seq, project_id, kind, number, issue, state, checks, commit_id, seen_at, after) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE seq = 2", before)
         self.assertEqual(self.last()["pull", 40]["state"], "draft")
 
     def test_rows_that_are_right_alone_and_wrong_together(self):
         """seen() refuses to write them. Whoever wrote them did it without the core."""
-        for kind, number, issue, state, commit in (("pull", 40, 13, "open", HEAD), ("issue", 40, 40, "open", None)):
-            with self.subTest(kind):
+        for kind, number, issue, state, commit in (("pull", 40, 13, "open", HEAD), ("issue", 40, 40, "open", None), ("pull", 41, 40, "open", HEAD), ("pull", 12, 9, "open", HEAD)):
+            with self.subTest(kind, number=number):
                 self.seen(PULL)
-                self.sql("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, NULL, ?, ?)", self.ids["web"], kind, number, issue, state, commit, stamp(START))
+                self.sql("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, NULL, ?, ?, 0)", self.ids["web"], kind, number, issue, state, commit, stamp(START))
                 with self.assertRaises(registry.InconsistentRecord):
                     self.last()
                 self.sql("DROP TRIGGER IF EXISTS sightings_no_delete")

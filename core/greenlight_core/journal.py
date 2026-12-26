@@ -212,7 +212,7 @@ def _as_written(db, row, known) -> dict | None:
             known[project] = _repo(db, project)
         if its_run and (project, its_run) not in known:
             known[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
-        if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact):
+        if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact) or not a_time(at):
             return None
         return e if registry._same_json(e, event(kind, e["payload"], n, at, project, known[project], fact, its_run and known[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])) else None
     except (LookupError, TypeError, ValueError, AttributeError):
@@ -241,10 +241,10 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     return out
 
 
-def last_at(db, run_id) -> str:
-    """When something was told of a run last. Empty if nothing was, or if it does not say when."""
-    at, = db.execute("SELECT recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or ("",)
-    return at if a_time(at) else ""
+def last_of(db, run_id) -> tuple[int, str]:
+    """(the id of the last event of a run, when it was written down): (0, "") if there is none, and no time if it is none."""
+    n, at = db.execute("SELECT event_id, recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or (0, "")
+    return n, at if a_time(at) else ""
 
 
 def there_is(db, event_id) -> bool:

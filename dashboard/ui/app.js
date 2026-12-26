@@ -48,7 +48,7 @@ const ago = (at) => {
   for (const [size, unit] of [[86400, "day"], [3600, "hour"], [60, "minute"]]) if (seconds >= size * 0.95) return `${count(Math.max(1, Math.round(seconds / size)), unit)} ago`;
   return "just now";
 };
-const time = (at, relative = true) => (at ? h("time", { datetime: at, title: when.format(new Date(at)) }, relative ? ago(at) : clock.format(new Date(at))) : h("span", { class: "muted" }, "–"));
+const time = (at, relative = true) => (at && isNaN(Date.parse(at)) ? unknown("It is no time that there is") : at ? h("time", { datetime: at, title: when.format(new Date(at)) }, relative ? ago(at) : clock.format(new Date(at))) : h("span", { class: "muted" }, "–"));
 const both = (n, size, large, small) => `${Math.floor(n / size)} ${large}${n % size ? ` ${n % size} ${small}` : ""}`;
 const lasted = (ms) => {
   const seconds = Math.round(ms / 1000);
@@ -261,7 +261,7 @@ const pages = {
     const pull = (t) => (t.pulls === null ? h("span", { class: "bad" }, "damaged") : !t.pulls.length ? h("span", { class: "muted" }, t.seen ? "none was seen" : "nobody looked") : h("ul", { class: "proof" }, t.pulls.map((p) => h("li", null, state(PULLS[p.state][0], `#${p.number} ${PULLS[p.state][1].toLowerCase()}`),
       h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(p)))));
     return [d, [head("Tickets", "Each Issue that there is work for, or that was seen on GitHub: with its pull requests, and what its last run says."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),
-      d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t.seen)] : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
+      d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t.seen)] : t.pulls === null ? h("span", { class: "bad" }, "damaged") : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
         ["Last run", (t) => (t.run ? [h("a", { href: link("runs", {}, t.run.run_id) }, STATES[stateOf(t.run)][1]), h("span", { class: "under" }, `${t.run.phase ? PHASES[t.run.phase].toLowerCase() : "no phase"}, ${count(t.runs, "run")}`)] : h("span", { class: "muted" }, "none"))],
         ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [state(...VERIFIED[t.verification.status || "open"]), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
         ["Review", (t) => (t.review_damaged ? h("span", { class: "bad" }, "damaged") : t.review ? [state(...VERDICTS[t.review.status || "open"]), h("span", { class: "under" }, `${PROVIDERS[t.review.provider]}, ${t.review.found ? count(Object.values(t.review.found).reduce((a, b) => a + b, 0), "finding") : "nothing yet"}`), proof(t.review)] : h("span", { class: "muted" }, "none"))],
