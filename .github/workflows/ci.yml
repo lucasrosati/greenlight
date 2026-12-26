@@ -7,6 +7,10 @@ on:
 # read-only token, and checkout does not leave that token in .git/config.
 permissions:
   contents: read
+# A push to a pull request cancels the run of the commit before it. Every other run has a group of its own: on main each commit is tested to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   # What each check proves, and which ones to require: docs/testing.md, "What CI runs".
   # Versioned contracts (schemas/v<N>/): structural check with jq. The validator and its 57 cases are a part of the core suite.

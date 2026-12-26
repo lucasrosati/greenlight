@@ -171,6 +171,8 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 The jobs are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others.
 
+A push to a pull request cancels the run of the commit before it, whose checks then end as `cancelled`, which is no success. Only the checks of the last commit count. A run on `main` is never cancelled by another one.
+
 ### Checks to require
 
 `main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all thirteen, as GitHub shows them:
