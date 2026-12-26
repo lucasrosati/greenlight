@@ -23,6 +23,22 @@ test("a run appears, goes on and ends without a reload", async ({ page, request 
   expect(await page.evaluate(() => window.mine)).toBe(true);
 });
 
+test("a review begins, goes on and ends without a reload", async ({ page, request }) => {
+  await go(page, "reviews?period=24h&provider=codex");
+  await expect(page.locator("#live")).toHaveText("Live");
+  const first = page.getByRole("table", { name: "Reviews" }).locator("tbody tr").first(), before = await page.locator("tbody tr").count();
+  await page.evaluate(() => { window.mine = true; });
+  const run = await oneRun(request);
+  await expect(first).toContainText("Not ended", { timeout: 30_000 });
+  await expect(first).toContainText("not ended");  // and not 0 s
+  await expect(first).toContainText("Passed", { timeout: 15_000 });
+  await expect(page.locator("tbody tr")).toHaveCount(before + 1);
+  await run.over();
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Tickets" }).click();
+  await expect(page.getByRole("table", { name: "Tickets" }).locator("tbody tr").first()).toContainText(/#4\d.*nobody looked.*Finished.*Passed.*Passed/s);
+  expect(await page.evaluate(() => window.mine)).toBe(true);
+});
+
 test("the server goes away and comes back: every event is there once", async ({ page, request }) => {
   const { env } = demo();
   await go(page, "journal?period=all");

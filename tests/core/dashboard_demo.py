@@ -1,7 +1,7 @@
 """The dashboard with data that was made up: `python3 tests/core/dashboard_demo.py`. ctrl-C ends it, and nothing of it is left.
 
-Three synthetic projects, in a GREENLIGHT_HOME of their own that says so before anything else is written in it. Nobody's registry is touched. What happened to them was not written by hand: the core did it, with the
-synthetic repositories, approvals and provider of its tests and a clock that begins nine days ago. No provider is started, nothing is asked of GitHub, and no file gets larger than a test may make it (docs/testing.md).
+Three synthetic projects, with work that was verified and reviewed, that failed, that was interrupted and that nobody could answer for, in a GREENLIGHT_HOME of their own that says so before anything else is written in it. Nobody's registry is touched. What happened to them was not written by hand: the core did it, with the
+synthetic repositories, approvals, provider and reviewers of its tests and a clock that begins nine days ago. What was seen on GitHub was made up too, and written down by the function of the core that is there for it. No provider is started, nothing is asked of GitHub, and no file gets larger than a test may make it (docs/testing.md).
 """
 import argparse
 import contextlib
@@ -26,7 +26,7 @@ DAY, SITE, API, APP = 86400, "docs-site", "billing-api", "field-app"
 test_leases.ALIASES = test_worktrees.ALIASES = (SITE, APP, API)
 test_leases.START = int(time.time()) - 9 * DAY
 
-from greenlight_core import attempts, ids, policy, providers, review, verification  # noqa: E402
+from greenlight_core import attempts, ids, policy, providers, review, sightings, verification, worktrees  # noqa: E402
 from test_checkpoints import Runs  # noqa: E402
 from test_providers import TOKENS, claude, codex  # noqa: E402
 
@@ -43,13 +43,21 @@ def says_codex(tokens, out):
 
 
 TICKET = {"title": "Something synthetic", "body": "## Acceptance criteria\n- AC1 One.\n- AC2 Two.\n"}
-ANSWER = {"schema_version": 1, "receipt": "RECEIPT", "verdict": "PASS", "findings": [{"severity": "low", "title": "Synthetic", "file": None, "line": None, "scenario": "None.", "recommendation": "None."}]}
-REVIEWER = f"""\
+REVIEWER = """\
 #!/bin/bash
 receipt=$(sed -n 's/^The receipt is //p')
-sed "s/RECEIPT/$receipt/" <<'END'
-{codex([{"type": "turn.started"}, {"type": "item.completed", "item": {"id": "1", "type": "agent_message", "text": json.dumps(ANSWER)}}, {"type": "turn.completed", "usage": {"input_tokens": 5200, "output_tokens": 700}}])}END
+[ ! -f "$HOME/slow" ] || sleep "$(cat "$HOME/slow")"
+sed "s/RECEIPT/$receipt/" "$HOME/answer"
 """
+
+
+def found(severity, title, file, line, scenario, recommendation):
+    return {"severity": severity, "title": title, "file": file, "line": line, "scenario": scenario, "recommendation": recommendation}
+
+
+SMALL = found("low", "The new file has no comment", "code/new.txt", 1, "Somebody who reads it later does not know what it is for.", "Say it in one line.")
+LOST = found("high", "The old text is lost", "code/a.txt", 1, "Whoever opens the page finds one word where a paragraph was.\nNothing in the ticket asks for that.", "Add to the text, and leave the rest of it.")
+MARKUP = found("medium", "<b>A title</b> that looks like markup", "code/a.txt", None, "<script>document.title = 'owned'</script> is a text here, and stays one.", "Nothing. It is in the demo to show that a finding is never more than a text. " + "Averylongwordwithoutaspace" * 8)
 
 
 class Demo(Runs):
@@ -73,12 +81,16 @@ class Demo(Runs):
             self.sql("INSERT INTO meta VALUES ('origin', 'synthetic')")
         if alias == APP:  # the one before it has checks, and a host that can run them. No real host has that
             with self.store() as s:
-                s.apply_config(SITE, self.shipped(), {"schema_version": 1, "project_id": s.get(SITE)["project_id"], "restrict": {"add_verification": [
-                    {"id": n, "adapter": "command", "argv": ["sh", "-c", f"test -s code/{f}.txt"], "cwd": ".", "timeout_s": 600} for n, f in (("site-builds", "a"), ("links-work", "new"))]}})
+                self.checked(s, SITE)
         if alias == API:  # the last, and with a newer policy: after that, no project of this host can be configured with the older one
             self.limit(APP, budget={"claude": {"attempt": {"tokens": 60000, "cents": 150}, "run": {"tokens": 120000, "cents": 300}, "ticket": {"tokens": 150000}}})
             self.implementer = "codex"
         return super().record(alias)
+
+    def checked(self, store, alias):
+        """Its configuration names two checks."""
+        store.apply_config(alias, self.shipped(), {"schema_version": 1, "project_id": store.get(alias)["project_id"], "restrict": {"add_verification": [
+            {"id": n, "adapter": "command", "argv": ["sh", "-c", f"test -s code/{f}.txt"], "cwd": ".", "timeout_s": 600} for n, f in (("site-builds", "a"), ("links-work", "new"))]}})
 
     def shipped(self):
         doc = super().shipped()
@@ -87,9 +99,12 @@ class Demo(Runs):
 
     def setUp(self):
         super().setUp()
+        with self.store() as s:
+            self.checked(s, API)
         self.minutes, self.holder = 1, None
         self.workers = {p: self.worker for p in ("claude", "codex")}
-        reviewer = self.tmp / "bin" / "reviewer"  # it always says the same. No real host has one
+        reviewer, self.desk = self.tmp / "bin" / "reviewer", self.tmp / "reviewer"  # it says what lies there. No real host has one
+        self.desk.mkdir()
         reviewer.write_text(REVIEWER)
         reviewer.chmod(0o755)
         real_told, real_supervise = attempts._told, attempts._supervise
@@ -102,7 +117,7 @@ class Demo(Runs):
             real_supervise(h, run_id, job)
             if not self.live:
                 self.goes_on(h, run_id, self.minutes * 60)
-        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (providers, "reviewers", lambda: {"codex": providers.Worker(str(reviewer), {"PATH": "/usr/bin:/bin"})})):
+        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (providers, "reviewers", lambda: {p: providers.Worker(str(reviewer), {"HOME": str(self.desk), "PATH": "/usr/bin:/bin"}) for p in ("claude", "codex")})):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -127,6 +142,34 @@ class Demo(Runs):
         self.minutes = minutes
         return self.do(h, run_id, number, self.says(text, *does, after=after))[1]
 
+    def verified(self, h, run_id, number=1):
+        self.minutes = 2
+        self.clock += 20
+        return verification.verify(h, run_id, number, self.env)[1]["end"]["status"]
+
+    def reviewed(self, h, run_id, number, minutes, verdict, *findings, tokens=(5200, 700), cost=None):
+        """A review by the provider that reviews in this project: the one that did not write it."""
+        self.minutes = minutes
+        text = verdict if verdict not in ("PASS", "FAIL", "UNKNOWN") else {"schema_version": 1, "receipt": "RECEIPT", "verdict": verdict, "findings": list(findings)}
+        if h.store.get(h.project_id)["agents"]["reviewer"] == "claude":
+            said = claude(structured_output=text, modelUsage={"claude-opus-5-6": {**TOKENS, "inputTokens": tokens[0], "outputTokens": tokens[1], "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}, total_cost_usd=cost)
+        else:
+            said = codex([{"type": "turn.started"}, {"type": "item.completed", "item": {"id": "1", "type": "agent_message", "text": text if isinstance(text, str) else json.dumps(text)}}, {"type": "turn.completed", "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1]}}])
+        (self.desk / "answer").write_text(said)
+        self.clock += 20
+        return review.review(h, run_id, number, TICKET, self.env)[1]["end"]["status"]
+
+    def head(self, alias, issue, run_id):
+        return self.git("rev-parse", "HEAD", cwd=self.place(run_id, alias, issue))
+
+    def saw(self, alias, issue, state="open", pull=None, commit=None, checks=None, of="open"):
+        """What somebody saw on GitHub: the Issue, and its pull request if there is one."""
+        self.clock += 30
+        with self.store() as s:
+            sightings.seen(s, alias, {"kind": "issue", "number": issue, "issue": issue, "state": state, "checks": None, "commit": None})
+            if pull:
+                sightings.seen(s, alias, {"kind": "pull", "number": pull, "issue": issue, "state": of, "checks": checks, "commit": commit})
+
     def at_day(self, days, hour):
         """That many days ago, at this hour."""
         t = time.localtime(time.time() - days * DAY)
@@ -137,9 +180,15 @@ class Demo(Runs):
         with self.store() as s:
             for alias in (API, SITE, APP):
                 s.record_doctor(s.get(alias), [])
-        self.well(8, 10, SITE, 31, 14, says_claude(18400, 2900, 0.17))
-        self.well(7, 15, API, 204, 22, says_codex(41200, 5100))
-        self.well(6, 9, APP, 77, 31, says_claude(38700, 6400, 0.35))
+        self.merged(self.well(8, 10, SITE, 31, 14, says_claude(18400, 2900, 0.17)), SITE, 31, 32)
+        self.at_day(8, 15)  # what is there does not do what the ticket asks for: a check says so, and nobody is asked for an opinion
+        with self.working(SITE, 28) as (h, run_id, _):
+            self.session(h, run_id, 1, 11, says_claude(14600, 1900, 0.12), "echo changed > code/a.txt; : > code/new.txt", COMMIT)
+            self.verified(h, run_id)
+            h.release(run_id, "abandoned")
+        self.saw(SITE, 28)
+        self.merged(self.well(7, 15, API, 204, 22, says_codex(41200, 5100)), API, 204, 205)
+        self.merged(self.well(6, 9, APP, 77, 31, says_claude(38700, 6400, 0.35)), APP, 77, 78)
         self.at_day(5, 14)  # the first attempt fails, and says nothing of what it used
         with self.working(SITE, 33) as (h, run_id, _):
             self.session(h, run_id, 1, 6, "it stopped in the middle", "echo half > code/a.txt", after="exit 3")
@@ -152,6 +201,7 @@ class Demo(Runs):
             self.blocked(h, run_id, APP, 79)
             self.clock += 3 * 3600
             h.release(run_id, "abandoned")
+        self.saw(APP, 79, "not planned", 80, "b" * 40, None, "closed")
         self.at_day(3, 16)  # its process goes away, and the work is there when it goes on
         with self.working(API, 207) as (h, run_id, _):
             self.session(h, run_id, 1, 19, says_codex(36800, 4700), WORK)
@@ -164,9 +214,48 @@ class Demo(Runs):
         self.at_day(2, 14)  # what is there is verified, by the checks of its project, and then reviewed by the other provider
         with self.working(SITE, 36) as (h, run_id, _):
             self.session(h, run_id, 1, 9, says_claude(12100, 1700, 0.1, "claude-sonnet-5-6"), WORK, COMMIT)
-            self.minutes = 2
-            verification.verify(h, run_id, 1, self.env)
-            review.review(h, run_id, 1, TICKET, self.env)
+            self.verified(h, run_id)
+            self.reviewed(h, run_id, 1, 2, "PASS", SMALL)
+            head = self.head(SITE, 36, run_id)
+            h.release(run_id, "finished")
+        self.saw(SITE, 36, "completed", 37, head, "pass", "merged")
+        self.at_day(2, 16)  # Codex writes and Claude reviews: whoever asked goes away, then there is no answer that can be read, and then there is one
+        with self.working(API, 209) as (h, run_id, _):
+            self.session(h, run_id, 1, 16, says_codex(22400, 3100), WORK, COMMIT)
+            self.verified(h, run_id)
+            with unittest.mock.patch.object(attempts, "_supervise", side_effect=InterruptedError), unittest.mock.patch.object(review, "settle"), contextlib.suppress(InterruptedError):
+                self.reviewed(h, run_id, 1, 3, "PASS")
+            head = self.head(API, 209, run_id)
+        self.saw(API, 209, "open", 210, head, "pending", "draft")
+        self.clock += 2 * 3600
+        self.reconcile_()
+        with self.at(API) as h:
+            self.next(h, run_id)
+            self.reviewed(h, run_id, 2, 4, "It looks fine to me.", tokens=(6100, 240), cost=0.05)
+            self.reviewed(h, run_id, 3, 5, "PASS", MARKUP, SMALL, tokens=(6100, 900), cost=0.07)
+            h.release(run_id, "finished")
+            for f in (self.db.parent / "artifacts" / self.ids[API] / run_id / "evidence").iterdir():  # and somebody deleted what was kept of the last one
+                if b'"review": 3' in f.read_bytes():
+                    f.unlink()
+        self.at_day(2, 21)  # more than a reviewer can be given whole: nobody is asked, and a person looks
+        with self.working(SITE, 35) as (h, run_id, _), unittest.mock.patch.object(worktrees, "LOOKED", 10):
+            self.session(h, run_id, 1, 13, says_claude(19800, 5200, 0.21), WORK, COMMIT)
+            self.verified(h, run_id)
+            self.reviewed(h, run_id, 1, 1, "PASS")
+            h.release(run_id, "finished")
+        self.at_day(1, 7)  # the review finds something that has to be settled, and the next attempt settles it: what was said before is of other work
+        with self.working(SITE, 38) as (h, run_id, where):
+            self.session(h, run_id, 1, 12, says_claude(16900, 2400, 0.15), WORK, COMMIT)
+            self.verified(h, run_id)
+            self.reviewed(h, run_id, 1, 3, "FAIL", LOST, SMALL, tokens=(7300, 1100))
+            self.saw(SITE, 38, "open", 39, self.head(SITE, 38, run_id), "fail")
+            h.beat(run_id)
+            self.goes_on(h, run_id, 600)
+            (where / "code/a.txt").write_text("the old text, and something new\n")
+            self.next(h, run_id)
+            self.session(h, run_id, 2, 8, says_claude(11200, 1500, 0.09), "echo again >> code/a.txt", COMMIT)
+            self.verified(h, run_id, 2)
+            self.reviewed(h, run_id, 2, 3, "PASS", MARKUP, SMALL, tokens=(7600, 500))
             h.release(run_id, "finished")
         self.at_day(1, 9)  # and these two still wait for somebody
         with self.working(APP, 81) as (h, run_id, _):
@@ -174,6 +263,9 @@ class Demo(Runs):
             self.next(h, run_id)
             self.session(h, run_id, 2, 21, says_claude(40500, 6900, 0.38), WORK)
             self.blocked(h, run_id, APP, 81)
+        self.saw(APP, 81)
+        self.saw(APP, 83)  # and nobody has begun with these two
+        self.saw(SITE, 27, "not planned")
         self.clock += 600
         self.reconcile_()  # its process has ended, and with that its place on the host is free
         self.at_day(1, 17)
@@ -189,7 +281,13 @@ class Demo(Runs):
             self.clock += 40
             self.session(h, run_id, 1, minutes, text, WORK, COMMIT)
             self.clock += 30
+            head = self.head(alias, issue, run_id)
             h.release(run_id, "finished")
+        return head
+
+    def merged(self, head, alias, issue, pull):
+        self.clock += 3600
+        self.saw(alias, issue, "completed", pull, head, "pass", "merged")
 
     def reconcile_(self):
         with self.store() as s:
@@ -203,13 +301,17 @@ class Demo(Runs):
 
     # ---------------------------------------------------------------- and what happens now
     def now(self, issue, seconds):
-        """One run while somebody looks: a first attempt that fails, and a second one."""
+        """One run while somebody looks: a first attempt that fails, a second one, its verification and its review."""
         self.live = True
         with self.working(SITE, issue) as (h, run_id, _):
             time.sleep(min(2, seconds))
             self.session(h, run_id, 1, 0, says_claude(9100, 1200, 0.08), f"sleep {seconds}", after="exit 3")
             self.next(h, run_id)
             self.session(h, run_id, 2, 0, says_claude(15200, 2300, 0.13), f"sleep {seconds}", WORK, COMMIT)
+            self.verified(h, run_id)
+            (self.desk / "slow").write_text(str(min(4, seconds)))
+            self.reviewed(h, run_id, 1, 0, "PASS", SMALL)
+            (self.desk / "slow").unlink()
             time.sleep(min(2, seconds))
             h.release(run_id, "finished")
 
@@ -222,7 +324,7 @@ def main():
     p.add_argument("--control", type=pathlib.Path, help="for the browser tests: a directory where `ready.json` is written, and where a file `run` asks for one run")
     a = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    print("making three synthetic projects and nine days of their past (some 15 seconds) ...", flush=True)
+    print("making three synthetic projects and nine days of their past (half a minute or so) ...", flush=True)
     demo, server, env = Demo(), None, None
     try:
         demo.setUp()

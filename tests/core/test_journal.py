@@ -874,7 +874,7 @@ class Decides(unittest.TestCase):
         code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(greenlight_core.__file__).parent.glob("*.py")}
         used = {n: set(re.findall(r"\bjournal\.(\w+)\(", text)) for n, text in code.items() if n not in ("journal", "views", "dashboard")}
         self.assertEqual({n: u for n, u in used.items() if u - {"append", "moved", "following", "event", "key", "name", "phase_of"}}, {})
-        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "review", "verification", "worktrees"})
+        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "review", "sightings", "verification", "worktrees"})
 
 
 del Runs, Host  # what this is made of runs in its own module
