@@ -570,6 +570,14 @@ class Given(Reviewing):
         with self.verified() as (h, run_id, _, _), unittest.mock.patch.object(worktrees, "WORK", 1e-6):
             self.assertEqual(self.ended(self.review(h, run_id))[:2], ("inconclusive", worktrees.LARGE))
 
+    def test_a_disk_that_takes_too_long(self):
+        """That is no answer about the change: nothing is recorded, and it can be asked again."""
+        with self.verified() as (h, run_id, _, _):
+            self.next(h, run_id)
+            with unittest.mock.patch.object(worktrees.gitio, "objects", side_effect=worktrees.gitio.TooMuch("synthetic")), unittest.mock.patch.object(worktrees, "_unexamined", side_effect=AssertionError("it looked at all of it")), self.assertRaisesRegex(worktrees.Unavailable, "asked again"):
+                self.review(h, run_id)
+            self.assertEqual((review.of(h.store.db, run_id), self.next(h, run_id)["next"]), ([], "review"))
+
     def test_a_name_that_is_not_ascii(self):
         with self.implemented(check(), work=("echo x > 'code/caf\u00e9 1.txt'", COMMIT)) as (h, run_id, where):
             self.verify(h, run_id)

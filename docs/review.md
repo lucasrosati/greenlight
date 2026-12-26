@@ -67,7 +67,7 @@ It is closed: a key more or less, another word or a longer text, and it is no an
 | `FAIL` with something to settle, within all limits | `fail` |
 | everything else: no answer, one that is cut off, in another form, without the right receipt or about a file that is not there; one that contradicts itself; `UNKNOWN`; a session that was ended, or ended with an error; more used than allowed, or a budget and no word of what was used; a tool that was used | `inconclusive`, which is `UNKNOWN` |
 
-**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again. It is heard in everything that the session printed, also in an earlier message, in one of a session that failed, and in what came before the limit for what may be printed. What was found is kept then too, if it is in the form and has the receipt: everything once, and what has to be settled first.
+**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again. It is heard in everything that the session printed, also in an earlier message, in one of a session that failed, and in what came before the limit for what may be printed. What was found is kept then too, if it is in the form and has the receipt: everything once, what has to be settled first, and 50 findings at most.
 
 ## After the verification, and never in its place
 

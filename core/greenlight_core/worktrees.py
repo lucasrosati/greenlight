@@ -425,7 +425,11 @@ def change(h, run, base, head, env, most) -> tuple[bytes | None, list[str], str]
         own = _fetched(h, where, new, list(dict.fromkeys((base, head))), env)
         # no name, attribute or setting of the repository changes how it is shown: there is no worktree and no index that git could read them from
         shown = ["-c", "core.quotePath=false", "diff-tree", "-r", "-p", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--full-index", "-U20", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, head]
-        if any(b"\0" in data for data in gitio.objects(sorted({its.decode() for (_, its), _ in differ}), own, env, (h.lock,))):  # git takes it for no text, and would only say that it is another one
+        try:
+            blobs = gitio.objects(sorted({its.decode() for (_, its), _ in differ}), own, env, (h.lock,))
+        except gitio.TooMuch:
+            raise Unavailable("git took too long to read what is different: it can be asked again") from None
+        if any(b"\0" in data for data in blobs):  # git takes it for no text, and would only say that it is another one
             return None, names, UNSEEN
         try:
             return _git(h, own, shown, env, most, new, patience=WORK), names, ""
