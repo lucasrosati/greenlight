@@ -60,10 +60,10 @@ class Groups(unittest.TestCase):
     def test_anything_else_in_the_workflow(self):
         """A condition, an entry of the matrix, a job that waits, another command: there is no end to the ways in which GitHub skips something and calls it passed. So nothing changes without the guard."""
         probe = "      - name: launcher shell is bash 3.2\n        if: matrix.system == 'macos'\n"
-        last = re.search(r"- group: 4\n.*\n(?=    steps:\n)", CI)[0]
+        last = re.search(r"- group: 5\n.*\n(?=    steps:\n)", CI)[0]
         guard = "      - name: every core test is in exactly one group, and each group has its jobs\n"
         for what, text in (
-                ("a group without a job", self.change("group: [1, 2, 3, 4]", "group: [1, 2, 3]")),
+                ("a group that is not in the matrix", self.change("group: [1, 2, 3, 4, 5]", "group: [1, 2, 3, 4]")),
                 ("no job on macOS", self.change("system: [ubuntu, macos]", "system: [ubuntu]")),
                 ("other files on one system", self.change(last, last + "          - group: 2\n            system: macos\n            modules: test_canon\n")),
                 ("the same, on one line", self.change(last, last + "          - {group: 2, system: macos, modules: test_canon}\n")),
@@ -231,7 +231,7 @@ class Groups(unittest.TestCase):
         for job, text_ in JOBS.items():
             shown = (re.search(r"^    name: (.*)$", text_, re.M) or [None, job])[1]  # as GitHub shows it
             names |= {shown.replace("${{ matrix.system }}", system).replace("${{ matrix.group }}", group) for system in systems for group in groups}
-        self.assertEqual(len(names), 13)
+        self.assertEqual(len(names), 15)
         text = (ROOT / "docs/testing.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.search(r"### Checks to require\n.*?```text\n(.*?)```", text, re.S)[1].splitlines()), names)
 

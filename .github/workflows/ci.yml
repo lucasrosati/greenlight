@@ -7,6 +7,10 @@ on:
 # read-only token, and checkout does not leave that token in .git/config.
 permissions:
   contents: read
+# A push to a pull request cancels the run of the commit before it. Every other run has a group of its own: on main each commit is tested to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   # What each check proves, and which ones to require: docs/testing.md, "What CI runs".
   # Versioned contracts (schemas/v<N>/): structural check with jq. The validator and its 57 cases are a part of the core suite.
@@ -84,7 +88,7 @@ jobs:
         run: bash tests/harness/legacy-e2e.sh
       - name: open findings F2–F6 as expected failures (bash 3.2)
         run: bash tests/harness/findings-xfail.sh
-  # The whole core suite on each system, in four groups that take about the same time on macOS, the slower one (docs/testing.md).
+  # The whole core suite on each system, in five groups that take about the same time on macOS, the slower one (docs/testing.md).
   # `lint` fails if a test is in no group or in two.
   core:
     name: core-${{ matrix.system }} (${{ matrix.group }})
@@ -94,16 +98,18 @@ jobs:
       fail-fast: false
       matrix:
         system: [ubuntu, macos]
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5]
         include:
           - group: 1
-            modules: test_dashboard test_executables test_integrity test_providers test_registry_cli
+            modules: test_executables test_lifecycle test_paths test_providers test_worktrees
           - group: 2
-            modules: test_checkpoints test_verification
+            modules: test_checkpoints test_dashboard test_groups test_integrity test_registry_cli test_schema
           - group: 3
-            modules: test_approval_model test_canon test_discover test_doctor test_groups test_journal test_onboarding test_skills
+            modules: test_isolation test_skills test_verification
           - group: 4
-            modules: test_bootstrap_cli test_config_cli test_isolation test_leases test_lifecycle test_paths test_policy test_policy_verification test_schema test_tickets test_worktrees
+            modules: test_config_cli test_leases test_onboarding test_policy_verification
+          - group: 5
+            modules: test_approval_model test_bootstrap_cli test_canon test_discover test_doctor test_journal test_policy test_tickets
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
