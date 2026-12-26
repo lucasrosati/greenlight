@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import stat
 import subprocess
 import tempfile
@@ -46,6 +47,10 @@ class GitUnavailable(GitError):
     """no answer from git (killed, timed out) or from the disk: this says nothing about the repository."""
 
 
+class TooMuch(GitUnavailable):
+    """It was ended because it would have written more than it may, or worked longer."""
+
+
 def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spool=None):
     """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly.
 
@@ -58,7 +63,9 @@ def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spoo
         try:
             p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, input=input, pass_fds=keep, **limited, **text)
         except subprocess.TimeoutExpired as e:
-            raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
+            raise TooMuch(f"git {args[0]} could not run ({type(e).__name__})") from None
+        if p.returncode == -signal.SIGXFSZ:
+            raise TooMuch(f"git {args[0]} would have written more than {most} bytes")
         if p.returncode < 0:
             raise GitUnavailable(f"git {args[0]} was killed (signal {-p.returncode})")
         if spool:
@@ -73,24 +80,25 @@ def git(args, cwd, env, timeout=20) -> str:
     return out
 
 
-def read(args, repo, env, input=b"", ok=(0,)) -> tuple[int, bytes]:
+def read(args, repo, env, input=b"", ok=(0,), keep=()) -> tuple[int, bytes]:
     """run() in the repository whose .git is in `repo`, and in no other above it."""
-    rc, out = run([f"--git-dir={repo}/.git", *args], repo, env, input=input)
+    rc, out = run([f"--git-dir={repo}/.git", *args], repo, env, input=input, keep=keep)
     if rc not in ok:
         raise GitError(f"git {args[0]} failed")
     return rc, out
 
 
-def objects(names, repo, env) -> list[bytes]:
+def objects(names, repo, env, keep=()) -> list[bytes]:
     """The content of each object, in the order of `names`."""
-    data, out = read(["cat-file", "--batch"], repo, env, "".join(f"{n}\n" for n in names).encode("utf-8", "surrogateescape"))[1], []
+    data, out = read(["cat-file", "--batch"], repo, env, "".join(f"{n}\n" for n in names).encode("utf-8", "surrogateescape"), keep=keep)[1], []
+    at = 0
     for _ in names:
-        header, _, data = data.partition(b"\n")
-        size = header.rpartition(b" ")[2]
+        end = data.find(b"\n", at)
+        size = data[at:max(end, at)].rpartition(b" ")[2]
         if not size.isdigit():  # "<name> missing"
             raise GitError("git cat-file failed")
-        out.append(data[:int(size)])
-        data = data[int(size) + 1:]
+        out.append(data[end + 1:end + 1 + int(size)])
+        at = end + 2 + int(size)
     return out
 
 

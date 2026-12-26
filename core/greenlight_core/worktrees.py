@@ -69,9 +69,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(h, where, args, env, most=None, spool=None, tree=None, **extra) -> bytes:
+def _git(h, where, args, env, most=None, spool=None, tree=None, patience=None, **extra) -> bytes:
     """It keeps the lease of the project while it runs, also if whoever started it is gone. `tree`: other files than those of the worktree."""
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={tree or where}", *args], tree or where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={tree or where}", *args], tree or where, env, patience or PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
     if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
@@ -368,38 +368,102 @@ def evidence(h, run, env) -> Evidence:
     return Evidence(git, own, _digest_of(b"\0\0".join((str(own).encode(), seen["head"].encode(), repr(inner).encode(), tracked, *(b"%s %s %s" % n for n in new)))))
 
 
+def aside(h, run) -> pathlib.Path:
+    """A new directory next to the worktree of a run. All that is written for a copy is in it, so that whoever comes after an interruption finds it (discard_all)."""
+    where = path(h.store, run)
+    return pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.verifying-", dir=where.parent))
+
+
+def _room(new, files):
+    """`files`: (its name, how large it is). It is written as an object, and with up to two characters for each end of a line; the disk gives whole blocks, also to each directory."""
+    need = sum(3 * size + 4096 * (2 + name.count(b"/")) for name, size in files)
+    if (free := statefiles.free(new)) < statefiles.SPARE + need:
+        raise Unavailable(f"there is no room on the disk for a copy: {free} bytes are free, and {statefiles.SPARE + need} are needed")
+
+
+def _listed_tree(h, repo, commit, env, spool) -> list:
+    """[(its name, how large it is)] of the files of a commit. A tree can name one file any number of times: before anything of it is written, it is known how much that is. A submodule has none."""
+    return [(name, size) for name, (_, size) in _tree(h, repo, commit, env, spool).items() if size is not None]
+
+
+def _tree(h, repo, commit, env, spool) -> dict:
+    """{name: ((mode, what it is), its size)} of a commit."""
+    listed = [e.partition(b"\t") for e in _git(h, repo, ["ls-tree", "-r", "-l", "-z", commit], env, LISTING, spool).split(b"\0")[:-1]]
+    return {name: ((about[0], about[2]), int(about[3]) if about[3].isdigit() else None) for about, _, name in ((a.split(), t, n) for a, t, n in listed)}
+
+
+def _fetched(h, where, new, commits, env):
+    """A repository of the core in `new`, with these commits of a worktree and without their history. What a worker wrote in its .git has no say: git works out the digest of everything that it gets, and what is not there under its own digest is not there."""
+    own = new / "git"
+    if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(commits[0]) == 64 else 'sha1'}", str(own)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
+        raise gitio.GitError("git init failed")
+    os.mkdir(own / ".git" / "info")
+    (own / ".git" / "info" / "attributes").write_text("* -ident !working-tree-encoding\n")  # these come before those of the commit. What else git can put into a file makes it any number of times as large
+    _git(h, own, ["-c", "protocol.version=2", "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", where.as_uri(), *commits], env, spool=new, GIT_ALLOW_PROTOCOL="file")
+    return own
+
+
+LOOKED, WORK = 8 << 20, 60  # bytes of the files that are different, before and after, that git is let to compare, and for how many seconds: less than a lease lasts
+LARGE, UNSEEN = "the change is larger than what a reviewer can be given", "a part of the change cannot be shown as a text"
+
+
+def change(h, run, base, head, env, most) -> tuple[bytes | None, list[str], str]:
+    """(what is different between two commits, as git shows it; the names of all files that either of them has; "", or why it cannot be shown whole, and then there is nothing). As with copy(), it is of what the commits name, and nothing in the
+    worktree changes."""
+    where, new = path(h.store, run), None
+    _check(where, _last(h, run)[1], env)
+    try:
+        new = aside(h, run)
+        trees = [_tree(h, where, c, env, new) for c in (base, head)]
+        names = sorted({os.fsdecode(name) for t in trees for name in t})
+        differ = [t[name] for name in trees[0].keys() | trees[1].keys() if trees[0].get(name) != trees[1].get(name) for t in trees if name in t]
+        if any(size is None for _, size in differ):  # a submodule: only the name of its commit is there
+            return None, names, UNSEEN
+        if sum(size for _, size in differ) > LOOKED:
+            return None, names, LARGE
+        _room(new, ((name, size or 0) for t in trees for name, (_, size) in t.items()))
+        own = _fetched(h, where, new, list(dict.fromkeys((base, head))), env)
+        # no name, attribute or setting of the repository changes how it is shown: there is no worktree and no index that git could read them from
+        shown = ["-c", "core.quotePath=false", "diff-tree", "-r", "-p", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--full-index", "-U20", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, head]
+        try:
+            blobs = gitio.objects(sorted({its.decode() for (_, its), _ in differ}), own, env, (h.lock,))
+        except gitio.TooMuch:
+            raise Unavailable("git took too long to read what is different: it can be asked again") from None
+        if any(b"\0" in data for data in blobs):  # git takes it for no text, and would only say that it is another one
+            return None, names, UNSEEN
+        try:
+            return _git(h, own, shown, env, most, new, patience=WORK), names, ""
+        except gitio.TooMuch:
+            return None, names, LARGE
+    except WorktreeError:
+        raise
+    except _FAILURES as e:
+        raise _unexamined(e, where) from None
+    finally:
+        if new:
+            discard(new)
+
+
 def copy(h, run, commit, env) -> pathlib.Path:
     """A new directory next to the worktree of a run, with the files of a commit in its `copy`, or, without a commit, with those that are in the worktree now and that git does not ignore. Nothing in the
     worktree changes, and nothing that is only there gets in: no other file, no hook and no setting. It is for whoever asked to delete it.
 
-    A copy of a commit has its files as git stores them, with the ends of lines that its own .gitattributes ask for. What a worker wrote in its .git has no say: the commit is fetched into a repository of the core, for which git works out
-    the digest of everything that it gets, and what is not there under its own digest is not there.
+    A copy of a commit has its files as git stores them, with the ends of lines that its own .gitattributes ask for (_fetched).
     """
     where = path(h.store, run)
     _check(where, _last(h, run)[1], env)  # its settings are those that it was made with
-    new = pathlib.Path(tempfile.mkdtemp(prefix=f".{where.name}.verifying-", dir=where.parent))  # all that is written for it is in here, so that whoever comes after an interruption finds it
+    new = aside(h, run)
     own = new / "git"
 
     def git(args, tree=None, **extra) -> bytes:
         return _git(h, own, args, env, spool=new, tree=tree, **extra)
-
-    def room(files):
-        """`files`: (its name, how large it is). It is written as an object, and with up to two characters for each end of a line; the disk gives whole blocks, also to each directory."""
-        need = sum(3 * size + 4096 * (2 + name.count(b"/")) for name, size in files)
-        if (free := statefiles.free(new)) < statefiles.SPARE + need:
-            raise Unavailable(f"there is no room on the disk for a copy: {free} bytes are free, and {statefiles.SPARE + need} are needed")
     try:
         head = commit or _git(h, where, ["rev-parse", "--verify", "HEAD^{commit}"], env).decode().strip()
-        listed = [e.partition(b"\t") for e in _git(h, where, ["ls-tree", "-r", "-l", "-z", head], env, LISTING, new).split(b"\0")[:-1]]  # a tree can name one file any number of times: before anything of it is written, it is known how much that is
-        room((name, int(size)) for about, _, name in listed if (size := about.rpartition(b" ")[2]).isdigit())  # a submodule has none
-        if gitio.run(["init", "--quiet", "--template=", f"--object-format={'sha256' if len(head) == 64 else 'sha1'}", str(own)], new, env, extra=_ALONE, keep=(h.lock,))[0] != 0:
-            raise gitio.GitError("git init failed")
-        os.mkdir(own / ".git" / "info")
-        (own / ".git" / "info" / "attributes").write_text("* -ident !working-tree-encoding\n")  # these come before those of the commit. What else git can put into a file makes it any number of times as large
-        git(["-c", "protocol.version=2", "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", where.as_uri(), head], GIT_ALLOW_PROTOCOL="file")
+        _room(new, _listed_tree(h, where, head, env, new))
+        _fetched(h, where, new, [head], env)
         git(["read-tree", head])
         if not commit:
-            room((os.fsencode(at), os.lstat(os.path.join(at, n)).st_size) for at, _, names in os.walk(where) if not f"{at}/".startswith(f"{where}/.git/") for n in names)
+            _room(new, ((os.fsencode(at), os.lstat(os.path.join(at, n)).st_size) for at, _, names in os.walk(where) if not f"{at}/".startswith(f"{where}/.git/") for n in names))
             git(["add", "--all"], where)
         git(["checkout-index", "--all", f"--prefix={new}/copy/"])
         for d in ("copy", "evidence"):
@@ -431,10 +495,15 @@ def discard(copied):
     shutil.rmtree(copied, ignore_errors=True)
 
 
+def left(h, run) -> list:
+    """The copies of a run that are there."""
+    where = path(h.store, run)
+    return list(where.parent.glob(f".{where.name}.verifying-*"))
+
+
 def discard_all(h, run):
     """The copies of a run that somebody made who is gone. Only when nothing is left of what the run started."""
-    where = path(h.store, run)
-    for its in where.parent.glob(f".{where.name}.verifying-*"):
+    for its in left(h, run):
         discard(its)
 
 

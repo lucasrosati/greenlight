@@ -56,6 +56,7 @@ class Host(unittest.TestCase):
         p = unittest.mock.patch.object(ids, "lasting", lambda seconds: (stamp(self.clock), stamp(self.clock + seconds)))
         p.start()
         self.addCleanup(p.stop)
+        self.enterContext(unittest.mock.patch.dict(leases._UNRECORDED, clear=True))  # it is of the process, and another test can have ended with something in it
         self.wrong = {}  # {alias: what is not as it was when the project was approved}
         self.over = {}  # {hash: why} of the approvals that are found to have ended
         self.ledger, self.heads = LEDGER, (LEDGER_COMMIT, COMMIT)  # its repository, and the commits of the ledger and of the base branch

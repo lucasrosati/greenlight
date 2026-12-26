@@ -26,7 +26,7 @@ shares the branches, the hooks and the configuration of that repository with the
 - **One that is not provably the one of the run is not used.** It has to be the directory that Greenlight made (its inode), so a copy is not it. Its branch has to be there, and what is checked out and that branch have to come from the commit of the claim. If it is gone, it is not made again: nobody knows what was in it. The run can still be abandoned.
 - **Something else in its place** is neither used nor touched, also when it has the same content. An interruption can leave a worktree with its name and not recorded as `ready`: it is accepted if it is the directory that was written down, exactly as it was made.
 - **An interruption while it is built** leaves a directory `.<ticket>-<run_id>.building-…`. Nobody uses it again, and Greenlight does not delete it: a person can.
-- **A [verification](verification.md#what-is-verified) never works in it.** It makes a copy of the commit next to it, `.<ticket>-<run_id>.verifying-…`, for each check, and deletes that. What an interruption leaves of one is deleted by whoever holds the project next, once it is proved that nothing is left that could use it.
+- **A [verification](verification.md#what-is-verified) never works in it.** It makes a copy of the commit next to it, `.<ticket>-<run_id>.verifying-…`, for each check, and deletes that. So does whoever makes the change for a [review](review.md#what-it-is-given). What an interruption leaves of one is deleted by whoever holds the project next, once it is proved that nothing is left that could use it.
 
 ## What is deleted
 

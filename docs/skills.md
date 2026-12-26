@@ -4,7 +4,7 @@ A skill is a short text on how to work: how a ticket is implemented, how it is v
 
 They matter because a provider follows them. So they are chosen, versioned and approved like the rest of the configuration ([policy.md](policy.md)), and never taken from wherever one happens to lie.
 
-**No session gets any yet.** What a provider would be given is made, tested, and shown by a command. `attempts.py` does not ask for it, no host has a worker, and #41, #44 and #47 still block the first real run.
+**No real session gets any yet.** What a provider would be given is made, tested, and shown by a command. A [review](review.md) is given the ones of its role; `attempts.py` does not ask for any. No host has a worker or a reviewer, and #41, #44 and #47 still block the first real run.
 
 ## The catalog
 

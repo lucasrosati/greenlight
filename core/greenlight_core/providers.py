@@ -3,7 +3,7 @@
 What a provider prints is untrusted. It is only read for numbers and for a few words that are known here; its text decides nothing, and is neither repeated nor kept.
 What is not there, or is not what it should be, is unknown: null, and never 0.
 
-Both are for whoever implements, and may write. Whoever reviews may not (spec §11, ADR-0009): no reviewer is started here.
+ADAPTERS are for whoever implements, and may write. REVIEWERS are for whoever reviews (C3; spec §11, ADR-0009, ADR-0013), who has no tools: it is given a text, and answers.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import contextlib
 import re
 import typing
 
-from . import strictjson
+from . import opinions, strictjson
 
 
 class Worker(typing.NamedTuple):
@@ -32,6 +32,18 @@ class Adapter(typing.NamedTuple):
     argv: typing.Callable[[dict], list]  # what follows the program, for a session of an implementer that is allowed this much
     read: typing.Callable[[str], Said]  # raises LookupError, TypeError or ValueError for what is no answer
     reports: frozenset  # what it says it used: a budget of anything else could not be kept
+
+
+class Reviewer(typing.NamedTuple):
+    argv: typing.Callable[[dict, str], list]  # what follows the program, for this much and with the file that has the form of the answer
+    read: typing.Callable[[str], tuple]  # (Said, the answer that was parsed or None, whether it did nothing else than answer); raises as above
+    heard: typing.Callable[[str], list]  # every answer that can be found in what it printed, also if the rest is not whole or says that it failed
+    reports: frozenset
+
+
+def reviewers() -> dict:
+    """{provider: Worker} of whoever reviews on this host: another identity than the one that implements (ADR-0009). None, for as long as there are no workers()."""
+    return {}
 
 
 def workers() -> dict:
@@ -141,3 +153,58 @@ def _codex(text) -> Said:
 
 
 ADAPTERS = {"claude": Adapter(_claude_argv, _claude, frozenset(("tokens", "cents"))), "codex": Adapter(_codex_argv, _codex, frozenset(("tokens",)))}
+
+
+# ------------------------------------------------------------------------------------------ whoever reviews
+_TOOLS = ("apps", "browser_use", "browser_use_external", "code_mode_host", "computer_use", "goals", "hooks", "image_generation", "in_app_browser", "multi_agent", "plugins", "remote_plugin", "shell_tool", "tool_suggest", "unified_exec", "view_image")  # what gives Codex 0.179 something to do besides answering
+_ANSWERS = frozenset(("agent_message", "reasoning", "todo_list", "error"))  # items of a turn that did nothing. What is not known here is something that it did
+
+
+def _claude_reviews(allowed, _form) -> list:
+    """No tools, and what would ask for one is refused."""
+    return ["-p", "--output-format", "json", "--restricted", "--strict-mcp-config", "--tools", "", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--no-session-persistence", "--json-schema", strictjson.dumps(opinions.form()), *_claude_argv(allowed)[len(_claude_argv({"cents": None})):]]
+
+
+def _claude_opinion(text) -> tuple:
+    r = strictjson.loads(text)
+    said = _claude(text)
+    return said, r.get("structured_output") if said.outcome == "done" else None, r.get("permission_denials", []) == []
+
+
+def _claude_heard(text) -> list:
+    r = opinions.parsed(text) or opinions.parsed(text.lstrip().partition("\n")[0])  # it is one line, whatever comes after it
+    return [r.get("structured_output")] if isinstance(r, dict) else []
+
+
+def _codex_reviews(_allowed, form) -> list:
+    """Its sandbox is the second line: without a shell there is nothing to put into it. It runs where there is no repository."""
+    return ["exec", "--json", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", *(x for name in _TOOLS for x in ("--disable", name)), "--output-schema", form, "-"]
+
+
+def _codex_opinion(text) -> tuple:
+    """Its last message is the answer, and every tool that it used is an item in what it prints."""
+    said, last, clean = _codex(text), None, True
+    for line in re.finditer(r"[^\n]+", text):
+        if line[0].strip() and (e := strictjson.loads(line[0]))["type"].startswith("item."):
+            clean &= e["item"]["type"] in _ANSWERS
+            if e["type"] == "item.completed" and e["item"]["type"] == "agent_message":
+                last = e["item"]["text"]
+    return said, opinions.parsed(last) if said.outcome == "done" else None, clean
+
+
+def _codex_heard(text) -> list:
+    items = [e.get("item") for line in re.finditer(r"[^\n]+", text) if isinstance(e := opinions.parsed(line[0]), dict)]
+    return [opinions.parsed(i.get("text")) for i in items if isinstance(i, dict) and i.get("type") == "agent_message"]
+
+
+REVIEWERS = {"claude": Reviewer(_claude_reviews, _claude_opinion, _claude_heard, ADAPTERS["claude"].reports), "codex": Reviewer(_codex_reviews, _codex_opinion, _codex_heard, ADAPTERS["codex"].reports)}
+
+
+def reviewed(provider, data, about) -> dict:
+    """What a reviewer says of itself, if that can be read, and its `opinion`, judged: nothing else of what it printed is passed on. That something is wrong is heard also in what is no answer. `about`: the `receipt` of what it was asked, and the
+    `names` of the files in either commit."""
+    said, answer, clean = None, None, True
+    with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
+        said, answer, clean = REVIEWERS[provider].read(data.decode())
+    heard = REVIEWERS[provider].heard(data.decode("utf-8", "replace"))
+    return {**(said._asdict() if said else {}), "opinion": opinions.judge(answer, about["receipt"], frozenset(about["names"]), clean, heard)}

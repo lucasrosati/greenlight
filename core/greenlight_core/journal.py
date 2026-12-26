@@ -29,31 +29,36 @@ def _words(*known):
 HASH, COMMIT, TIME = (re.compile(p) for p in (r"sha256:[0-9a-f]{64}", r"[0-9a-f]{40}(?:[0-9a-f]{24})?", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"))
 _COUNT, _TRUTH, _USED = object(), object(), object()  # _USED: judged together, as a provider can say it
 _REVISION = "registry.revision/1", {"revision": _COUNT, "lifecycle": _words(*LIFECYCLES), "onboarding": _words(*ONBOARDING), "configuration": (HASH, None)}
+_USAGE = {"provider": _words(*PROVIDERS), "duration_ms": (_COUNT, None), **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}
 # {type: (its payload contract, {key: what its value can be})}. A type that is not here has no contract yet, and is not written (spec §8)
 PAYLOADS = {
     **dict.fromkeys(("registry.registered", "registry.updated", "registry.lifecycle", "onboarding.planned", "onboarding.applied", "onboarding.verified"), _REVISION),
     "run.started": ("run.started/1", {"base_commit": COMMIT}),
     "run.finished": ("run.finished/1", {"outcome": _words("finished", "abandoned")}),
     "phase.transition": ("phase.transition/1", {"from": _words(*PHASES), "to": _words(*PHASES), "reason": re.compile(r"[a-z0-9 ]+")}),  # and TRANSITIONS
-    "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "VERIFIED", "INTERRUPTED", "BLOCKED")}),
+    "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "VERIFIED", "REVIEWED", "INTERRUPTED", "BLOCKED")}),
     "lease.acquired": ("lease.acquired/1", {"expires_at": TIME, "resumed": _TRUTH}),
     "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
     "lease.released": ("lease.released/1", {}),
-    "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "provider": _words(*PROVIDERS), "outcome": _words(*OUTCOMES), "duration_ms": (_COUNT, None),
-                                            **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}),
+    "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "outcome": _words(*OUTCOMES), **_USAGE}),
     "gate.decision": ("gate.decision/1", {"gate": _words("verification"), "mode": _words("shadow", "diagnosis"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive", "skip"), "manifest": HASH,
                                           **dict.fromkeys(("passed", "failed", "unknown", "skipped"), _COUNT)}),  # how many of the criteria. It authorizes nothing: `shadow`
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|found|IMPLEMENTED|VERIFIED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
+# the same types, told of a review (C3). It has severities, and no criteria: those are the verification's
+OF_REVIEWS = {"gate.decision": ("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)}),
+              "usage.observed": ("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})}
+_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
 OF_THIS, OVER = "there is a verification of exactly this", "its verification does not count any more"  # whatever it said
+REVIEW_OF_THIS, REVIEW_OVER = "there is a review of exactly this", "its review does not count any more"
 # {(from, to): its reasons}. These are all that there can be, as in spec §7. Back it goes only because the work was changed, and nothing leads out of an end
 TRANSITIONS = {phases: re.compile(reasons) for phases, reasons in {
     ("READY", "CLAIMED"): "it was claimed", ("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTING", "IMPLEMENTING"): r"attempt \d+ began", ("IMPLEMENTING", "IMPLEMENTED"): rf"attempt \d+ implemented it|{RESTORED}",
     ("IMPLEMENTED", "VERIFYING"): rf"verification \d+ began|{OF_THIS}", ("VERIFYING", "VERIFYING"): r"verification \d+ began", ("VERIFYING", "IMPLEMENTED"): OVER, ("VERIFYING", "IMPLEMENTING"): CHANGED,
+    ("VERIFYING", "REVIEWING"): rf"review \d+ began|{REVIEW_OF_THIS}", ("REVIEWING", "REVIEWING"): r"review \d+ began", ("REVIEWING", "VERIFYING"): REVIEW_OVER, ("REVIEWING", "IMPLEMENTED"): OVER, ("REVIEWING", "IMPLEMENTING"): CHANGED,
     ("IMPLEMENTED", "IMPLEMENTING"): CHANGED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): RESTORED,
-    **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "FAILED")), "an approval of the claim could not be used")}.items()}
+    **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "REVIEWING", "FAILED")), "an approval of the claim could not be used")}.items()}
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
@@ -67,15 +72,20 @@ def _fits(value, rule) -> bool:
     return rule is _USED or isinstance(value, str) and rule.fullmatch(value) is not None
 
 
+def _contract(kind, payload) -> tuple | None:
+    """(the name of the payload contract, its keys) for an event of this type that says this."""
+    return OF_REVIEWS[kind] if kind in OF_REVIEWS and isinstance(payload, dict) and payload.keys() == OF_REVIEWS[kind][1].keys() else PAYLOADS.get(kind)
+
+
 def _wrong(kind, schema, payload) -> str | None:
     """Why this is not the payload of that type, without repeating anything of it."""
     if kind not in PAYLOADS:
         return "its type has no payload contract yet"
-    named, shape = PAYLOADS[kind]
+    named, shape = _contract(kind, payload)
     if schema != named or not isinstance(payload, dict) or payload.keys() != shape.keys():
         return f"its payload does not have the keys of {named}"
     bad = next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
-    if kind == "usage.observed" and not bad and not providers.sound(payload["provider"], {k: v for k, v in payload.items() if k not in ("attempt", "outcome", "duration_ms")}):
+    if kind == "usage.observed" and not bad and not providers.sound(payload["provider"], {k: v for k, v in payload.items() if k not in ("attempt", "outcome", "review", "status", "duration_ms")}):
         return "its numbers, their qualities and their sources do not belong together"
     if kind == "phase.transition" and not bad and not ((reasons := TRANSITIONS.get((payload["from"], payload["to"]))) and reasons.fullmatch(payload["reason"])):
         return "there is no such transition"
@@ -98,7 +108,7 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
     run_id = run and run["run_id"]
     return {"schema_version": 1, "event_id": event_id, "idempotency_key": key(project_id, run_id, kind, fact), "type": kind, "occurred_at": at, "recorded_at": at, "project_id": project_id, "repo": repo, "run_id": run_id,
             "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else _SEVERITY.get(kind, "info"),
-            "payload_schema": PAYLOADS[kind][0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
+            "payload_schema": _contract(kind, payload)[0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
 
 
 def _repo(db, project_id) -> str:

@@ -66,6 +66,7 @@ Filters for the project, the state, the provider and the period are in the addre
 - **Synthetic data says so on every page,** in the title, and in every answer of the API (`"origin": "synthetic"`). The mark is in the database and is written before anything else. A registry without it is real. The two are never in one place, and if another registry takes the place of the one that a page shows, the page starts anew.
 - **Unknown is not 0.** A session that did not say what it used is counted as unknown, and each sum says how many of them are missing in it. In a budget it counts for all that it was allowed, as the core counts it.
 - **An estimate is marked** (`≈`, `estimated`). The cost is what Claude Code works out from API prices. It is no bill, and says nothing of a subscription. Codex says no cost.
+- **A [review](review.md) shows in the phase, the events and the checkpoints of a run.** There is no table of reviews yet, its findings are not shown, and the page of usage counts attempts only.
 - **“Implemented” is not “verified”.** A run has a table of its [verifications](verification.md), with what each says of every criterion. They are in shadow mode, and on a real host there are none yet. That a run is in the phase “verifying” does not say with what result.
 - **A project whose records do not add up** is shown as damaged, and nothing else is said of it. The others are not affected.
 
