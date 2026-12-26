@@ -283,6 +283,19 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   UNIQUE (run_id, criterion, check_id),
   FOREIGN KEY (run_id, criterion) REFERENCES claim_criteria(run_id, criterion)
 )""",
+# What was seen of an Issue or of a pull request on GitHub, and when (C4, sightings.py). Nothing is decided by it
+"""CREATE TABLE IF NOT EXISTS sightings (
+  seq        INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(project_id),
+  kind       TEXT NOT NULL CHECK (kind IN ('issue', 'pull')),
+  number     INTEGER NOT NULL CHECK (number >= 1),
+  issue      INTEGER NOT NULL CHECK (issue >= 1),  -- which Issue a pull request is for. An Issue is its own
+  state      TEXT NOT NULL,
+  checks     TEXT,                                 -- of a pull request. NULL: not known
+  commit_id  TEXT,                                 -- the one that a pull request asks to merge
+  seen_at    TEXT NOT NULL,
+  after      INTEGER NOT NULL CHECK (after >= 0)   -- the last event that there was then: what has a greater one happened later, also in the same second
+)""",
 # The Event Journal (B5, journal.py): the events of schemas/v1/event.schema.json, each in the transaction of what it tells of
 """CREATE TABLE IF NOT EXISTS events (
   event_id        INTEGER PRIMARY KEY,
@@ -317,12 +330,12 @@ f"""CREATE TABLE IF NOT EXISTS projects (
     ("checkpoints", "checkpoint_id = NEW.checkpoint_id OR previous_checkpoint_id = NEW.previous_checkpoint_id OR event_id = NEW.event_id OR seq = NEW.seq"))),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations",
-                                                                     "claim_criteria", "claim_checks", "events", "checkpoints", "verifications", "verification_ends", "reviews", "review_ends")
+                                                                     "claim_criteria", "claim_checks", "events", "checkpoints", "verifications", "verification_ends", "reviews", "review_ends", "sightings")
   for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"), ("worktree_events", "seq"))),
+  for t, key in (("bootstrap_operations", "operation_id"), ("bootstrap_events", "seq"), ("claims", "run_id"), ("claim_events", "seq"), ("approval_ends", "seq"), ("seen_commits", "seq"), ("worktree_events", "seq"), ("sightings", "seq"))),
 """CREATE TRIGGER IF NOT EXISTS events_in_order BEFORE INSERT ON events
   WHEN NEW.event_id <= (SELECT max(event_id) FROM events)
   BEGIN SELECT RAISE(ABORT, 'events is append-only: an id is greater than all before it'); END""",

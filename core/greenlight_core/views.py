@@ -1,9 +1,11 @@
-"""What the dashboard shows, worked out from the ledger, the Registry and the Journal (B5; ADR-0004; docs/dashboard.md).
+"""What the dashboard shows, worked out from the ledger, the Registry and the Journal (B5, C4; ADR-0004, ADR-0014; docs/dashboard.md).
 
 Everything here only reads, and every answer is of one moment. A project whose records do not add up is said to be damaged, and nothing else is said of it: it hides none of the others.
 
 What is not known is null and is counted as such: it is never 0, and a sum says how much is missing in it. Some things are never given: where a checkout is, who worked, and the reasons in the
-ledger, which can name anything.
+ledger, which can name anything. What a reviewer found is a text of a model about code: it is given of synthetic projects only, whoever asks (ADR-0014, #57). Of the others there are counts.
+
+Whether evidence counts is what the core recorded last. Nothing here looks at the work: no git runs, and no lock is taken.
 """
 from __future__ import annotations
 
@@ -15,9 +17,11 @@ import math
 import re
 import sqlite3
 
-from . import VERSION, attempts, checkpoints, checks, ids, journal, leases, providers, registry, strictjson, verification
+from . import VERSION, attempts, checkpoints, checks, ids, journal, leases, providers, registry, review, sightings, strictjson, verification, worktrees
 
 STATES = ("active", "interrupted", "blocked", "finished", "abandoned")
+VERDICTS = ("pass", "fail", "inconclusive", "open")  # of a review. `open`: it has no end
+ROLES = ("implementation", "review")
 _DAYS = 366  # the most days that a chart gets
 
 
@@ -36,8 +40,8 @@ class Unknown(ValueError):
 # ------------------------------------------------------------------------------------------ what can be asked
 _CRITERION = re.compile(r"AC[0-9]+")
 _NUMBER = re.compile(r"0|[1-9][0-9]{0,15}")
-_ASKED = {"project": re.compile(r"prj_[0-9a-hjkmnp-tv-z]{26}"), "run": leases._RUN_ID, "state": journal._words(*STATES), "lifecycle": journal._words(*journal.LIFECYCLES), "provider": journal._words(*journal.PROVIDERS), "since": journal.TIME, "until": journal.TIME,
-          "type": journal._words(*journal.PAYLOADS), "after": _NUMBER, "before": _NUMBER, "limit": re.compile(r"[1-9][0-9]{0,2}"), "tz": re.compile(r"-?[0-9]{1,3}"), "journal": re.compile(r"[0-9a-f]{32}")}
+_ASKED = {"project": re.compile(r"prj_[0-9a-hjkmnp-tv-z]{26}"), "run": leases._RUN_ID, "state": journal._words(*STATES, "none"), "lifecycle": journal._words(*journal.LIFECYCLES), "provider": journal._words(*journal.PROVIDERS), "since": journal.TIME, "until": journal.TIME,
+          "type": journal._words(*journal.PAYLOADS), "after": _NUMBER, "before": _NUMBER, "limit": re.compile(r"[1-9][0-9]{0,2}"), "tz": re.compile(r"-?[0-9]{1,3}"), "journal": re.compile(r"[0-9a-f]{32}"), "ticket": re.compile(r"[1-9][0-9]{0,15}"), "verdict": journal._words(*VERDICTS), "role": journal._words(*ROLES), "skip": _NUMBER}
 
 
 def asked(pairs, allowed) -> dict:
@@ -51,7 +55,7 @@ def asked(pairs, allowed) -> dict:
         if name == "type":
             out.setdefault(name, []).append(value)
         else:
-            out[name] = int(value) if name in ("after", "before", "limit", "tz") else value
+            out[name] = int(value) if name in ("after", "before", "limit", "tz", "ticket", "skip") else value
     return out
 
 
@@ -68,12 +72,23 @@ def _total(made) -> dict:
             "cost_usd": cost if money else None, "cost_quality": "estimated" if any(u["cost_quality"] == "estimated" for u in money) else "observed" if money else "unknown"}
 
 
+def _of_ticket(p, run, provider) -> list | None:
+    """What a provider did under this approval of the ticket, in any run: its attempts, and the reviews that it was asked for, as the core counts them before the next one. None if a part of it does not add up."""
+    runs = [r for r in p.runs if r["ticket_approval"] == run["ticket_approval"]]
+    if any(p.reviews[r["run_id"]] is None for r in runs):
+        return None
+    return [s for r in runs for s in (*r["made"], *_asked_somebody(p.reviews[r["run_id"]])) if s["provider"] == provider]
+
+
 def _budgets(limits, provider, run, made, of_ticket) -> list[dict]:
     """What the configuration of the claim allows, and what is used of it. A session that does not say what it used counts for all that it was allowed, as attempts.py counts it: `reserved`."""
     out = []
     for scope, amounts in sorted(limits.get("budget", {}).get(provider, {}).items()):
         counted = {"attempt": made[-1:], "run": made, "ticket": of_ticket}[scope]
         for measure, most in sorted(amounts.items()):
+            if counted is None:
+                out.append({"scope": scope, "measure": measure, "limit": most, "used": None, "reserved": None, "unknown": 1})
+                continue
             known = [attempts._MEASURES[measure](a["end"]["usage"]) if a["end"] else None for a in counted]
             reserved = [a[measure] for a, n in zip(counted, known) if n is None]
             used = [n for n in known if n is not None]
@@ -85,16 +100,18 @@ def _budgets(limits, provider, run, made, of_ticket) -> list[dict]:
 _OR_NONE = (int, type(None))
 _END = {"outcome": str, "recorded_at": str, "reason": str, "exit": _OR_NONE, "duration_ms": _OR_NONE, "stopped": _OR_NONE, "turns": _OR_NONE, "usage": dict, "over": [str], "work": object, "printed": object}
 _WORK = {"head": object, "branch": object, "commits": int, "changed": int, "added": int}
+_WORKTREE = ("building", "ready", "removing", "removed")
 
 
 def _sound(run, criteria) -> bool:
     """Whether everything that is shown of a run is what the core writes: a number, a time, an identifier or a known word. The database does not check that, and somebody else could have written in it."""
     limits = run["rec"]["limits"]
-    return all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]), (journal.TIME, run["claimed_at"]), *((journal.TIME, e["recorded_at"]) for e in run["events"]),
-                                                        *((_CRITERION, c) for c in criteria), *((journal.TIME, a["started_at"]) for a in run["made"]))) \
+    return all(run["rec"]["agents"][who] in journal.PROVIDERS for who in ("implementer", "reviewer")) and all(rule.fullmatch(text) for rule, text in ((leases._RUN_ID, run["run_id"]), (journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]),
+                                                        *((_CRITERION, c) for c in criteria))) \
+        and all(map(journal.a_time, (run["claimed_at"], *(e["recorded_at"] for e in run["events"]), *(a["started_at"] for a in run["made"]), *(a["end"]["recorded_at"] for a in run["made"] if a["end"]), *((run["lease"]["heartbeat_at"], run["lease"]["expires_at"]) if run["lease"] else ())))) and all(a["provider"] in journal.PROVIDERS for a in run["made"]) \
         and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]), *(n for a in run["made"] for n in (a["tokens"], a["cents"]) if n is not None))) \
         and all(who in journal.PROVIDERS and scope in ("attempt", "run", "ticket") and what in attempts._MEASURES and strictjson.fits(n, int) for who, scopes in limits.get("budget", {}).items() for scope, amounts in scopes.items() for what, n in amounts.items()) \
-        and all(strictjson.fits(end, _END) and journal.TIME.fullmatch(end["recorded_at"]) and (end["work"] is None or strictjson.fits(end["work"], _WORK))
+        and all(strictjson.fits(end, _END) and (end["work"] is None or strictjson.fits(end["work"], _WORK) and (end["work"]["head"] is None or isinstance(end["work"]["head"], str) and journal.COMMIT.fullmatch(end["work"]["head"])))
                 and providers.sound(a["provider"], end["usage"]) and not journal._wrong("usage.observed", "usage.observed/1", {**end["usage"], "attempt": a["number"], "outcome": end["outcome"], "duration_ms": end["duration_ms"]}) for a in run["made"] if (end := a["end"]))
 
 
@@ -104,8 +121,9 @@ class _Project:
     def __init__(self, store, project_id):
         self.store, self.project_id = store, project_id
         self.rec = self.runs = None
+        self.known = isinstance(project_id, str) and _ASKED["project"].fullmatch(project_id) is not None  # if not, it could be anything, also the alias of another one
         with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):  # whatever is wrong with what is stored of it, the others are shown
-            self.rec = store.get(project_id)
+            self.rec = store.get(project_id) if self.known else None
             made = collections.defaultdict(list)
             for a in attempts._made(store.db, "a.project_id = ?", project_id):
                 made[a["run_id"]].append(a)
@@ -117,44 +135,108 @@ class _Project:
             runs = [{**r, "made": made[r["run_id"]], "rec": then[r["revision"]], "criteria": criteria[r["run_id"]]} for r in runs]
             if all(_sound(r, r["criteria"]) for r in runs):
                 self.runs = runs
+        self.reviews = {r["run_id"]: _reviews_of(store, r["run_id"]) for r in self.runs or ()}  # None: those of this run do not add up
+        try:
+            self.seen = sightings.of(store.db, project_id)
+        except registry.RegistryError:
+            self.seen = None
         self.alias = self.rec["alias"] if self.rec else None
 
     def whose(self) -> dict:
-        return {"project_id": self.project_id, "alias": self.alias}
+        """An id that is none is not repeated: it could be anything."""
+        return {"project_id": self.project_id if self.known else None, "alias": self.alias}
 
     def run(self, r) -> dict:
         ended = r["events"][-1]["recorded_at"] if r["state"] in leases.CLOSED else None
         lease, held = r["lease"], r["lease"] is not None and r["lease"]["holder"] is not None
         return {**self.whose(), "run_id": r["run_id"], "seq": r["seq"], "issue": r["issue"], "state": r["state"], "phase": journal.phase_of(self.store.db, r["run_id"]), "provider": r["rec"]["agents"]["implementer"], "claimed_at": r["claimed_at"], "ended_at": ended,
                 "changed_at": max(r["events"][-1]["recorded_at"], *(a["end"]["recorded_at"] if a["end"] else a["started_at"] for a in r["made"]), ""),
-                "attempts": len(r["made"]), "max_attempts": r["rec"]["limits"]["max_attempts"], "last_sign": lease and lease["heartbeat_at"], "expires_at": lease["expires_at"] if held else None, "late": held and lease["expires_at"] <= ids.now(), "usage": _total(r["made"])}
+                "attempts": len(r["made"]), "max_attempts": r["rec"]["limits"]["max_attempts"], "last_sign": lease and lease["heartbeat_at"], "expires_at": lease["expires_at"] if held else None, "late": held and lease["expires_at"] <= ids.now(), "usage": _total(r["made"]), "review_usage": None if (its := self.reviews[r["run_id"]]) is None else _total(_asked_somebody(its))}
+
+
+def _reviews_of(store, run_id) -> list | None:
+    """The reviews of a run, or None if they do not add up, or have something in them that the core would not have written."""
+    try:
+        made = review.of(store.db, run_id)
+        good = all(r["asked"].keys() == {"change", "text"} and all(x is None or strictjson.fits(x, {"sha256": str, "bytes": int}) for x in r["asked"].values()) for r in made) and all(journal.a_time(t) for r in made for t in (r["started_at"], *([r["end"]["recorded_at"]] if r["end"] else ()))) and all(r["provider"] in journal.PROVIDERS and _nobody(r) for r in made) and all(strictjson.fits(n, int) for r in made for n in (r["tokens"], r["cents"]) if n is not None) \
+            and all(_proven(r) and not (r["end"] and journal._wrong("usage.observed", "usage.observed.review/1", {**r["end"]["usage"], "review": r["number"], "status": r["end"]["status"], "duration_ms": r["end"]["duration_ms"]})) for r in made)
+        return made if good else None
+    except (registry.RegistryError, LookupError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _nobody(r) -> bool:
+    """Whether what it says of having asked nobody goes with its end: who was not asked said nothing and used nothing, and whoever was asked was given something."""
+    end = r["end"]
+    if end is None:
+        return True
+    if r["asked"]["text"]:
+        return end["reason"] not in (worktrees.LARGE, worktrees.UNSEEN)
+    return end["reason"] in (worktrees.LARGE, worktrees.UNSEEN, verification.GONE) and (end["said"], end["usage"]["quality"], end["usage"]["cost_quality"], end["duration_ms"]) == (None, "unknown", "unknown", None) and not end["alarm"] and not any(end["found"].values())
+
+
+_PROVENANCE = {"base": journal.COMMIT, "head": journal.COMMIT, "manifest": journal.HASH, "verification_manifest": journal.HASH, "ticket": journal.HASH, "ticket_approval": journal.HASH, "project_approval": journal.HASH, "configuration": journal.HASH, "policy": journal.HASH, "skills": journal.HASH, "program": journal.HASH,
+               "environment": journal.HASH, "arguments": journal.HASH}
+
+
+def _provenance(r) -> dict:
+    """What a review depends on, by digests, commits and numbers."""
+    m = r["manifest"]
+    return {"base": m["base_sha"], "head": m["head_sha"], "manifest": r["manifest_hash"], "verification_manifest": m["verification"]["manifest"], "ticket": m["ticket"]["spec_hash"], "ticket_approval": m["ticket"]["approval"], "project_approval": m["project_approval"],
+            "configuration": m["configuration"]["effective_config_hash"], "policy": m["configuration"]["policy_hash"], "skills": m["skills"]["manifest"], "program": m["reviewer"]["program"], "environment": m["reviewer"]["environment"], "arguments": m["reviewer"]["arguments"],
+            "verification": m["verification"]["number"], "attempt": m["attempt"], "rules": m["rules"]}
+
+
+def _proven(r) -> bool:
+    its = _provenance(r)
+    return all(its[k] is None and k == "skills" or isinstance(its[k], str) and rule.fullmatch(its[k]) for k, rule in _PROVENANCE.items()) and all(strictjson.fits(its[k], int) for k in ("verification", "attempt", "rules"))
+
+
+def _asked_somebody(reviews) -> list:
+    """Where nobody was asked, nothing was used: that is no session."""
+    return [r for r in reviews if r["asked"]["text"]]
 
 
 def _projects(store, only=None) -> list:
     every = [p for p, in store.db.execute("SELECT project_id FROM projects UNION SELECT project_id FROM project_revisions")]
     found = [_Project(store, p) for p in every if only in (None, p)]
-    return sorted(found, key=lambda p: (p.alias is None, p.alias or p.project_id))
+    return sorted(found, key=lambda p: (p.alias is None, p.alias or str(p.project_id)))
 
 
 def _within(at, q) -> bool:
     return q.get("since", "") <= at and ("until" not in q or at < q["until"])
 
 
+def _open_then(r, q) -> bool:
+    """Whether a run was open at some moment of the period."""
+    return (r["state"] not in leases.CLOSED or q.get("since", "") <= r["events"][-1]["recorded_at"]) and ("until" not in q or r["claimed_at"] < q["until"])
+
+
 def _runs(projects, q) -> list[dict]:
     """Runs that were open at some moment of the period, the last one first."""
-    out = [p.run(r) for p in projects for r in p.runs or ()]
-    return sorted((r for r in out if q.get("state") in (None, r["state"]) and q.get("provider") in (None, r["provider"]) and (r["ended_at"] is None or q.get("since", "") <= r["ended_at"]) and ("until" not in q or r["claimed_at"] < q["until"])), key=lambda r: -r["seq"])
+    out = [p.run(r) for p in projects for r in p.runs or () if q.get("ticket") in (None, r["issue"]) and q.get("state") in (None, r["state"]) and _open_then(r, q)]
+    return sorted((r for r in out if q.get("provider") in (None, r["provider"])), key=lambda r: -r["seq"])
 
 
 def _sessions(projects, q) -> list[tuple]:
-    """(project, attempt) of the sessions of the period, by when it was known what they used; one that has no end yet, by when it began."""
-    return [(p, r, a) for p in projects for r in p.runs or () for a in r["made"] if q.get("provider") in (None, a["provider"]) and _within(a["end"]["recorded_at"] if a["end"] else a["started_at"], q)]
+    """(project, run, session, its role) of the sessions of the period, by when it was known what they used; one that has no end yet, by when it began. A session is an attempt, or a review that somebody was asked for."""
+    return [(p, r, a, role) for p in projects for r in p.runs or () if q.get("ticket") in (None, r["issue"]) and q.get("state") in (None, r["state"]) for role, made in (("implementation", r["made"]), ("review", _asked_somebody(p.reviews[r["run_id"]] or ()))) if q.get("role") in (None, role)
+            for a in made if q.get("provider") in (None, a["provider"]) and _within(a["end"]["recorded_at"] if a["end"] else a["started_at"], q)]
+
+
+def _uncounted(projects) -> int:
+    """How many projects have sessions that are in no sum, because they do not add up."""
+    return sum(p.runs is None or None in p.reviews.values() for p in projects)
+
+
+def _by_role(sessions) -> dict:
+    return {role: _total([a for _, _, a, its in sessions if its == role]) for role in ROLES}
 
 
 def _days(sessions, q) -> list[dict]:
     """What was used on each day, as the clock of whoever asks says it (`tz`: minutes behind UTC, as a browser gives it)."""
     by = collections.defaultdict(list)
-    for _, _, a in sessions:
+    for _, _, a, _ in sessions:
         at = datetime.datetime.strptime(a["end"]["recorded_at"] if a["end"] else a["started_at"], "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(minutes=q.get("tz", 0))
         by[at.date().isoformat()].append(a)
     return [{"day": day, **_total(made)} for day, made in sorted(by.items())[-_DAYS:]]
@@ -166,7 +248,7 @@ def head(store) -> dict:
     if store is None:
         return {"origin": "real", "journal": None, "last_event_id": 0, "now": ids.now(), "version": VERSION}
     mark = store.db.execute("SELECT value FROM meta WHERE key = 'origin'").fetchone()
-    return {"origin": "real" if mark is None else "synthetic", "journal": journal.name(store.db), "last_event_id": journal.following(store.db) - 1, "now": ids.now(), "version": VERSION}
+    return {"origin": "synthetic" if mark == ("synthetic",) else "real", "journal": journal.name(store.db), "last_event_id": journal.following(store.db) - 1, "now": ids.now(), "version": VERSION}
 
 
 def _attention(projects) -> list[dict]:
@@ -191,7 +273,7 @@ def summary(store, q) -> dict:
     runs, sessions = _runs(projects, q), _sessions(projects, q)
     now = [r for r in _runs(projects, {}) if r["state"] == "active"]
     return {"projects": {"total": len(projects), "damaged": sum(p.rec is None or p.runs is None for p in projects), "lifecycle": collections.Counter(p.rec["lifecycle"] for p in projects if p.rec)},
-            "runs": {"total": len(runs), "state": collections.Counter(r["state"] for r in runs)}, "at_work": now, "attention": _attention(projects), "usage": _total([a for *_, a in sessions]), "days": _days(sessions, q),
+            "runs": {"total": len(runs), "state": collections.Counter(r["state"] for r in runs)}, "at_work": now, "attention": _attention(projects), "usage": _total([a for _, _, a, _ in sessions]), "roles": _by_role(sessions), "uncounted": _uncounted(projects), "days": _days(sessions, q),
             "recent": events(store, {**{k: v for k, v in q.items() if k in ("project", "since", "until")}, "limit": 12})["events"]}
 
 
@@ -205,7 +287,7 @@ def projects(store, q) -> dict:
             "repo": rec["repo"]["canonical_remote"], "provisional": rec["repo"]["provisional"], "base_branch": rec["base_branch"], "lifecycle": rec["lifecycle"], "onboarding": rec["onboarding"]["state"], "doctor": rec["onboarding"]["doctor"]["status"], "doctor_at": rec["onboarding"]["doctor"]["observed_at"],
             "blocked_reasons": len(rec["blocked_reasons"]), "profile": rec["config"]["profile"], "configured": rec["config"]["effective_config_hash"] is not None, "agents": rec["agents"],
             "limits": {k: rec["limits"][k] for k in ("max_attempts", "task_timeout_s")}, "budget": rec["limits"].get("budget", {}), "registered_at": rec["created_at"], "revision": rec["revision"],
-            "runs": collections.Counter(r["state"] for r in runs), "open_run": next((r for r in runs if r["state"] not in leases.CLOSED), None), "last_run_at": max((r["changed_at"] for r in runs), default=None), "usage": _total([a for r in p.runs or () for a in r["made"]])})})
+            "runs": collections.Counter(r["state"] for r in runs), "open_run": next((r for r in runs if r["state"] not in leases.CLOSED), None), "last_run_at": max((r["changed_at"] for r in runs), default=None), "usage": _total([a for r in p.runs or () for a in r["made"]]), "review_usage": None if None in p.reviews.values() else _total([a for its in p.reviews.values() for a in _asked_somebody(its)])})})
     return {"projects": out}
 
 
@@ -216,44 +298,191 @@ def runs(store, q) -> dict:
     return {"runs": page[:limit], "total": len(found), "next": page[limit - 1]["seq"] if len(page) > limit else None}
 
 
-def _verifications(store, run_id) -> list | None:
+# ------------------------------------------------------------------------------------------ whether evidence counts
+def _went(store, run_id) -> tuple:
+    """(the phase that a run was in last, apart from an end or a halt, and why), as the Journal has it. (None, None) if it does not say."""
+    for e in journal.read(store.db, store.validator, limit=500, newest=True, run_id=run_id, kinds=["phase.transition"]):
+        if e["event"] is None:
+            break  # what is damaged could be what matters
+        if e["event"]["payload"]["to"] not in ("BLOCKED", "FAILED"):
+            return e["event"]["payload"]["to"], e["event"]["payload"]["reason"]
+    return None, None
+
+
+def _moved(x) -> bool:
+    return bool(x["end"]) and x["end"]["reason"] == verification.MOVED
+
+
+def _counting(store, run_id, verifications, reviews) -> tuple:
+    """(the number of the verification that counted when the core looked last, that of the review). 0: none did. None: the records do not say which."""
+    phase, why = _went(store, run_id)
+    if phase is None:
+        return None, None
+    if phase not in ("VERIFYING", "REVIEWING"):
+        return 0, 0
+    if phase == "REVIEWING":  # only the last one can be of exactly this (review._following), and it names its verification
+        if not reviews:
+            return None, None
+        last, its = reviews[-1], reviews[-1]["manifest"]["verification"]
+        if _moved(last) and why != journal.REVIEW_OF_THIS:
+            return None, 0
+        return its["number"] if any((v["number"], v["manifest_hash"]) == (its["number"], its["manifest"]) for v in verifications or ()) else None, last["number"]
+    # of two that looked at the same commit with other inputs, the first can count again when they are back, and no event tells of that
+    if verifications and _moved(verifications[-1]) and why != journal.OF_THIS:
+        return 0, 0  # it says itself that it is of something else, and nobody has found since that this is back
+    alike = {v["manifest_hash"] for v in verifications or () if v["manifest"]["head_sha"] == verifications[-1]["manifest"]["head_sha"]}
+    return verifications[-1]["number"] if len(alike) == 1 else None, 0
+
+
+def _kept(look) -> str:
+    """Whether what was kept is there and is what it was: `there`, `gone` (also if it is something else now), or `unread` if this computer could not say."""
+    try:
+        return "there" if look() else "gone"
+    except worktrees.Unavailable:
+        return "unread"
+
+
+def _proof(store, run, x, number, kept) -> dict:
+    """`counts`: whether the core went by it when it recorded something of the run last; null if the records do not say. `evidence`: null while there is no end."""
+    return {"counts": None if number is None else x["number"] == number, "evidence": kept(store, run, x) if x["end"] else None}
+
+
+def _of_verification(store, run, v) -> str:
+    """Also `none`, or `part` if some of the checks left nothing, or it was not theirs any more when the core looked."""
+    with_some = [c for c in v["end"]["checks"] if c["evidence"]]
+    if not with_some:
+        return "gone" if any(c["reason"] == verification.MOVED for c in v["end"]["checks"]) else "none"
+    said = _kept(lambda: all(verification._record(store, run, v, c) for c in with_some))
+    return "part" if said == "there" and len(with_some) < len(v["end"]["checks"]) else said
+
+
+def _of_review(store, run, r) -> str:
+    return _kept(lambda: review._record(store, run, r) is not None)
+
+
+def _review(p, run, r, number) -> dict:
+    """A review for a table: whose, what it said, and what it depends on. No text of it."""
+    end = r["end"]
+    return {**p.whose(), "run_id": run["run_id"], "issue": run["issue"], "seq": r["seq"], "number": r["number"], "provider": r["provider"], "started_at": r["started_at"], "asked": bool(r["asked"]["text"]),
+            **({k: end[k] for k in ("status", "said", "reason", "alarm", "found", "duration_ms", "recorded_at", "usage")} if end else dict.fromkeys(("status", "said", "reason", "alarm", "found", "duration_ms", "recorded_at", "usage"))),
+            **_proof(p.store, run, r, number, _of_review), "provenance": _provenance(r)}
+
+
+def _verifications(store, run, found, number) -> list | None:
     """Each verification of a run, with what it says of each criterion. None if they do not add up, or have a word in them that the core does not know."""
     try:
         made = [{"number": v["number"], "head_sha": v["manifest"]["head_sha"], "started_at": v["started_at"], "recorded_at": v["end"] and v["end"]["recorded_at"], "status": v["end"] and v["end"]["status"], "reason": v["end"] and v["end"]["reason"],
-                 "criteria": {c: m["result"] for c, m in v["end"]["matrix"].items()} if v["end"] else {}, "checks": [{k: c[k] for k in ("id", "adapter", "result", "reason")} for c in v["end"]["checks"]] if v["end"] else []} for v in verification.of(store.db, run_id)]
-        good = all(journal.TIME.fullmatch(t) for v in made for t in (v["started_at"], v["recorded_at"]) if t is not None) and all(v["head_sha"] is None or journal.COMMIT.fullmatch(v["head_sha"]) for v in made) \
+                 "criteria": {c: m["result"] for c, m in v["end"]["matrix"].items()} if v["end"] else {}, "checks": [{k: c[k] for k in ("id", "adapter", "result", "reason")} for c in v["end"]["checks"]] if v["end"] else [], **_proof(store, run, v, number, _of_verification)} for v in found]
+        good = all(journal.a_time(t) for v in made for t in (v["started_at"], v["recorded_at"]) if t is not None) and all(v["head_sha"] is None or journal.COMMIT.fullmatch(v["head_sha"]) for v in made) \
             and all(_CRITERION.fullmatch(c) for v in made for c in v["criteria"]) and all(re.fullmatch(checks.NAME, c["id"]) for v in made for c in v["checks"])
         return made if good else None
-    except (registry.RegistryError, TypeError):
+    except TypeError:
         return None
+
+
+def _looked_at(p, r) -> tuple:
+    """(the verifications of a run, its reviews, which of each counted when the core looked last). None in the place of what does not add up."""
+    try:
+        made = verification.of(p.store.db, r["run_id"])
+        if not all(v["manifest"]["head_sha"] is None or journal.COMMIT.fullmatch(v["manifest"]["head_sha"]) for v in made):
+            made = None
+    except (registry.RegistryError, LookupError, TypeError):
+        made = None
+    its = p.reviews[r["run_id"]]
+    return made, its, *_counting(p.store, r["run_id"], made, its)
+
+
+def reviews(store, q) -> dict:
+    """The reviews of the period, by when they ended, or began if they have no end; the last one first."""
+    every, found = _projects(store, q.get("project")) if store else [], []
+    for p in every:
+        for r in p.runs or ():
+            if q.get("ticket") in (None, r["issue"]) and p.reviews[r["run_id"]]:
+                found += [(p, r, x) for x in p.reviews[r["run_id"]] if q.get("provider") in (None, x["provider"]) and q.get("verdict") in (None, x["end"]["status"] if x["end"] else "open") and _within(x["end"]["recorded_at"] if x["end"] else x["started_at"], q)]
+    found.sort(key=lambda x: -x[2]["seq"])
+    page = [x for x in found if x[2]["seq"] < q.get("before", 2 ** 63)]
+    limit = q.get("limit", 50)
+    return {"reviews": [_review(p, r, x, _looked_at(p, r)[3]) for p, r, x in page[:limit]], "total": len(found), "next": page[limit - 1][2]["seq"] if len(page) > limit else None, "damaged": _uncounted(every)}
+
+
+_SAID = ("pass", "fail")  # an answer, and not that there is none
+
+
+def _seen(x, last) -> dict:
+    """When it was seen, and whether something happened in the run of its ticket since (`last`: the id of its last event). Null if it is not known what became of its runs."""
+    return {"seen_at": x["seen_at"], "before": None if last is None else x["after"] < last}
+
+
+def _pull(x, last, run, made, its, v, n) -> dict:
+    """A pull request as it was seen last. `commit_is`: what became of the commit that it asks to merge in the last run of its ticket: reviewed or verified, with an answer that counts; `unsure` if the records do not say whether one counts; implemented; or `another` one."""
+    heads = {} if run is None else {"reviewed": {r["manifest"]["head_sha"] for r in its or () if r["number"] == n and r["end"] and r["end"]["status"] in _SAID}, "verified": {c["manifest"]["head_sha"] for c in made or () if c["number"] == v and c["end"] and c["end"]["status"] in _SAID},
+                                         "unsure": {c["manifest"]["head_sha"] for c in made or () if v is None}, "implemented": {(a["end"] and a["end"]["work"] or {}).get("head") for a in run["made"][-1:]}}
+    return {"number": x["number"], "state": x["state"], "checks": x["checks"], "head_sha": x["commit"], **_seen(x, last), "commit_is": None if run is None else next((what for what, those in heads.items() if x["commit"] in those), "another")}
+
+
+def tickets(store, q) -> dict:
+    """Every ticket that there was a run for, or that was seen on GitHub: an Issue of one project, with its pull requests and its last run. What was touched last comes first."""
+    every, found = _projects(store, q.get("project")) if store else [], []
+    for p in every:
+        by, seen = collections.defaultdict(list), collections.defaultdict(list)
+        for r in p.runs or ():
+            by[r["issue"]].append(r)
+        for x in (p.seen or {}).values():
+            seen[x["issue"]].append(x)
+        looked = sightings.looked(store.db, p.project_id, *(q[k] if k in q else end for k, end in (("since", ""), ("until", "9")))) if seen else ()
+        for issue in sorted(by.keys() | seen.keys()):
+            its, last = seen[issue], (by[issue] or [None])[-1]
+            shown = last and p.run(last)
+            changed = max([x["since"] for x in its] + ([shown["changed_at"], journal.last_of(store.db, last["run_id"])[1]] if last else []))
+            who = {r["rec"]["agents"]["implementer"] for r in by[issue]} | {x["provider"] for r in by[issue] for x in p.reviews[r["run_id"]] or ()}
+            there = issue in looked or any(_open_then(r, q) for r in by[issue])
+            if q.get("ticket") in (None, issue) and q.get("state") in (None, last["state"] if last else "damaged" if p.runs is None else "none") and (q.get("provider") is None or q["provider"] in who) and there:
+                found.append((changed, p, issue, its, by[issue], shown))
+    found.sort(key=lambda x: (x[0], x[2]), reverse=True)
+    out, start, limit = [], q.get("skip", 0), q.get("limit", 50)
+    for changed, p, issue, its, its_runs, shown in found[start:start + limit]:
+        last = its_runs[-1] if its_runs else None
+        made, judged, v, n = _looked_at(p, last) if last else (None, None, None, None) if p.runs is None else ([], [], None, None)
+        known, then = next((x for x in its if x["kind"] == "issue"), None), None if p.runs is None else journal.last_of(store.db, last["run_id"])[0] if last else 0
+        out.append({**p.whose(), "issue": issue, "changed_at": changed, "seen": known and {"state": known["state"], **_seen(known, then)},
+                    "pulls": None if p.seen is None else [_pull(x, then, last, made, judged, v, n) for x in sorted(its, key=lambda x: -x["number"]) if x["kind"] == "pull"], "runs": None if p.runs is None else len(its_runs), "run": shown,
+                    "verification": None if not made else {"number": made[-1]["number"], "status": made[-1]["end"] and made[-1]["end"]["status"], **_proof(store, last, made[-1], v, _of_verification)}, "verification_damaged": made is None,
+                    "review": None if not judged else {k: x for k, x in _review(p, last, judged[-1], n).items() if k in ("number", "provider", "status", "alarm", "found", "counts", "evidence")}, "review_damaged": judged is None})
+    return {"tickets": out, "total": len(found), "next": start + limit if len(found) > start + limit else None, "damaged": sum(p.runs is None or p.seen is None or None in p.reviews.values() for p in every)}
 
 
 def run(store, run_id) -> dict:
     row = store and store.db.execute("SELECT project_id FROM claims WHERE run_id = ?", (run_id,)).fetchone()
     if not row:
         raise Unknown(head(store))
-    p = _Project(store, row[0])
+    synthetic, p = head(store)["origin"] == "synthetic", _Project(store, row[0])
     if not p.runs:
         return {**p.whose(), "run_id": run_id, "damaged": True}
     r = next(r for r in p.runs if r["run_id"] == run_id)
     try:
         kept = [{**{k: c[k] for k in ("checkpoint_id", "event_id", "classification", "phase", "attempt", "created_at", "gates")}, "head_sha": c["git"]["head_sha"], **{k: c["git"]["uncommitted"][k] for k in ("changed_files", "untracked_files")}, "pending_criteria": c["work"]["pending_criteria"]}
                 for c in checkpoints.of(store, r, r["made"])]
+        kept = kept if all(journal.a_time(c["created_at"]) for c in kept) else None
     except registry.RegistryError:
         kept = None
+    made, its, v, n = _looked_at(p, r)
+    reviewer = r["rec"]["agents"]["reviewer"]
     worktree = store.db.execute("SELECT status FROM worktree_events WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
     return {**p.run(r), "damaged": False, "base_commit": r["base_commit"], "spec_hash": r["spec_hash"], "config_hash": r["effective_config_hash"], "criteria": r["criteria"],
-            "worktree": worktree and worktree[0], "timeout_s": r["rec"]["limits"]["task_timeout_s"], "checkpoints": kept, "verifications": _verifications(store, run_id),
+            "worktree": worktree and (worktree[0] if worktree[0] in _WORKTREE else "damaged"), "timeout_s": r["rec"]["limits"]["task_timeout_s"], "checkpoints": kept, "verifications": made and _verifications(store, r, made, v) if made != [] else [],
+            # the text of a finding is given of a synthetic project, and of no other one (#57)
+            "reviews": None if its is None else [{**_review(p, r, x, n), "findings": review.findings(store, r, x) if synthetic and x["end"] and _of_review(store, r, x) == "there" else None} for x in its], "findings_shown": synthetic,
             "sessions": [{"number": a["number"], "provider": a["provider"], "started_at": a["started_at"], "timeout_s": a["timeout_s"], "allowed_tokens": a["tokens"], "allowed_cents": a["cents"],
                           **{k: a["end"] and a["end"][k] for k in ("outcome", "recorded_at", "exit", "duration_ms", "usage")}, "work": a["end"] and a["end"]["work"] and {k: a["end"]["work"][k] for k in ("commits", "changed", "added")}} for a in r["made"]],
             "budgets": _budgets(r["rec"]["limits"], r["rec"]["agents"]["implementer"], r, r["made"], [a for other in p.runs if other["ticket_approval"] == r["ticket_approval"] for a in other["made"] if a["provider"] == r["rec"]["agents"]["implementer"]]),
+            "review_budgets": None if its is None else _budgets(r["rec"]["limits"], reviewer, r, _asked_somebody(its), _of_ticket(p, r, reviewer)),
             "events": events(store, {"run": run_id, "limit": 500})["events"]}
 
 
 def events(store, q) -> dict:
     """The newest first, unless they are asked for from a cursor on (`after`)."""
     limit = q.get("limit", 100)
-    found = store and journal.read(store.db, store.validator, after=q.get("after", 0), before=q.get("before"), limit=limit + 1, newest="after" not in q, project_id=q.get("project"), run_id=q.get("run"), kinds=q.get("type"), since=q.get("since"), until=q.get("until")) or []
+    found = store and journal.read(store.db, store.validator, after=q.get("after", 0), before=q.get("before"), limit=limit + 1, newest="after" not in q, project_id=q.get("project"), run_id=q.get("run"), kinds=q.get("type"), since=q.get("since"), until=q.get("until"), issue=q.get("ticket")) or []
     return {"events": found[:limit], "next": found[limit - 1]["event_id"] if len(found) > limit else None}
 
 
@@ -263,19 +492,22 @@ def usage(store, q) -> dict:
 
     def by(what):
         groups = collections.defaultdict(list)
-        for p, r, a in sessions:
-            groups[what(p, a)].append(a)
+        for p, r, a, role in sessions:
+            groups[what(p, a, role)].append(a)
         return groups
-    return {"total": _total([a for *_, a in sessions]), "days": _days(sessions, q), "damaged": sum(p.runs is None for p in every),
-            "projects": [{"project_id": i, "alias": alias, **_total(made)} for (alias, i), made in sorted(by(lambda p, a: (p.alias, p.project_id)).items())],
-            "providers": [{"provider": n, **_total(made)} for n, made in sorted(by(lambda _, a: a["provider"]).items())],
-            "models": [{"provider": n, "model": m, **_total(made)} for (n, m), made in sorted(by(lambda _, a: (a["provider"], a["end"]["usage"]["model"] if a["end"] else None)).items(), key=repr)],
-            "sessions": [{**p.whose(), "run_id": r["run_id"], "issue": r["issue"], "number": a["number"], "provider": a["provider"], "started_at": a["started_at"], "outcome": a["end"] and a["end"]["outcome"], "usage": a["end"] and a["end"]["usage"]}
-                         for p, r, a in sorted(sessions, key=lambda x: -x[2]["seq"])[:q.get("limit", 100)]]}
+    roles = _by_role(sessions)
+    return {"total": _total([a for _, _, a, _ in sessions]), "roles": [{"role": n, **roles[n]} for n in ROLES if q.get("role") in (None, n)], "days": _days(sessions, q), "damaged": _uncounted(every),
+            "projects": [{"project_id": i, "alias": alias, **_total(made)} for (alias, i), made in sorted(by(lambda p, a, _: (p.alias, p.project_id)).items())],
+            "providers": [{"provider": n, "role": role, **_total(made)} for (n, role), made in sorted(by(lambda _, a, role: (a["provider"], role)).items())],
+            "models": [{"provider": n, "model": m, "role": role, **_total(made)} for (n, role, m), made in sorted(by(lambda _, a, role: (a["provider"], role, a["end"]["usage"]["model"] if a["end"] else None)).items(), key=repr)],
+            "sessions": [{**p.whose(), "run_id": r["run_id"], "issue": r["issue"], "role": role, "number": a["number"], "provider": a["provider"], "started_at": a["started_at"], "outcome": a["end"] and a["end"]["outcome" if role == "implementation" else "status"], "usage": a["end"] and a["end"]["usage"]}
+                         for p, r, a, role in sorted(sessions, key=lambda x: (x[2]["started_at"], x[1]["seq"], x[3], x[2]["number"]), reverse=True)[:q.get("limit", 100)]]}
 
 
-ANSWERS = {"/api/summary": (summary, ("project", "since", "until", "tz")), "/api/projects": (projects, ("project", "lifecycle", "provider")), "/api/runs": (runs, ("project", "state", "provider", "since", "until", "before", "limit")),
-           "/api/events": (events, ("project", "run", "type", "since", "until", "after", "before", "limit")), "/api/usage": (usage, ("project", "provider", "since", "until", "tz", "limit"))}
+_PERIOD = ("since", "until")
+ANSWERS = {"/api/summary": (summary, ("project", *_PERIOD, "tz")), "/api/projects": (projects, ("project", "lifecycle", "provider")), "/api/tickets": (tickets, ("project", "ticket", "state", "provider", *_PERIOD, "skip", "limit")),
+           "/api/runs": (runs, ("project", "ticket", "state", "provider", *_PERIOD, "before", "limit")), "/api/reviews": (reviews, ("project", "ticket", "provider", "verdict", *_PERIOD, "before", "limit")),
+           "/api/events": (events, ("project", "ticket", "run", "type", *_PERIOD, "after", "before", "limit")), "/api/usage": (usage, ("project", "ticket", "state", "provider", "role", *_PERIOD, "tz", "limit"))}
 
 
 @contextlib.contextmanager

@@ -717,7 +717,8 @@ class Phases(Story):
         """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
         said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED|OF_THIS|OVER|REVIEW_OF_THIS|REVIEW_OVER)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
         self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
-                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 3, "OF_THIS": 1, "OVER": 2, "RESTORED": 2, "REVIEW_OF_THIS": 1, "REVIEW_OVER": 1, "moved": 1}, "review.py": {"moved": 1}, "verification.py": {"moved": 1}, "worktrees.py": {"moved": 1}})
+                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 3, "OF_THIS": 1, "OVER": 2, "RESTORED": 2, "REVIEW_OF_THIS": 1, "REVIEW_OVER": 1, "moved": 1}, "review.py": {"moved": 1}, "verification.py": {"moved": 1}, "worktrees.py": {"moved": 1},
+                          "views.py": {"OF_THIS": 1, "REVIEW_OF_THIS": 1}})  # this one only reads what was said: it has no `moved`
 
     def test_the_approvals_are_asked_for_again_on_the_way_out_of_failed_only(self):
         """Whoever asks can get no answer, and that blocks a run for good."""
@@ -873,8 +874,8 @@ class Decides(unittest.TestCase):
         import pathlib
         code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(greenlight_core.__file__).parent.glob("*.py")}
         used = {n: set(re.findall(r"\bjournal\.(\w+)\(", text)) for n, text in code.items() if n not in ("journal", "views", "dashboard")}
-        self.assertEqual({n: u for n, u in used.items() if u - {"append", "moved", "following", "event", "key", "name", "phase_of"}}, {})
-        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "review", "verification", "worktrees"})
+        self.assertEqual({n: u for n, u in used.items() if u - {"append", "moved", "following", "event", "key", "name", "phase_of", "a_time"}}, {})
+        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "review", "sightings", "verification", "worktrees"})
 
 
 del Runs, Host  # what this is made of runs in its own module

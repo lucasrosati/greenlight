@@ -76,7 +76,8 @@ parents, and Greenlight, the supervisor and both are killed while they work. Aro
 `test_verification.py` covers [verification.md](verification.md) with small programs of `/bin/sh`: what a configuration can name, every way in which a command, a report or a picture says nothing, the matrix, that a copy is the commit and only that, also when a worker changed the objects of its repository, each thing that a verification depends on changed alone, evidence that was changed, is gone or is of somebody else, some twenty ways in which what is recorded can contradict itself, and a verification that was killed, was late or could not write. The commands are synthetic; the processes, the repositories and the supervisor are real.
 `test_skills.py` covers [skills.md](skills.md) with synthetic skills: everything that a catalog, an entry, a name, a file or a text can have wrong, the layers, that every change is another configuration and ends an approval and a claim, who is given what, byte for byte, and that nothing else on the computer is read. Its class `Shipped` holds the skills that come with Greenlight, each version by its digest in `skills-golden.json`.
 `test_dashboard.py` covers the server of [dashboard.md](dashboard.md), always as another process that the command started: who gets an answer, that nothing changes whatever is asked, each filter, what is unknown or damaged, and a stream that is lost again and again while somebody writes and the server is started anew.
-`dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests.
+`test_control_center.py` covers what it says of tickets, reviews, usage and evidence: that no finding of a real project is in any answer, that nothing of one project is in an answer about another one, also when both have the same number of a ticket, and what is outdated, gone or damaged. `test_sightings.py` covers what is written down of GitHub.
+`dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests. It begins after half a minute or so.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
 ```bash
@@ -211,7 +212,7 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 | 2 | `test_verification` (326 s), `test_policy_verification` (78), `test_doctor` (60), `test_integrity` (54), `test_discover`, `test_schema` (2 together) | about 519 s |
 | 3 | `test_review` (387 s), `test_dashboard` (92), `test_bootstrap_cli` (33), `test_lifecycle` (7) | about 519 s |
 | 4 | `test_onboarding` (254 s), `test_journal` (124), `test_leases` (72), `test_worktrees` (45), `test_skills` (23), `test_paths` (2) | about 519 s |
-| 5 | `test_checkpoints` (270 s), `test_approval_model` (102), `test_tickets` (89), `test_registry_cli` (35), `test_groups` (19), `test_canon`, `test_policy` (4 together) | about 519 s |
+| 5 | `test_checkpoints` (270 s), `test_approval_model` (102), `test_tickets` (89), `test_registry_cli` (35), `test_groups` (19), `test_canon`, `test_policy` (4 together); and since #89 `test_control_center` (about 100, by its time on another computer) and `test_sightings` (1) | about 620 s |
 
 The same tree can take a third longer from one run to the next, because the machines differ: in those runs a whole job took between 423 and 620 s, of 900.
 

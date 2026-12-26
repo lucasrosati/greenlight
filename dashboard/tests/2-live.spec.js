@@ -23,6 +23,34 @@ test("a run appears, goes on and ends without a reload", async ({ page, request 
   expect(await page.evaluate(() => window.mine)).toBe(true);
 });
 
+test("a review begins, goes on and ends without a reload", async ({ page, request }) => {
+  test.setTimeout(120_000);
+  await go(page, "reviews?period=24h&provider=codex");
+  await expect(page.locator("#live")).toHaveText("Live");
+  const first = page.getByRole("table", { name: "Reviews" }).locator("tbody tr").first(), before = await page.locator("tbody tr").count();
+  await page.evaluate(() => { window.mine = true; });
+  const hold = path.join(process.env.GREENLIGHT_CONTROL, "hold");
+  fs.writeFileSync(hold, "");  // it ends when somebody has seen that it goes on
+  const run = await oneRun(request);
+  try {
+    await expect(first).toContainText("Not ended", { timeout: 30_000 });
+    await expect(first).toContainText("not ended");  // and not 0 s
+    const summary = first.locator("summary");
+    await summary.focus();
+    await summary.evaluate((x) => { window.before = x; });
+    await expect.poll(() => page.evaluate(async () => { await draw(true); return window.before.isConnected; })).toBe(false);  // the page is drawn again, also if another drawing was faster, and nobody loses their place
+    await expect(summary).toBeFocused();
+  } finally {
+    fs.rmSync(hold);
+  }
+  await expect(first).toContainText("Passed", { timeout: 15_000 });
+  await expect(page.locator("tbody tr")).toHaveCount(before + 1);
+  await run.over();
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Tickets" }).click();
+  await expect(page.getByRole("table", { name: "Tickets" }).locator("tbody tr").first()).toContainText(/#4\d.*nobody looked.*Finished.*Passed.*Passed/s);
+  expect(await page.evaluate(() => window.mine)).toBe(true);
+});
+
 test("the server goes away and comes back: every event is there once", async ({ page, request }) => {
   const { env } = demo();
   await go(page, "journal?period=all");

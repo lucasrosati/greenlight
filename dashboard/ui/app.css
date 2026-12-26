@@ -41,7 +41,7 @@ time { white-space: nowrap; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 main:focus, h1:focus { outline: none; }
 button, select, input { font: inherit; color: inherit; }
-select, input[type="date"], .button { background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: .35rem .6rem; min-height: 36px; max-width: 100%; }
+select, input[type="date"], input[type="text"], .button { background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: .35rem .6rem; min-height: 36px; max-width: 100%; }
 .button { cursor: pointer; }
 .button:hover, select:hover, input:hover { border-color: var(--ink2); }
 .skip { position: absolute; left: -999px; }
@@ -116,6 +116,22 @@ tbody tr.go:hover { background: var(--raised); }
 .list > li:first-child { border-top: 0; padding-top: 0; }
 .list > li > time, .list > li > .end { margin-left: auto; color: var(--ink2); font-size: .88rem; }
 
+.proof { display: grid; gap: .1rem; font-size: .88rem; }
+.proof .state { white-space: normal; font-weight: 400; align-items: baseline; }
+.proof .state svg { align-self: start; margin-top: .3em; }
+.ticket { font-weight: 620; }
+.under.bad, .under.warn { color: var(--bad); } .under.warn { color: var(--warn); }
+
+/* what a reviewer said: a text of somebody else */
+.review { padding: 1rem 0; border-top: 1px solid var(--line); display: grid; gap: .7rem; }
+.review:first-of-type { border-top: 0; padding-top: 0; }
+.review h3 { margin: 0; font-size: 1rem; font-weight: 620; }
+.review .head time { margin-left: auto; color: var(--ink2); font-size: .88rem; }
+.findings { display: grid; gap: .7rem; }
+.findings li { border-left: 3px solid var(--axis); padding-left: .8rem; display: grid; gap: .2rem; min-width: 0; }
+.findings p { overflow-wrap: anywhere; max-width: 90ch; }
+.findings .text { white-space: pre-line; }
+
 /* columns over the days */
 .days { display: grid; gap: .3rem; }
 .plot { position: relative; height: 150px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--axis); margin-top: 2rem; }
@@ -138,7 +154,7 @@ details[open] > summary { margin-bottom: .4rem; }
 .phases { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; }
 .phases li { display: inline-flex; gap: .4rem; align-items: center; color: var(--ink2); }
 .phases li[aria-current] { color: var(--ink); font-weight: 620; }
-.track { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: .45rem .8rem; align-items: center; font-size: .88rem; }
+.track { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: .45rem .8rem; align-items: center; font-size: .88rem; }
 .track > span { color: var(--ink2); }
 .lane { position: relative; height: 26px; border-radius: 4px; background: var(--raised); }
 .lane.line { background: linear-gradient(var(--axis), var(--axis)) center / 100% 1px no-repeat; }

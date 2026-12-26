@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import datetime
 import re
 
 from . import ids, providers, registry, strictjson
@@ -27,7 +28,7 @@ def _words(*known):
 
 
 HASH, COMMIT, TIME = (re.compile(p) for p in (r"sha256:[0-9a-f]{64}", r"[0-9a-f]{40}(?:[0-9a-f]{24})?", r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"))
-_COUNT, _TRUTH, _USED = object(), object(), object()  # _USED: judged together, as a provider can say it
+_COUNT, _NUMBER, _TRUTH, _USED = object(), object(), object(), object()  # _NUMBER: of an Issue or a pull request, from 1. _USED: judged together, as a provider can say it
 _REVISION = "registry.revision/1", {"revision": _COUNT, "lifecycle": _words(*LIFECYCLES), "onboarding": _words(*ONBOARDING), "configuration": (HASH, None)}
 _USAGE = {"provider": _words(*PROVIDERS), "duration_ms": (_COUNT, None), **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}
 # {type: (its payload contract, {key: what its value can be})}. A type that is not here has no contract yet, and is not written (spec §8)
@@ -45,10 +46,12 @@ PAYLOADS = {
                                           **dict.fromkeys(("passed", "failed", "unknown", "skipped"), _COUNT)}),  # how many of the criteria. It authorizes nothing: `shadow`
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-# the same types, told of a review (C3). It has severities, and no criteria: those are the verification's
-OF_REVIEWS = {"gate.decision": ("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)}),
-              "usage.observed": ("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})}
-_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
+# the same types, told of something else: a review (C3), which has severities and no criteria, and what was seen of an Issue or of a pull request (C4). Which one it is, its keys say
+OTHERS = {"gate.decision": [("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)})],
+          "usage.observed": [("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})],
+          "github.observed": [("github.observed.issue/1", {"number": _NUMBER, "state": _words("open", "completed", "not planned")}),
+                              ("github.observed.pull/1", {"number": _NUMBER, "issue": _NUMBER, "state": _words("draft", "open", "merged", "closed"), "checks": (_words("pass", "fail", "pending"), None), "commit": COMMIT})]}
+_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|sighting|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
 OF_THIS, OVER = "there is a verification of exactly this", "its verification does not count any more"  # whatever it said
 REVIEW_OF_THIS, REVIEW_OVER = "there is a review of exactly this", "its review does not count any more"
@@ -62,19 +65,27 @@ TRANSITIONS = {phases: re.compile(reasons) for phases, reasons in {
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
+def a_time(x) -> bool:
+    """Whether it is a time as the core writes it, and one that there is: no 31st of February."""
+    try:
+        return isinstance(x, str) and TIME.fullmatch(x) is not None and bool(datetime.datetime.strptime(x, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return False
+
+
 def _fits(value, rule) -> bool:
     if isinstance(rule, tuple):
         return any(value is None if r is None else _fits(value, r) for r in rule)
     if rule is _TRUTH:
         return isinstance(value, bool)
-    if rule is _COUNT:
-        return strictjson.fits(value, int) and 0 <= value < 2 ** 53
+    if rule is _COUNT or rule is _NUMBER:
+        return strictjson.fits(value, int) and (rule is _NUMBER) <= value < 2 ** 53
     return rule is _USED or isinstance(value, str) and rule.fullmatch(value) is not None
 
 
 def _contract(kind, payload) -> tuple | None:
     """(the name of the payload contract, its keys) for an event of this type that says this."""
-    return OF_REVIEWS[kind] if kind in OF_REVIEWS and isinstance(payload, dict) and payload.keys() == OF_REVIEWS[kind][1].keys() else PAYLOADS.get(kind)
+    return next((c for c in OTHERS.get(kind, ()) if isinstance(payload, dict) and payload.keys() == c[1].keys()), PAYLOADS.get(kind))
 
 
 def _wrong(kind, schema, payload) -> str | None:
@@ -87,6 +98,8 @@ def _wrong(kind, schema, payload) -> str | None:
     bad = next((f"its {key} is not what {named} allows" for key, rule in shape.items() if not _fits(payload[key], rule)), None)
     if kind == "usage.observed" and not bad and not providers.sound(payload["provider"], {k: v for k, v in payload.items() if k not in ("attempt", "outcome", "review", "status", "duration_ms")}):
         return "its numbers, their qualities and their sources do not belong together"
+    if kind == "github.observed" and not bad and payload.get("issue") == payload.get("number") is not None:
+        return "a pull request is of another number"
     if kind == "phase.transition" and not bad and not ((reasons := TRANSITIONS.get((payload["from"], payload["to"]))) and reasons.fullmatch(payload["reason"])):
         return "there is no such transition"
     return bad
@@ -107,7 +120,7 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
     bad = kind == "registry.lifecycle" and payload.get("lifecycle") == "BLOCKED" or kind == "phase.transition" and payload.get("to") in ("BLOCKED", "FAILED")
     run_id = run and run["run_id"]
     return {"schema_version": 1, "event_id": event_id, "idempotency_key": key(project_id, run_id, kind, fact), "type": kind, "occurred_at": at, "recorded_at": at, "project_id": project_id, "repo": repo, "run_id": run_id,
-            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else _SEVERITY.get(kind, "info"),
+            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else "info" if kind == "github.observed" and "found" not in payload else _SEVERITY.get(kind, "info"),
             "payload_schema": _contract(kind, payload)[0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
 
 
@@ -199,14 +212,14 @@ def _as_written(db, row, known) -> dict | None:
             known[project] = _repo(db, project)
         if its_run and (project, its_run) not in known:
             known[project, its_run] = dict(zip(("run_id", "issue", "spec_hash"), db.execute("SELECT run_id, issue, spec_hash FROM claims WHERE run_id = ? AND project_id = ?", (its_run, project)).fetchone()))
-        if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact):
+        if _wrong(kind, e["payload_schema"], e["payload"]) or not _FACT.fullmatch(fact) or not datetime.datetime.fromisoformat(at):
             return None
         return e if registry._same_json(e, event(kind, e["payload"], n, at, project, known[project], fact, its_run and known[project, its_run], e["payload"]["to"] if kind == "phase.transition" else e["phase"])) else None
     except (LookupError, TypeError, ValueError, AttributeError):
         return None
 
 
-def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None) -> list[dict]:
+def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None, issue=None) -> list[dict]:
     """[{event_id, project_id, event}] in the order of their ids, or the newest first. One that is not exactly what the core would write is damaged: only its number is told, and it hides none of the others."""
     where, args = ["event_id > ?"], [after]
     for condition, value in (("event_id < ?", before), ("project_id = ?", project_id), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
@@ -216,12 +229,23 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
+    if issue is not None:  # what is told of a ticket: of its runs, and of what was seen of it on GitHub. In each project that has one with this number, if none is named
+        there = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sightings'").fetchone()
+        where.append("(run_id IN (SELECT run_id FROM claims WHERE issue = ?)" + (" OR idempotency_key IN (SELECT project_id || ':-:github.observed:sighting-' || seq FROM sightings WHERE issue = ?)" if there else "") + ")")
+        args += [issue] * (2 if there else 1)
     out, known = [], {}
     for row in db.execute(f"SELECT {_ROW} FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
         e = _as_written(db, row, known)
         whole = e is not None and not validator.errors("event", e)
         out.append({"event_id": row[0], "project_id": e["project_id"], "event": e} if whole else {"event_id": row[0], "project_id": None, "event": None})
     return out
+
+
+def last_of(db, run_id) -> tuple[int, str]:
+    """(the id of the last event of a run, when it was written down): (0, "") if there is none, and no time if it is none."""
+    n, at = db.execute("SELECT event_id, recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or (0, "")
+    whole = re.sub(r"\.\d+Z$", "Z", at) if isinstance(at, str) else None  # the contract allows a part of a second, and the core writes none
+    return n, whole if a_time(whole) else ""
 
 
 def there_is(db, event_id) -> bool:

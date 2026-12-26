@@ -1,7 +1,7 @@
 // What is on the pages, for whoever sees them, and with which filters. These do not change the demo.
 import { PAGES, demo, expect, go, runOf, test } from "./help.js";
 
-test("the five pages, with the mouse and with the keyboard", async ({ page }) => {
+test("the pages, with the mouse and with the keyboard", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("main h1")).toHaveText("Overview");
   for (const [name, title] of Object.entries(PAGES)) {
@@ -49,7 +49,7 @@ test("the overview says what waits for somebody", async ({ page }) => {
 test("filters by project, state, provider and period are in the address and stay", async ({ page }) => {
   await go(page, "runs?period=all");
   const rows = page.getByRole("table", { name: "Runs" }).locator("tbody tr"), tickets = () => rows.locator("td:first-child").allInnerTexts();
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(13);
   await page.getByLabel("State").selectOption("blocked");
   await expect.poll(tickets).toEqual(["#81"]);
   await expect(page).toHaveURL(/state=blocked/);
@@ -58,13 +58,13 @@ test("filters by project, state, provider and period are in the address and stay
   await expect(page.getByLabel("State")).toHaveValue("blocked");
   await page.getByLabel("State").selectOption("");
   await page.getByLabel("Provider").selectOption("codex");
-  await expect.poll(tickets).toEqual(["#211", "#207", "#204"]);
+  await expect.poll(tickets).toEqual(["#211", "#209", "#207", "#204"]);
   await page.getByLabel("Period").selectOption("24h");
   await expect.poll(tickets).toEqual(["#211"]);  // it began before that, and is open
   await page.getByRole("button", { name: "Clear" }).click();
-  await expect.poll(async () => (await tickets()).length).toBe(9);
+  await expect.poll(async () => (await tickets()).length).toBe(13);
   await page.getByLabel("Project", { exact: true }).selectOption({ label: "docs-site" });
-  await expect.poll(tickets).toEqual(["#36", "#33", "#31"]);
+  await expect.poll(tickets).toEqual(["#38", "#35", "#36", "#33", "#28", "#31"]);
   await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Usage" }).click();  // the project goes along
   await expect(page.getByLabel("Project", { exact: true })).toHaveValue(demo().projects["docs-site"]);
   await expect(page.getByRole("table", { name: "Sessions" })).not.toContainText("billing-api");
@@ -109,7 +109,7 @@ test("a run that was verified, criterion by criterion", async ({ page, request }
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(/commit [0-9a-f]{10}.*It passed.*AC1 PASS.*AC2 PASS.*links-work PASS.*site-builds PASS/);
   await expect(page.getByText("Nothing goes on because of one")).toBeVisible();
-  await go(page, "journal?period=30d&kind=verification");
+  await go(page, "journal?period=30d&kind=verification&ticket=36");
   await expect(page.locator("[data-event]")).toHaveCount(2);
 });
 
@@ -130,10 +130,13 @@ test("what is not known is never 0, and an estimate says that it is one", async 
   await expect(cells.nth(6)).toHaveText(/^unknown\s*$/);
   await go(page, "usage?period=all");
   const by = page.getByRole("table", { name: "By provider" });
-  await expect(by.locator("tr", { hasText: "Codex" }).locator("td").nth(4)).toHaveText("unknown");
-  await expect(by.locator("tr", { hasText: "Codex" }).locator("td").nth(2)).toHaveText("78,000 + 1 unknown");
-  await expect(by.locator("tr", { hasText: "Claude Code" }).locator("td").nth(4)).toHaveText("≈ $1.74 + 1 unknown");
-  await expect(page.locator(".figures")).toContainText("estimated, 4 sessions unknown");
+  const row = (who, role) => by.locator("tr", { hasText: who }).filter({ hasText: role }).locator("td");
+  await expect(row("Codex", "implementation").nth(4)).toHaveText("unknown");
+  await expect(row("Codex", "implementation").nth(2)).toHaveText("100,400 + 1 unknown");
+  await expect(row("Claude Code", "implementation").nth(4)).toHaveText("≈ $2.31 + 1 unknown");
+  await expect(row("Claude Code", "review").nth(4)).toHaveText("≈ $0.12 + 1 unknown");
+  await expect(row("Codex", "review").nth(4)).toHaveText("unknown");
+  await expect(page.locator(".figures")).toContainText("estimated, 9 sessions unknown");
   await expect(page.locator("main")).not.toContainText(/\$0(\.00)?\b(?!\.)/);
   await page.locator("details", { hasText: "The numbers" }).first().locator("summary").click();
   await expect(page.getByRole("table", { name: "tokens by day" })).toContainText("+ 1 unknown");
@@ -154,7 +157,7 @@ test("when nothing is known, nothing is said to be observed", async ({ page, req
   await go(page, "usage?period=custom&from=2020-01-01&to=2020-01-02");
   await expect(figure("Tokens in").locator(".small")).toHaveText("no session in this period");
   await go(page, "usage?period=all");
-  await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 2 sessions unknown");
+  await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 3 sessions unknown");
   await page.route("**/api/usage*", async (route) => { const r = await route.fetch(), d = await r.json(); Object.assign(d.total, { sessions: 1, open: 1, input_tokens: null, output_tokens: null, cost_usd: null, tokens_unknown: 0, cost_unknown: 0 }); await route.fulfill({ response: r, json: d }); });
   await go(page, "usage?period=30d");
   await expect(figure("Tokens in").locator(".small")).toHaveText("no session has ended yet");
@@ -211,7 +214,7 @@ test("nothing on it gives an order", async ({ page, request }) => {
   for (const where of [...Object.keys(PAGES), `runs/${await runOf(request, 211)}`]) {
     await go(page, where);
     const words = await page.locator("button:not(.col):not(.bar):not(.mark), input, [role=button], form").evaluateAll((all) => all.map((x) => x.tagName + ":" + (x.type || "") + ":" + x.innerText.slice(0, 20)));
-    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|FORM::)/);
+    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|INPUT:text:|FORM::)/);
   }
   for (const method of ["post", "put", "delete", "patch"]) expect((await request[method]("api/runs", { data: {} })).status()).toBe(405);
 });
