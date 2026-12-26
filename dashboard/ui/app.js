@@ -257,7 +257,7 @@ const pages = {
 
   async tickets() {
     const d = await ask("tickets", { project: here.q.project, ticket: here.q.ticket, state: here.q.state, provider: here.q.provider, ...period(), skip: here.q.skip, limit: 50 });
-    const since = (x) => h("span", { class: "under" }, "seen ", time(x.seen_at), x.before ? ", and something happened since" : "");
+    const since = (x) => h("span", { class: "under" }, "seen ", time(x.seen_at), x.before ? ", and something happened since" : x.before === null ? ", and it is not known what happened since" : "");
     const pull = (t) => (t.pulls === null ? h("span", { class: "bad" }, "damaged") : !t.pulls.length ? h("span", { class: "muted" }, t.seen ? "none was seen" : "nobody looked") : h("ul", { class: "proof" }, t.pulls.map((p) => h("li", null, state(PULLS[p.state][0], `#${p.number} ${PULLS[p.state][1].toLowerCase()}`),
       h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(p)))));
     return [d, [head("Tickets", "Each Issue that there is work for, or that was seen on GitHub: with its pull requests, and what its last run says."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),

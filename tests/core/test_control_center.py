@@ -170,12 +170,32 @@ class Reviews(Center):
                 self.assertNotIn("canary", self.everything(run_id))
                 self.assertTrue(self.of(run_id)["damaged"])
         t = self.ticket()
-        self.assertEqual((t["runs"], t["run"], t["seen"]["state"], self.ask("/api/tickets", state="none")["tickets"]), (None, None, "open", []))  # and not that there was none
+        self.assertEqual((t["runs"], t["run"], t["seen"]["state"], t["seen"]["before"], t["verification_damaged"], t["review_damaged"], self.ask("/api/tickets", state="none")["tickets"]), (None, None, "open", None, True, True, []))  # and not that there was none
+        for agents in ("{}", '{"implementer": "claude"}', '{"reviewer": "codex"}', '[]'):
+            self.sql("UPDATE project_revisions SET record_json = json_set(record_json, '$.agents', json(?)) WHERE project_id = ? AND revision = (SELECT revision FROM claims)", agents, self.ids["web"])
+            with self.subTest(agents):
+                self.assertEqual({p["alias"]: p["damaged"] for p in self.ask("/api/projects")["projects"]}, {"api": False, "tool": False, "web": True})
+                self.everything(run_id)
+
+    def test_a_run_whose_id_is_none(self):
+        """Its ledger agrees with itself, and what it agrees on is a text."""
+        run_id = self.crashed()
+        with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+            for name, in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+                c.execute(f"DROP TRIGGER {name}")
+            c.execute("PRAGMA foreign_keys = OFF")
+            for table, in c.execute("SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'run_id')").fetchall():
+                c.execute(f"UPDATE {table} SET run_id = '/home/canary' WHERE run_id = ?", (run_id,))
+        self.assertNotIn("canary", self.everything())
 
     def test_an_id_that_is_none(self):
         self.sql("INSERT INTO project_revisions SELECT '/home/canary', revision, record_json, actor, reason, recorded_at FROM project_revisions LIMIT 1")
         self.assertNotIn("canary", self.everything())
         self.assertEqual([(p["project_id"], p["damaged"]) for p in self.ask("/api/projects")["projects"] if p["damaged"]], [(None, True)])
+        for its in ("X'2F63616E617279FF'", "7", "'/home/canary/2'"):  # not even a text, and more than one of them
+            self.sql(f"INSERT INTO project_revisions SELECT {its}, revision, record_json, actor, reason, recorded_at FROM project_revisions WHERE project_id = ? LIMIT 1", self.ids["web"])
+        self.assertNotIn("canary", self.everything())
+        self.assertEqual([p["damaged"] for p in self.ask("/api/projects")["projects"]], [False] * 3 + [True] * 4)
 
     def test_a_verification_without_a_commit(self):
         """Its digest is right. It stops nobody else from being shown."""

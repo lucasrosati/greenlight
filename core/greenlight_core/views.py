@@ -106,7 +106,7 @@ _WORKTREE = ("building", "ready", "removing", "removed")
 def _sound(run, criteria) -> bool:
     """Whether everything that is shown of a run is what the core writes: a number, a time, an identifier or a known word. The database does not check that, and somebody else could have written in it."""
     limits = run["rec"]["limits"]
-    return set(run["rec"]["agents"].values()) <= set(journal.PROVIDERS) and all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]),
+    return all(run["rec"]["agents"][who] in journal.PROVIDERS for who in ("implementer", "reviewer")) and all(rule.fullmatch(text) for rule, text in ((leases._RUN_ID, run["run_id"]), (journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]),
                                                         *((_CRITERION, c) for c in criteria))) \
         and all(map(journal.a_time, (run["claimed_at"], *(e["recorded_at"] for e in run["events"]), *(a["started_at"] for a in run["made"]), *(a["end"]["recorded_at"] for a in run["made"] if a["end"]), *((run["lease"]["heartbeat_at"], run["lease"]["expires_at"]) if run["lease"] else ())))) and all(a["provider"] in journal.PROVIDERS for a in run["made"]) \
         and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]), *(n for a in run["made"] for n in (a["tokens"], a["cents"]) if n is not None))) \
@@ -143,7 +143,7 @@ class _Project:
 
     def whose(self) -> dict:
         """An id that is none is not repeated: it could be anything."""
-        return {"project_id": self.project_id if _ASKED["project"].fullmatch(self.project_id) else None, "alias": self.alias}
+        return {"project_id": self.project_id if isinstance(self.project_id, str) and _ASKED["project"].fullmatch(self.project_id) else None, "alias": self.alias}
 
     def run(self, r) -> dict:
         ended = r["events"][-1]["recorded_at"] if r["state"] in leases.CLOSED else None
@@ -199,7 +199,7 @@ def _asked_somebody(reviews) -> list:
 def _projects(store, only=None) -> list:
     every = [p for p, in store.db.execute("SELECT project_id FROM projects UNION SELECT project_id FROM project_revisions")]
     found = [_Project(store, p) for p in every if only in (None, p)]
-    return sorted(found, key=lambda p: (p.alias is None, p.alias or p.project_id))
+    return sorted(found, key=lambda p: (p.alias is None, p.alias or str(p.project_id)))
 
 
 def _within(at, q) -> bool:
@@ -408,8 +408,8 @@ _SAID = ("pass", "fail")  # an answer, and not that there is none
 
 
 def _seen(x, last) -> dict:
-    """When it was seen, and whether something happened in the run of its ticket since (`last`: the id of its last event)."""
-    return {"seen_at": x["seen_at"], "before": x["after"] < last}
+    """When it was seen, and whether something happened in the run of its ticket since (`last`: the id of its last event). Null if it is not known what became of its runs."""
+    return {"seen_at": x["seen_at"], "before": None if last is None else x["after"] < last}
 
 
 def _pull(x, last, run, made, its, v, n) -> dict:
@@ -441,8 +441,8 @@ def tickets(store, q) -> dict:
     out, start, limit = [], q.get("skip", 0), q.get("limit", 50)
     for changed, p, issue, its, its_runs, shown in found[start:start + limit]:
         last = its_runs[-1] if its_runs else None
-        made, judged, v, n = _looked_at(p, last) if last else ([], [], None, None)
-        known, then = next((x for x in its if x["kind"] == "issue"), None), journal.last_of(store.db, last["run_id"])[0] if last else 0
+        made, judged, v, n = _looked_at(p, last) if last else (None, None, None, None) if p.runs is None else ([], [], None, None)
+        known, then = next((x for x in its if x["kind"] == "issue"), None), None if p.runs is None else journal.last_of(store.db, last["run_id"])[0] if last else 0
         out.append({**p.whose(), "issue": issue, "changed_at": changed, "seen": known and {"state": known["state"], **_seen(known, then)},
                     "pulls": None if p.seen is None else [_pull(x, then, last, made, judged, v, n) for x in sorted(its, key=lambda x: -x["number"]) if x["kind"] == "pull"], "runs": None if p.runs is None else len(its_runs), "run": shown,
                     "verification": None if not made else {"number": made[-1]["number"], "status": made[-1]["end"] and made[-1]["end"]["status"], **_proof(store, last, made[-1], v, _of_verification)}, "verification_damaged": made is None,

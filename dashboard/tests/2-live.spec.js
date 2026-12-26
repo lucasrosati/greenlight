@@ -37,8 +37,8 @@ test("a review begins, goes on and ends without a reload", async ({ page, reques
     await expect(first).toContainText("not ended");  // and not 0 s
     const summary = first.locator("summary");
     await summary.focus();
-    await summary.evaluate((x) => { window.before = x; return draw(true); });  // the page is drawn again, and nobody loses their place
-    await expect.poll(() => page.evaluate(() => window.before.isConnected)).toBe(false);
+    await summary.evaluate((x) => { window.before = x; });
+    await expect.poll(() => page.evaluate(async () => { await draw(true); return window.before.isConnected; })).toBe(false);  // the page is drawn again, also if another drawing was faster, and nobody loses their place
     await expect(summary).toBeFocused();
   } finally {
     fs.rmSync(hold);

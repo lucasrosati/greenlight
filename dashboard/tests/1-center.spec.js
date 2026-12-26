@@ -129,6 +129,14 @@ test("the implementation and the reviews are counted apart", async ({ page, requ
   await expect(rows(page, "Runs").first()).toContainText(/unknown.*review: ≈ \$0\.12 \+ 1 unknown/s);
 });
 
+test("a ticket whose runs do not add up says so in every column", async ({ page }) => {
+  await page.route("**/api/tickets*", async (route) => { const r = await route.fetch(), d = await r.json(); d.damaged = 1; d.tickets = d.tickets.map((t) => (t.issue === 36 ? { ...t, seen: { ...t.seen, before: null }, runs: null, run: null, verification: null, verification_damaged: true, review: null, review_damaged: true } : t)); await route.fulfill({ response: r, json: d }); });
+  await go(page, "tickets?period=all");
+  await expect(row(page, "Tickets", 36).locator(".bad", { hasText: "damaged" })).toHaveCount(3);
+  await expect(row(page, "Tickets", 36)).toContainText("it is not known what happened since");
+  await expect(row(page, "Tickets", 38)).toContainText("Finished");
+});
+
 test("what a verification left out, and what nobody knows, breaks no page", async ({ page, request }) => {
   const change = (v) => ({ ...v, status: "skip", counts: null, evidence: "part" });
   await page.route("**/api/tickets*", async (route) => { const r = await route.fetch(), d = await r.json(); d.tickets = d.tickets.map((t) => (t.verification ? { ...t, verification: change(t.verification), pulls: t.pulls.map((p) => ({ ...p, commit_is: "unsure" })) } : t)); await route.fulfill({ response: r, json: d }); });

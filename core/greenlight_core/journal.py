@@ -244,7 +244,8 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
 def last_of(db, run_id) -> tuple[int, str]:
     """(the id of the last event of a run, when it was written down): (0, "") if there is none, and no time if it is none."""
     n, at = db.execute("SELECT event_id, recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or (0, "")
-    return n, at if a_time(at) else ""
+    whole = re.sub(r"\.\d+Z$", "Z", at) if isinstance(at, str) else None  # the contract allows a part of a second, and the core writes none
+    return n, whole if a_time(whole) else ""
 
 
 def there_is(db, event_id) -> bool:
