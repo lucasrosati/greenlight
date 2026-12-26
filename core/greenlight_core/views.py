@@ -121,8 +121,9 @@ class _Project:
     def __init__(self, store, project_id):
         self.store, self.project_id = store, project_id
         self.rec = self.runs = None
+        self.known = isinstance(project_id, str) and _ASKED["project"].fullmatch(project_id) is not None  # if not, it could be anything, also the alias of another one
         with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):  # whatever is wrong with what is stored of it, the others are shown
-            self.rec = store.get(project_id)
+            self.rec = store.get(project_id) if self.known else None
             made = collections.defaultdict(list)
             for a in attempts._made(store.db, "a.project_id = ?", project_id):
                 made[a["run_id"]].append(a)
@@ -143,7 +144,7 @@ class _Project:
 
     def whose(self) -> dict:
         """An id that is none is not repeated: it could be anything."""
-        return {"project_id": self.project_id if isinstance(self.project_id, str) and _ASKED["project"].fullmatch(self.project_id) else None, "alias": self.alias}
+        return {"project_id": self.project_id if self.known else None, "alias": self.alias}
 
     def run(self, r) -> dict:
         ended = r["events"][-1]["recorded_at"] if r["state"] in leases.CLOSED else None

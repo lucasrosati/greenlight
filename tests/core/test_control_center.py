@@ -162,6 +162,7 @@ class Reviews(Center):
         """A run goes by an older revision of its project, and nobody looks at that one when the project is read."""
         with self.verified() as (h, run_id, _, _):
             self.review(h, run_id)
+        self.configure(check(), check("more"))  # so the revision of the claim is an older one
         self.seen()
         self.sql("DROP TRIGGER project_revisions_no_update")
         for agent in ("implementer", "reviewer"):
@@ -192,10 +193,10 @@ class Reviews(Center):
         self.sql("INSERT INTO project_revisions SELECT '/home/canary', revision, record_json, actor, reason, recorded_at FROM project_revisions LIMIT 1")
         self.assertNotIn("canary", self.everything())
         self.assertEqual([(p["project_id"], p["damaged"]) for p in self.ask("/api/projects")["projects"] if p["damaged"]], [(None, True)])
-        for its in ("X'2F63616E617279FF'", "7", "'/home/canary/2'"):  # not even a text, and more than one of them
+        for its in ("X'2F63616E617279FF'", "'web'", "'/home/canary/2'"):  # not even a text, and the alias of another one
             self.sql(f"INSERT INTO project_revisions SELECT {its}, revision, record_json, actor, reason, recorded_at FROM project_revisions WHERE project_id = ? LIMIT 1", self.ids["web"])
         self.assertNotIn("canary", self.everything())
-        self.assertEqual([p["damaged"] for p in self.ask("/api/projects")["projects"]], [False] * 3 + [True] * 4)
+        self.assertEqual([(p["alias"], p["damaged"]) for p in self.ask("/api/projects")["projects"]], [("api", False), ("tool", False), ("web", False)] + [(None, True)] * 4)
 
     def test_a_verification_without_a_commit(self):
         """Its digest is right. It stops nobody else from being shown."""
