@@ -64,6 +64,15 @@ class Seen(Host):
             with self.nothing(), self.assertRaisesRegex(registry.Conflict, "cannot be both"):
                 self.seen(other)
 
+    def test_what_there_was_a_run_for_is_an_issue(self):
+        self.claimed()  # of #12, and nobody looked at that one on GitHub
+        with self.nothing(), self.assertRaisesRegex(registry.Conflict, "cannot be both"):
+            self.seen({**PULL, "number": 12, "issue": 9})
+        self.seen({**PULL, "number": 12, "issue": 9}, "api")  # of another project it says nothing
+        self.sql("INSERT INTO sightings VALUES (NULL, ?, 'pull', 12, 9, 'open', NULL, ?, ?, 0)", self.ids["web"], HEAD, stamp(START))
+        with self.assertRaises(registry.InconsistentRecord):
+            self.last()
+
     def test_only_words_and_numbers_that_are_known(self):
         secret = "sk-synthetic-0123456789"
         for what, x in (("a state", {**ISSUE, "state": secret}), ("one of the other", {**ISSUE, "state": "merged"}), ("the same", {**PULL, "state": "completed"}), ("a kind", {**ISSUE, "kind": secret}), ("no number", {**ISSUE, "number": 0, "issue": 0}), ("a truth", {**ISSUE, "number": True, "issue": True}), ("more", {**ISSUE, "title": secret}), ("less", {"kind": "issue"}),
@@ -120,6 +129,15 @@ class Seen(Host):
         for payload in ({"number": 0, "state": "open"}, {"number": 40, "issue": 0, "state": "merged", "checks": None, "commit": HEAD}, {"number": 40, "issue": 40, "state": "merged", "checks": None, "commit": HEAD}, {"number": 40, "issue": 12, "state": "merged", "checks": None, "commit": None}, {"number": 12, "state": "merged"}):
             with self.subTest(payload), self.store() as s, s.tx(), self.assertRaises(ValueError):
                 journal.append(s, "github.observed", payload, self.ids["web"], "sighting-9")
+
+    def test_the_time_of_an_event(self):
+        """The contract allows a part of a second, so what is written with one is read. A day that there is not is none."""
+        with self.store() as s:
+            with s.tx():
+                journal.append(s, "github.observed", {"number": 1, "state": "open"}, self.ids["web"], "sighting-1", at="2027-01-15T08:00:00.125Z")
+            with self.assertRaises(registry.InconsistentRecord), s.tx():
+                journal.append(s, "github.observed", {"number": 2, "state": "open"}, self.ids["web"], "sighting-2", at="2027-02-31T08:00:00Z")
+            self.assertEqual([e["event"]["recorded_at"] for e in journal.read(s.db, s.validator, newest=True, limit=1)], ["2027-01-15T08:00:00.125Z"])
 
     def test_a_registry_from_before(self):
         self.sql("DROP TABLE sightings")

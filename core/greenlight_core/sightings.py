@@ -20,11 +20,14 @@ def _sound(x) -> bool:
         and ((x["checks"], x["commit"], x["issue"]) == (None, None, x["number"]) if x["kind"] == "issue" else x["checks"] in (None, *CHECKS) and x["commit"] is not None and journal.COMMIT.fullmatch(x["commit"]) is not None and x["issue"] != x["number"])
 
 
-def _both(there, x) -> bool:
-    """Whether a number would be an Issue and a pull request. What a pull request is for is an Issue, also if nobody looked at it."""
-    pulls = {n for kind, n in there if kind == "pull"}
-    issues = {y["issue"] for y in there.values()}
+def _both(issues, pulls, x) -> bool:
+    """Whether a number would be an Issue and a pull request."""
     return x["issue"] in pulls or x["kind"] == "pull" and x["number"] in issues
+
+
+def _known(conn, project_id, there) -> tuple[set, set]:
+    """(the numbers that are Issues, those that are pull requests) of a project. What there was a run for is an Issue, and what a pull request is for, also if nobody looked at it."""
+    return {n for n, in conn.execute("SELECT issue FROM claims WHERE project_id = ?", (project_id,))} | {x["issue"] for x in there.values()}, {n for kind, n in there if kind == "pull"}
 
 
 def seen(store, ref, what) -> dict:
@@ -37,7 +40,7 @@ def seen(store, ref, what) -> dict:
     with store.tx():
         project_id = store.get(ref)["project_id"]
         there = of(store.db, project_id)
-        if _both(there, what):
+        if _both(*_known(store.db, project_id, there), what):
             raise registry.Conflict(f"#{what['number']}, or the Issue that it is for, was seen as something else: a number cannot be both an Issue and a pull request")
         last = there.get((what["kind"], what["number"]))
         if last and last["issue"] != what["issue"]:
@@ -60,10 +63,14 @@ def of(conn, project_id) -> dict:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sightings'").fetchone():  # a registry from before there were any, for whoever only reads
         return {}
     out = {}
+    issues, pulls = _known(conn, project_id, out)
     for *values, at, after in conn.execute("SELECT kind, number, issue, state, checks, commit_id, seen_at, after FROM sightings WHERE project_id = ? ORDER BY seq", (project_id,)):
         x = dict(zip(_KEYS, values))
         last = out.get((x["kind"], x["number"]))
-        if not _sound(x) or not journal.a_time(at) or not strictjson.fits(after, int) or last and last["issue"] != x["issue"] or _both(out, x):  # as seen() refuses them
+        if not _sound(x) or not journal.a_time(at) or not strictjson.fits(after, int) or last and last["issue"] != x["issue"] or _both(issues, pulls, x):  # as seen() refuses them
             raise registry.InconsistentRecord("what was seen on GitHub does not add up")
+        issues.add(x["issue"])
+        if x["kind"] == "pull":
+            pulls.add(x["number"])
         out[x["kind"], x["number"]] = {**x, "seen_at": at, "after": after, "since": last["since"] if last and all(last[k] == x[k] for k in _KEYS) else at}
     return out

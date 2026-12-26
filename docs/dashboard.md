@@ -72,7 +72,7 @@ Filters for the project, the ticket, the state, the provider and the period are 
 - **An estimate is marked** (`≈`, `estimated`). The cost is what Claude Code works out from API prices. It is no bill, and says nothing of a subscription. Codex says no cost.
 - **A ticket is an Issue of one project.** #12 of one is not #12 of another, and a filter for a number shows the project with each.
 - **“Implemented” is not “verified”.** A run has a table of its [verifications](verification.md), with what each says of every criterion. They are in shadow mode, and on a real host there are none yet. That a run is in the phase “verifying” does not say with what result.
-- **What does not add up is said to be damaged, and is in no sum.** If it is the record of a project, its runs or its sessions, nothing else is said of that project. If it is only its reviews, its verifications, its checkpoints or what was seen of it on GitHub, only that is missing, and the page says so. The other projects are not affected.
+- **What does not add up is said to be damaged, and is in no sum.** If it is the record of a project, its runs or its sessions, nothing else is said of that project but what was seen of it on GitHub. If it is only its reviews, its verifications, its checkpoints or what was seen of it on GitHub, only that is missing, and the page says so. The other projects are not affected.
 
 ### What is said of GitHub
 

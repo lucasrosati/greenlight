@@ -139,7 +139,7 @@ test("what a verification left out, and what nobody knows, breaks no page", asyn
   await expect(page.getByRole("button", { name: "Verification 1: left something out" })).toBeVisible();
 });
 
-test("with a project chosen, nothing of another one is there", async ({ page }) => {
+test("with a project chosen, nothing of another one is there", async ({ page, request }) => {
   const mine = demo().projects["docs-site"];
   for (const where of ["tickets", "runs", "reviews", "journal", "usage", "overview"]) {
     await go(page, `${where}?period=all&project=${mine}`);
@@ -147,6 +147,11 @@ test("with a project chosen, nothing of another one is there", async ({ page }) 
     expect(said).toMatch(/docs-site|#3\d/);
     expect(said).not.toMatch(/billing-api|field-app|#2\d\d|#[78]\d/);
   }
+  await go(page, `runs/${await runOf(request, 209)}?project=${mine}`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("A run of another project");
+  expect(await page.locator("main").innerText()).not.toMatch(/billing-api|209|Codex|Claude/);
+  await page.getByRole("link", { name: "Look at it without the filter" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("#209 of billing-api");
   await go(page, `tickets?period=all&project=${mine}&ticket=209`);  // it is a number of another one
   await expect(page.getByRole("heading", { name: "No ticket is like that" })).toBeVisible();
 });

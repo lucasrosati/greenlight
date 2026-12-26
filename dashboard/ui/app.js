@@ -180,7 +180,7 @@ const provenance = (r) => { const p = r.provenance; return h("details", { "data-
   fact("Text of the ticket", hash(p.ticket)), fact("Approval of the ticket", hash(p.ticket_approval)), fact("Approval of the project", hash(p.project_approval)), fact("Configuration", hash(p.configuration)), fact("Policy", hash(p.policy)), fact("Skills", p.skills ? hash(p.skills) : "none"), fact("Program", hash(p.program)), fact("Its options", hash(p.arguments)), fact("Its environment", hash(p.environment)), fact("Rules", p.rules),
   fact("Model", r.usage && r.usage.model ? r.usage.model.split(",").join(", ") : unknown("The provider did not say it, or it is a name that the core does not know")))); };
 const runLink = (r) => h("a", { href: link("runs", {}, r.run_id) }, `#${r.issue}`);
-const projectLink = (p) => (p.alias ? h("a", { href: link("projects", { project: p.project_id }) }, p.alias) : h("span", { class: "id muted" }, p.project_id));
+const projectLink = (p) => (!p.project_id ? h("span", { class: "muted" }, "a damaged project") : p.alias ? h("a", { href: link("projects", { project: p.project_id }) }, p.alias) : h("span", { class: "id muted" }, p.project_id));
 
 function tip(node, words) {
   const show = () => { const t = $("tip"), box = node.getBoundingClientRect(); t.textContent = words; t.hidden = false; t.style.setProperty("left", `${Math.max(8, Math.min(box.left + box.width / 2 - t.offsetWidth / 2, innerWidth - t.offsetWidth - 8))}px`); t.style.setProperty("top", `${box.top - t.offsetHeight - 8 < 8 ? box.bottom + 8 : box.top - t.offsetHeight - 8}px`); };
@@ -244,7 +244,7 @@ const pages = {
     if (!d.projects.length && !Object.keys(names).length) return [d, [head("Projects"), nobody()]];
     const budget = (p) => Object.entries(p.budget).flatMap(([who, scopes]) => Object.entries(scopes).flatMap(([scope, all]) => Object.entries(all).map(([what, n]) => `${PROVIDERS[who]}, each ${scope}: ${what === "cents" ? usd(n / 100) : `${plain.format(n)} tokens`}`)));
     return [d, [head("Projects", "Each is kept apart: what is wrong with one stops none of the others."), filters("project", "lifecycle", "provider"),
-      d.projects.length ? d.projects.map((p) => (p.damaged ? h("section", { class: "panel alarm" }, h("h2", null, p.alias || p.project_id), h("p", null, state("cross", "Damaged"), " Its records do not add up, so nothing else is shown of it. The other projects are not affected.")) : h("section", { class: "panel", "aria-label": p.alias },
+      d.projects.length ? d.projects.map((p) => (p.damaged ? h("section", { class: "panel alarm" }, h("h2", null, p.alias || p.project_id || "A project whose id is none"), h("p", null, state("cross", "Damaged"), " Its records do not add up, so nothing else is shown of it. The other projects are not affected.")) : h("section", { class: "panel", "aria-label": p.alias },
         h("div", { class: "head" }, h("h2", null, p.alias), state(LIFECYCLES[p.lifecycle], p.lifecycle[0] + p.lifecycle.slice(1).toLowerCase()), h("p", { class: "id" }, p.repo)),
         h("dl", { class: "facts" },
           fact("Open run", p.open_run ? h("span", null, runLink(p.open_run), " ", lampOf(p.open_run)) : "none"), fact("Runs", h("a", { href: link("runs", { project: p.project_id, period: "all" }) }, count(Object.values(p.runs).reduce((a, b) => a + b, 0), "run"))), fact("Last activity", time(p.last_run_at)),
@@ -262,7 +262,7 @@ const pages = {
       h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(p)))));
     return [d, [head("Tickets", "Each Issue that there is work for, or that was seen on GitHub: with its pull requests, and what its last run says."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),
       d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t.seen)] : t.pulls === null ? h("span", { class: "bad" }, "damaged") : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
-        ["Last run", (t) => (t.run ? [h("a", { href: link("runs", {}, t.run.run_id) }, STATES[stateOf(t.run)][1]), h("span", { class: "under" }, `${t.run.phase ? PHASES[t.run.phase].toLowerCase() : "no phase"}, ${count(t.runs, "run")}`)] : h("span", { class: "muted" }, "none"))],
+        ["Last run", (t) => (t.runs === null ? h("span", { class: "bad" }, "damaged") : t.run ? [h("a", { href: link("runs", {}, t.run.run_id) }, STATES[stateOf(t.run)][1]), h("span", { class: "under" }, `${t.run.phase ? PHASES[t.run.phase].toLowerCase() : "no phase"}, ${count(t.runs, "run")}`)] : h("span", { class: "muted" }, "none"))],
         ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [state(...VERIFIED[t.verification.status || "open"]), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
         ["Review", (t) => (t.review_damaged ? h("span", { class: "bad" }, "damaged") : t.review ? [state(...VERDICTS[t.review.status || "open"]), h("span", { class: "under" }, `${PROVIDERS[t.review.provider]}, ${t.review.found ? count(Object.values(t.review.found).reduce((a, b) => a + b, 0), "finding") : "nothing yet"}`), proof(t.review)] : h("span", { class: "muted" }, "none"))],
         ["Last change", (t) => time(t.changed_at || null)]], d.tickets, () => ({ class: "go" }))) : empty("No ticket is like that", h("p", null, "Try a longer period, or clear the filters. No command of Greenlight takes work or looks at GitHub for this page yet, so a real computer has none.")),
@@ -289,6 +289,7 @@ const pages = {
   async run() {
     const r = await ask(`runs/${encodeURIComponent(here.run)}`);
     if (r.damaged) return [r, [head("A run"), h("section", { class: "panel alarm" }, h("p", null, state("cross", "Damaged"), " The records of its project do not add up, so nothing else is shown of it."))]];
+    if (here.q.project && here.q.project !== r.project_id) return [r, [head("A run of another project"), h("p", null, "This address has a filter for a project, and the run is not of that one. ", h("a", { href: link("runs", { project: "" }, r.run_id) }, "Look at it without the filter"))]];
     const attempts = r.sessions.length;
     return [r, [h("div", { class: "head" }, h("h1", { tabindex: "-1" }, `#${r.issue} of ${r.alias}`), lampOf(r), h("p", { class: "id" }, r.run_id)),
       phases(r),
@@ -403,8 +404,9 @@ let lamps = {};
 async function projectNames() {
   const d = await ask("projects");
   if (known === undefined) { known = d.journal; cursor = d.last_event_id; }
-  names = Object.fromEntries(d.projects.map((p) => [p.project_id, p.alias || "damaged project"]));
-  lamps = Object.fromEntries(d.projects.map((p) => [p.project_id, p.damaged ? "cross" : p.lifecycle === "BLOCKED" ? "stop" : p.open_run ? STATES[stateOf(p.open_run)][0] : "dot"]));
+  const some = d.projects.filter((p) => p.project_id);
+  names = Object.fromEntries(some.map((p) => [p.project_id, p.alias || "damaged project"]));
+  lamps = Object.fromEntries(some.map((p) => [p.project_id, p.damaged ? "cross" : p.lifecycle === "BLOCKED" ? "stop" : p.open_run ? STATES[stateOf(p.open_run)][0] : "dot"]));
   return d;
 }
 

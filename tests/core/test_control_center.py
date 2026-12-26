@@ -158,6 +158,42 @@ class Reviews(Center):
                 self.sql(f"UPDATE review_ends SET result_json = json_set(result_json, {change})")
                 self.assertIsNone(self.of(run_id)["reviews"])
 
+    def test_what_was_so_when_it_was_claimed(self):
+        """A run goes by an older revision of its project, and nobody looks at that one when the project is read."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        self.seen()
+        self.sql("DROP TRIGGER project_revisions_no_update")
+        for agent in ("implementer", "reviewer"):
+            self.sql("UPDATE project_revisions SET record_json = json_set(record_json, ?, '/home/canary') WHERE project_id = ? AND revision = (SELECT revision FROM claims)", f"$.agents.{agent}", self.ids["web"])
+            with self.subTest(agent):
+                self.assertNotIn("canary", self.everything(run_id))
+                self.assertTrue(self.of(run_id)["damaged"])
+        t = self.ticket()
+        self.assertEqual((t["runs"], t["run"], t["seen"]["state"], self.ask("/api/tickets", state="none")["tickets"]), (None, None, "open", []))  # and not that there was none
+
+    def test_an_id_that_is_none(self):
+        self.sql("INSERT INTO project_revisions SELECT '/home/canary', revision, record_json, actor, reason, recorded_at FROM project_revisions LIMIT 1")
+        self.assertNotIn("canary", self.everything())
+        self.assertEqual([(p["project_id"], p["damaged"]) for p in self.ask("/api/projects")["projects"] if p["damaged"]], [(None, True)])
+
+    def test_a_verification_without_a_commit(self):
+        """Its digest is right. It stops nobody else from being shown."""
+        with self.implemented(check()) as (h, run_id, _):
+            with unittest.mock.patch.object(verification, "_check", side_effect=KeyboardInterrupt), unittest.mock.patch.object(verification, "settle"), contextlib.suppress(KeyboardInterrupt):
+                self.verify(h, run_id)
+            v, = verification.of(h.store.db, run_id)
+        self.seen("api", number=9, issue=9)
+        self.sql("DROP TRIGGER verifications_no_update")
+        for change in (lambda m: m.pop("head_sha"), lambda m: m.update(head_sha="/home/canary"), lambda m: m.update(head_sha=["canary"])):
+            m = json.loads(json.dumps(v["manifest"]))
+            change(m)
+            self.sql("UPDATE verifications SET manifest_json = ?, manifest_hash = ?", json.dumps(m), policy.digest(m))
+            said = self.ask("/api/tickets")
+            self.assertEqual({t["issue"]: t["verification_damaged"] for t in said["tickets"]}, {9: False, 12: True})
+            self.assertIsNone(self.of(run_id)["verifications"])
+            self.assertNotIn("canary", self.everything(run_id))
+
     def test_a_day_that_there_is_not(self):
         """It has the form of a time. It stops nobody else from being shown."""
         with self.verified() as (h, run_id, _, _):

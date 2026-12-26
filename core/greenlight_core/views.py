@@ -106,7 +106,7 @@ _WORKTREE = ("building", "ready", "removing", "removed")
 def _sound(run, criteria) -> bool:
     """Whether everything that is shown of a run is what the core writes: a number, a time, an identifier or a known word. The database does not check that, and somebody else could have written in it."""
     limits = run["rec"]["limits"]
-    return all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]),
+    return set(run["rec"]["agents"].values()) <= set(journal.PROVIDERS) and all(rule.fullmatch(text) for rule, text in ((journal.COMMIT, run["base_commit"]), (journal.HASH, run["spec_hash"]), (journal.HASH, run["effective_config_hash"]),
                                                         *((_CRITERION, c) for c in criteria))) \
         and all(map(journal.a_time, (run["claimed_at"], *(e["recorded_at"] for e in run["events"]), *(a["started_at"] for a in run["made"]), *(a["end"]["recorded_at"] for a in run["made"] if a["end"]), *((run["lease"]["heartbeat_at"], run["lease"]["expires_at"]) if run["lease"] else ())))) and all(a["provider"] in journal.PROVIDERS for a in run["made"]) \
         and all(strictjson.fits(n, int) for n in (run["issue"], limits["max_attempts"], limits["task_timeout_s"], *(a["timeout_s"] for a in run["made"]), *(n for a in run["made"] for n in (a["tokens"], a["cents"]) if n is not None))) \
@@ -142,7 +142,8 @@ class _Project:
         self.alias = self.rec["alias"] if self.rec else None
 
     def whose(self) -> dict:
-        return {"project_id": self.project_id, "alias": self.alias}
+        """An id that is none is not repeated: it could be anything."""
+        return {"project_id": self.project_id if _ASKED["project"].fullmatch(self.project_id) else None, "alias": self.alias}
 
     def run(self, r) -> dict:
         ended = r["events"][-1]["recorded_at"] if r["state"] in leases.CLOSED else None
@@ -382,7 +383,9 @@ def _looked_at(p, r) -> tuple:
     """(the verifications of a run, its reviews, which of each counted when the core looked last). None in the place of what does not add up."""
     try:
         made = verification.of(p.store.db, r["run_id"])
-    except registry.RegistryError:
+        if not all(v["manifest"]["head_sha"] is None or journal.COMMIT.fullmatch(v["manifest"]["head_sha"]) for v in made):
+            made = None
+    except (registry.RegistryError, LookupError, TypeError):
         made = None
     its = p.reviews[r["run_id"]]
     return made, its, *_counting(p.store, r["run_id"], made, its)
@@ -432,7 +435,7 @@ def tickets(store, q) -> dict:
             changed = max([x["since"] for x in its] + ([shown["changed_at"], journal.last_of(store.db, last["run_id"])[1]] if last else []))
             who = {r["rec"]["agents"]["implementer"] for r in by[issue]} | {x["provider"] for r in by[issue] for x in p.reviews[r["run_id"]] or ()}
             there = issue in looked or any(_open_then(r, q) for r in by[issue])
-            if q.get("ticket") in (None, issue) and q.get("state") in (None, last["state"] if last else "none") and (q.get("provider") is None or q["provider"] in who) and there:
+            if q.get("ticket") in (None, issue) and q.get("state") in (None, last["state"] if last else "damaged" if p.runs is None else "none") and (q.get("provider") is None or q["provider"] in who) and there:
                 found.append((changed, p, issue, its, by[issue], shown))
     found.sort(key=lambda x: (x[0], x[2]), reverse=True)
     out, start, limit = [], q.get("skip", 0), q.get("limit", 50)
@@ -441,7 +444,7 @@ def tickets(store, q) -> dict:
         made, judged, v, n = _looked_at(p, last) if last else ([], [], None, None)
         known, then = next((x for x in its if x["kind"] == "issue"), None), journal.last_of(store.db, last["run_id"])[0] if last else 0
         out.append({**p.whose(), "issue": issue, "changed_at": changed, "seen": known and {"state": known["state"], **_seen(known, then)},
-                    "pulls": None if p.seen is None else [_pull(x, then, last, made, judged, v, n) for x in sorted(its, key=lambda x: -x["number"]) if x["kind"] == "pull"], "runs": len(its_runs), "run": shown,
+                    "pulls": None if p.seen is None else [_pull(x, then, last, made, judged, v, n) for x in sorted(its, key=lambda x: -x["number"]) if x["kind"] == "pull"], "runs": None if p.runs is None else len(its_runs), "run": shown,
                     "verification": None if not made else {"number": made[-1]["number"], "status": made[-1]["end"] and made[-1]["end"]["status"], **_proof(store, last, made[-1], v, _of_verification)}, "verification_damaged": made is None,
                     "review": None if not judged else {k: x for k, x in _review(p, last, judged[-1], n).items() if k in ("number", "provider", "status", "alarm", "found", "counts", "evidence")}, "review_damaged": judged is None})
     return {"tickets": out, "total": len(found), "next": start + limit if len(found) > start + limit else None, "damaged": sum(p.runs is None or p.seen is None or None in p.reviews.values() for p in every)}
