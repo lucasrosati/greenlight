@@ -50,7 +50,7 @@ A page that is open goes on with the new server, from the last event that it had
 |---|---|
 | Overview | what is at work now, what waits for somebody (blocked, interrupted, no sign, no attempt left, a project that is blocked or damaged), the sums of the period, the last events |
 | Tickets | each Issue that there was work for, or that was seen on GitHub: its state, its pull requests, its last run, and what the last verification and the last review of that run said |
-| Runs | all runs. One of them has its timeline: when somebody was at work, the implementation, the verifications, the reviews and the checkpoints; then its budgets, its verifications criterion by criterion, its reviews, and every event |
+| Runs | all runs. One of them has its timeline: when somebody was at work, the implementation, the verifications, the reviews and the checkpoints; then its budgets, its verifications criterion by criterion, its reviews, and its last 500 events (the Event Journal has all of them) |
 | Reviews | all reviews: who, the verdict, how many findings of each severity, how long it took, whether it still counts, and what it depends on |
 | Projects | each project: its state, its open run, who implements and reviews, its limits and budget, its last check |
 | Event Journal | every event as it was written, the newest first |
@@ -76,7 +76,7 @@ Filters for the project, the ticket, the state, the provider and the period are 
 
 ### What is said of GitHub
 
-The page asks nobody. It shows what was **seen** of an Issue or of a pull request, and when. "Nobody looked" is not "open". If something happened in the run of the ticket after that, it says so, because then it can be old. Of a pull request it also says whether the commit that it asks to merge is the one that was reviewed, or verified, or another one.
+The page asks nobody. It shows what was **seen** of an Issue or of a pull request, and when. "Nobody looked" is not "open". If something happened in the run of the ticket after that, it says so, because then it can be old. Of a pull request it also says whether the commit that it asks to merge is the one of which a review or a verification gave an answer that counts, or another one.
 
 `sightings.seen()` in the core writes that down: numbers, known words and a commit, and no title, text or name. **No command does that yet,** so a real computer has nothing of it, and nothing is decided by it.
 
@@ -90,10 +90,12 @@ A [review](review.md) is the opinion of a model, and its table says what it is o
 
 | It says | That is |
 |---|---|
-| Nothing newer | the core went by it when it recorded something of the run last. The work can have been changed since: the page does not look at it, and the core does before it goes on |
+| Nothing newer | the core went by it when it recorded something of the run last, also if it gave no answer. The work can have been changed since: the page does not look at it, and the core does before it goes on |
 | Outdated | the work, something that it depends on, or a later one of its kind took its place. It is history |
 | Not recorded whether it counts | there are two for the same commit with other inputs, and no event says which of them the core goes by |
-| Evidence is there | the files that were kept of it are there and are what they were. Only their digests are looked at |
+| Evidence is there | the files that were kept of it are there, are what they were by their digests, and say what the ledger says |
+| Evidence is there, but not of all checks | some checks left none, or it was not theirs any more when the core looked |
+| No evidence was kept | there was nothing to keep, for example because nobody saw it end |
 | Evidence is gone, or is not what it was | one of them is missing or was changed. The core makes such a result again before it goes on |
 | Evidence cannot be read now | this computer could not say |
 

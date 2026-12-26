@@ -28,9 +28,18 @@ test("a review begins, goes on and ends without a reload", async ({ page, reques
   await expect(page.locator("#live")).toHaveText("Live");
   const first = page.getByRole("table", { name: "Reviews" }).locator("tbody tr").first(), before = await page.locator("tbody tr").count();
   await page.evaluate(() => { window.mine = true; });
+  const hold = path.join(process.env.GREENLIGHT_CONTROL, "hold");
+  fs.writeFileSync(hold, "");  // it ends when somebody has seen that it goes on
   const run = await oneRun(request);
-  await expect(first).toContainText("Not ended", { timeout: 30_000 });
-  await expect(first).toContainText("not ended");  // and not 0 s
+  try {
+    await expect(first).toContainText("Not ended", { timeout: 30_000 });
+    await expect(first).toContainText("not ended");  // and not 0 s
+    await first.locator("summary").focus();
+    await page.waitForTimeout(16_000);  // it was drawn again meanwhile, and nobody lost their place
+    await expect(first.locator("summary")).toBeFocused();
+  } finally {
+    fs.rmSync(hold);
+  }
   await expect(first).toContainText("Passed", { timeout: 15_000 });
   await expect(page.locator("tbody tr")).toHaveCount(before + 1);
   await run.over();

@@ -1,5 +1,7 @@
 """C4: what was seen of an Issue and of a pull request on GitHub is written down with its time, and decides nothing (#89; docs/dashboard.md; docs/journal.md)."""
 import contextlib
+import pathlib
+import re
 import sqlite3
 
 from greenlight_core import journal, registry, sightings
@@ -102,9 +104,33 @@ class Seen(Host):
                 c.execute("UPDATE sightings SET (seq, project_id, kind, number, issue, state, checks, commit_id, seen_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE seq = 2", before)
         self.assertEqual(self.last()["pull", 40]["state"], "draft")
 
+    def test_rows_that_are_right_alone_and_wrong_together(self):
+        """seen() refuses to write them. Whoever wrote them did it without the core."""
+        for kind, number, issue, state, commit in (("pull", 40, 13, "open", HEAD), ("issue", 40, 40, "open", None)):
+            with self.subTest(kind):
+                self.seen(PULL)
+                self.sql("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, NULL, ?, ?)", self.ids["web"], kind, number, issue, state, commit, stamp(START))
+                with self.assertRaises(registry.InconsistentRecord):
+                    self.last()
+                self.sql("DROP TRIGGER IF EXISTS sightings_no_delete")
+                self.sql("DELETE FROM sightings")
+
+    def test_an_event_says_what_can_be_seen(self):
+        """What the Journal takes is what seen() can write, and no more."""
+        for payload in ({"number": 0, "state": "open"}, {"number": 40, "issue": 0, "state": "merged", "checks": None, "commit": HEAD}, {"number": 40, "issue": 40, "state": "merged", "checks": None, "commit": HEAD}, {"number": 40, "issue": 12, "state": "merged", "checks": None, "commit": None}, {"number": 12, "state": "merged"}):
+            with self.subTest(payload), self.store() as s, s.tx(), self.assertRaises(ValueError):
+                journal.append(s, "github.observed", payload, self.ids["web"], "sighting-9")
+
     def test_a_registry_from_before(self):
         self.sql("DROP TABLE sightings")
         self.assertEqual(self.last(), {})
+
+    def test_who_knows_it(self):
+        """Nothing that decides on a claim, a phase or a release."""
+        code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(sightings.__file__).parent.glob("*.py")}
+        self.assertEqual({n for n, text in code.items() if n != "sightings" and re.search(r"\bsightings\b", text)}, {"views", "journal", "registry"})
+        self.assertEqual(set(re.findall(r"\bsightings\.(\w+)\(", code["views"])), {"of", "looked"})
+        self.assertEqual({n for n, text in code.items() if "INTO sightings" in text}, {"sightings"})
 
     def test_it_decides_nothing(self):
         """A merged pull request ends no run and gives no phase."""

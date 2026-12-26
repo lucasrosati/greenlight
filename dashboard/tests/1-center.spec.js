@@ -129,6 +129,16 @@ test("the implementation and the reviews are counted apart", async ({ page, requ
   await expect(rows(page, "Runs").first()).toContainText(/unknown.*review: ≈ \$0\.12 \+ 1 unknown/s);
 });
 
+test("what a verification left out, and what nobody knows, breaks no page", async ({ page, request }) => {
+  const change = (v) => ({ ...v, status: "skip", counts: null, evidence: "part" });
+  await page.route("**/api/tickets*", async (route) => { const r = await route.fetch(), d = await r.json(); d.tickets = d.tickets.map((t) => (t.verification ? { ...t, verification: change(t.verification), pulls: t.pulls.map((p) => ({ ...p, commit_is: "unsure" })) } : t)); await route.fulfill({ response: r, json: d }); });
+  await page.route("**/api/runs/run_*", async (route) => { const r = await route.fetch(), d = await r.json(); await route.fulfill({ response: r, json: { ...d, verifications: d.verifications.map(change) } }); });
+  await go(page, "tickets?period=all");
+  await expect(row(page, "Tickets", 36)).toContainText(/it is not recorded whether its verification counts.*Left something out.*Not recorded whether it counts.*Evidence is there, but not of all checks/s);
+  await go(page, `runs/${await runOf(request, 36)}`);
+  await expect(page.getByRole("button", { name: "Verification 1: left something out" })).toBeVisible();
+});
+
 test("with a project chosen, nothing of another one is there", async ({ page }) => {
   const mine = demo().projects["docs-site"];
   for (const where of ["tickets", "runs", "reviews", "journal", "usage", "overview"]) {

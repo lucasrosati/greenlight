@@ -43,6 +43,11 @@ def seen(store, ref, what) -> dict:
         return of(store.db, project_id)[what["kind"], what["number"]]
 
 
+def looked(conn, project_id, since="", until="9") -> set:
+    """The Issues of a project that somebody looked at in that time, also if nothing was new."""
+    return {n for n, in conn.execute("SELECT DISTINCT issue FROM sightings WHERE project_id = ? AND seen_at >= ? AND seen_at < ?", (project_id, since, until))}
+
+
 def of(conn, project_id) -> dict:
     """{(kind, number): what was seen last, when (`seen_at`), and since when it looks like that (`since`)} of one project. Only if all of it adds up."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sightings'").fetchone():  # a registry from before there were any, for whoever only reads
@@ -50,8 +55,8 @@ def of(conn, project_id) -> dict:
     out = {}
     for *values, at in conn.execute("SELECT kind, number, issue, state, checks, commit_id, seen_at FROM sightings WHERE project_id = ? ORDER BY seq", (project_id,)):
         x = dict(zip(_KEYS, values))
-        if not _sound(x) or not isinstance(at, str) or not journal.TIME.fullmatch(at):
-            raise registry.InconsistentRecord("what was seen on GitHub does not add up")
         last = out.get((x["kind"], x["number"]))
+        if not _sound(x) or not journal.a_time(at) or last and last["issue"] != x["issue"] or ("pull" if x["kind"] == "issue" else "issue", x["number"]) in out:  # as seen() refuses them
+            raise registry.InconsistentRecord("what was seen on GitHub does not add up")
         out[x["kind"], x["number"]] = {**x, "seen_at": at, "since": last["since"] if last and all(last[k] == x[k] for k in _KEYS) else at}
     return out

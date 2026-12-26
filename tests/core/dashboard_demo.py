@@ -47,6 +47,7 @@ REVIEWER = """\
 #!/bin/bash
 receipt=$(sed -n 's/^The receipt is //p')
 [ ! -f "$HOME/slow" ] || sleep "$(cat "$HOME/slow")"
+while [ -f "$HOLD" ]; do sleep 0.1; done
 sed "s/RECEIPT/$receipt/" "$HOME/answer"
 """
 
@@ -62,7 +63,7 @@ MARKUP = found("medium", "<b>A title</b> that looks like markup", "code/a.txt", 
 
 class Demo(Runs):
     """The host of the tests, as a host that has a past."""
-    live, profile = False, "web-react"
+    live, profile, hold = False, "web-react", "/nonexistent"  # hold: a review waits while this file is there
     shows = {"AC1": ["site-builds"], "AC2": ["links-work"]}
 
     def runTest(self):
@@ -117,7 +118,7 @@ class Demo(Runs):
             real_supervise(h, run_id, job)
             if not self.live:
                 self.goes_on(h, run_id, self.minutes * 60)
-        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (providers, "reviewers", lambda: {p: providers.Worker(str(reviewer), {"HOME": str(self.desk), "PATH": "/usr/bin:/bin"}) for p in ("claude", "codex")})):
+        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (providers, "reviewers", lambda: {p: providers.Worker(str(reviewer), {"HOME": str(self.desk), "HOLD": str(self.hold), "PATH": "/usr/bin:/bin"}) for p in ("claude", "codex")})):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -321,11 +322,12 @@ def main():
     p.add_argument("--port", type=int, default=4781, help="4781 if not given: not the one of a real dashboard")
     p.add_argument("--runs", type=int, default=4, choices=range(0, 21), metavar="0..20", help="how many runs happen while you look; then nothing more does")
     p.add_argument("--seconds", type=int, default=12, choices=range(0, 61), metavar="0..60", help="how long each of their sessions takes")
-    p.add_argument("--control", type=pathlib.Path, help="for the browser tests: a directory where `ready.json` is written, and where a file `run` asks for one run")
+    p.add_argument("--control", type=pathlib.Path, help="for the browser tests: a directory where `ready.json` is written, where a file `run` asks for one run, and a file `hold` lets a review wait")
     a = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print("making three synthetic projects and nine days of their past (half a minute or so) ...", flush=True)
     demo, server, env = Demo(), None, None
+    demo.hold = a.control / "hold" if a.control else demo.hold
     try:
         demo.setUp()
         demo.past()

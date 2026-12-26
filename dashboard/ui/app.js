@@ -78,13 +78,14 @@ const stateOf = (r) => (r.state === "active" && r.late ? "late" : r.phase === "F
 const lampOf = (r) => { const [shape, words] = STATES[stateOf(r)]; return state(shape, words, stateOf(r) === "active"); };
 const PHASES = { READY: "Ready", CLAIMED: "Claimed", IMPLEMENTING: "Implementing", IMPLEMENTED: "Implemented", VERIFYING: "Verifying", REVIEWING: "Reviewing", BLOCKED: "Blocked", FAILED: "Failed" };
 const VERDICTS = { pass: ["done", "Passed"], fail: ["cross", "Failed"], inconclusive: ["late", "No answer"], open: ["on", "Not ended"] };
+const VERIFIED = { ...VERDICTS, skip: ["late", "Left something out"] };  // a verification can say that too
 const SEVERITIES = { critical: ["cross", "Critical"], high: ["cross", "High"], medium: ["late", "Medium"], low: ["dot", "Low"] };
 const ROLES = { implementation: "Implementation", review: "Review" };
 const ISSUES = { open: ["dot", "Open"], completed: ["done", "Completed"], "not planned": ["off", "Not planned"] };
 const PULLS = { draft: ["dot", "Draft"], open: ["on", "Open"], merged: ["done", "Merged"], closed: ["off", "Closed"] };
 const CHECKS = { pass: "checks passed", fail: "checks failed", pending: "checks not done yet" };
-const COMMIT_IS = { reviewed: "its commit was reviewed here", verified: "its commit was verified here", implemented: "nothing that counts was said of its commit", another: "its commit is not the one of the last run" };
-const EVIDENCE = { gone: ["cross", "Evidence is gone, or is not what it was"], unread: ["late", "Evidence cannot be read now"] };
+const COMMIT_IS = { reviewed: "its commit was reviewed here", verified: "its commit was verified here", unsure: "it is not recorded whether its verification counts", implemented: "nothing that counts was said of its commit", another: "its commit is not the one of the last run" };
+const EVIDENCE = { part: ["late", "Evidence is there, but not of all checks"], none: ["off", "No evidence was kept"], gone: ["cross", "Evidence is gone, or is not what it was"], unread: ["late", "Evidence cannot be read now"] };
 const SAYS = { pass: ["done", "passed"], fail: ["cross", "failed"], inconclusive: ["late", "gave no answer"], skip: ["late", "left something out"] };
 const RESULTS = { PASS: "done", FAIL: "cross", UNKNOWN: "late", SKIPPED: "late" };
 
@@ -97,7 +98,7 @@ const TELLS = {
   "checkpoint.written": (p) => [["IMPLEMENTED", "VERIFIED", "REVIEWED"].includes(p.classification) ? "flag" : "flagoff", `Checkpoint: ${p.classification.toLowerCase()}`],
   "lease.acquired": (p) => ["dot", p.resumed ? "Went on after an interruption" : "Took the lease of the repository"], "lease.released": () => ["dot", "Let go of the lease"], "lease.expired": (p) => ["pause", `Interrupted: ${p.why}`],
   "usage.observed": (p) => [p.review ? SAYS[p.status][0] : OUTCOMES[p.outcome][0], [p.review ? `Review ${p.review} ended. Tokens ` : `Attempt ${p.attempt} ended: ${OUTCOMES[p.outcome][1].toLowerCase()}. Tokens `, amount(one(p), "tokens"), ", cost ", amount(one(p), "cost")]],
-  "github.observed": (p) => p.found ? ["late", "An approval has ended"] : p.issue ? [PULLS[p.state][0], `Pull request #${p.number} for #${p.issue} was seen: ${p.state}${p.checks ? `, ${CHECKS[p.checks]}` : ""}`] : [ISSUES[p.state][0], `Issue #${p.number} was seen: ${p.state}`],
+  "github.observed": (p) => p.found ? ["late", "An approval has ended"] : "commit" in p ? [PULLS[p.state][0], `Pull request #${p.number} for #${p.issue} was seen: ${p.state}${p.checks ? `, ${CHECKS[p.checks]}` : ""}`] : [ISSUES[p.state][0], `Issue #${p.number} was seen: ${p.state}`],
   "gate.decision": (p) => p.gate === "review" ? [SAYS[p.status][0], `Review ${p.number} ${SAYS[p.status][1]}: ${p.critical + p.high} to settle before a merge, ${count(p.medium + p.low, "smaller finding")}`] : [SAYS[p.status][0], `${p.mode === "diagnosis" ? "Diagnosis" : "Verification"} ${p.number} ${SAYS[p.status][1]}: ${p.passed} of ${count(p.passed + p.failed + p.unknown + p.skipped, "criterion", "criteria")} met`],
 };
 const told = (e) => (e.event ? TELLS[e.event.type](e.event.payload) : ["cross", `Event ${e.event_id} is damaged, and is not shown`]);
@@ -153,7 +154,7 @@ function filters(...which) {
     period: () => [pick("Period", "period", PERIODS, q.period || "30d"), q.period === "custom" ? ["from", "to"].map((n) => field(n === "from" ? "From" : "To", n, h("input", { type: "date", value: q[n], id: `f-${n}`, onchange: (e) => change({ [n]: e.target.value }) }))) : null],
     state: () => pick("State", "state", { "": "Any state", active: "At work", interrupted: "Interrupted", blocked: "Blocked", finished: "Finished", abandoned: "Abandoned" }, q.state),
     lifecycle: () => pick("State", "lifecycle", { "": "Any state", REGISTERED: "Registered", BLOCKED: "Blocked" }, q.lifecycle),
-    ticket: () => field("Ticket", "ticket", h("input", { type: "text", inputmode: "numeric", maxlength: 10, size: 6, placeholder: "#", autocomplete: "off", id: "f-ticket", value: q.ticket, onchange: (e) => change({ ticket: e.target.value.replace(/\D/g, "").replace(/^0+/, "") }) })),
+    ticket: () => field("Ticket", "ticket", h("input", { type: "text", inputmode: "numeric", maxlength: 17, size: 6, placeholder: "#", autocomplete: "off", id: "f-ticket", value: q.ticket, onchange: (e) => change({ ticket: e.target.value.replace(/\D/g, "").replace(/^0+/, "") }) })),
     any: () => pick("State", "state", { "": "Any state", active: "At work", interrupted: "Interrupted", blocked: "Blocked", finished: "Finished", abandoned: "Abandoned", none: "No run yet" }, q.state),
     verdict: () => pick("State", "verdict", { "": "Any verdict", ...Object.fromEntries(Object.entries(VERDICTS).map(([k, [, words]]) => [k, words])) }, q.verdict),
     role: () => pick("For", "role", { "": "Both", ...ROLES }, q.role),
@@ -256,13 +257,13 @@ const pages = {
 
   async tickets() {
     const d = await ask("tickets", { project: here.q.project, ticket: here.q.ticket, state: here.q.state, provider: here.q.provider, ...period(), skip: here.q.skip, limit: 50 });
-    const since = (t, at) => h("span", { class: "under" }, "seen ", time(at), t.seen_before ? ", and something happened since" : "");
+    const since = (x) => h("span", { class: "under" }, "seen ", time(x.seen_at), x.before ? ", and something happened since" : "");
     const pull = (t) => (t.pulls === null ? h("span", { class: "bad" }, "damaged") : !t.pulls.length ? h("span", { class: "muted" }, t.seen ? "none was seen" : "nobody looked") : h("ul", { class: "proof" }, t.pulls.map((p) => h("li", null, state(PULLS[p.state][0], `#${p.number} ${PULLS[p.state][1].toLowerCase()}`),
-      h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(t, p.seen_at)))));
+      h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(p)))));
     return [d, [head("Tickets", "Each Issue that there is work for, or that was seen on GitHub: with its pull requests, and what its last run says."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),
-      d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t, t.seen.seen_at)] : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
+      d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t.seen)] : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
         ["Last run", (t) => (t.run ? [h("a", { href: link("runs", {}, t.run.run_id) }, STATES[stateOf(t.run)][1]), h("span", { class: "under" }, `${t.run.phase ? PHASES[t.run.phase].toLowerCase() : "no phase"}, ${count(t.runs, "run")}`)] : h("span", { class: "muted" }, "none"))],
-        ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [state(...VERDICTS[t.verification.status || "open"]), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
+        ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [state(...VERIFIED[t.verification.status || "open"]), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
         ["Review", (t) => (t.review_damaged ? h("span", { class: "bad" }, "damaged") : t.review ? [state(...VERDICTS[t.review.status || "open"]), h("span", { class: "under" }, `${PROVIDERS[t.review.provider]}, ${t.review.found ? count(Object.values(t.review.found).reduce((a, b) => a + b, 0), "finding") : "nothing yet"}`), proof(t.review)] : h("span", { class: "muted" }, "none"))],
         ["Last change", (t) => time(t.changed_at || null)]], d.tickets, () => ({ class: "go" }))) : empty("No ticket is like that", h("p", null, "Try a longer period, or clear the filters. No command of Greenlight takes work or looks at GitHub for this page yet, so a real computer has none.")),
       h("p", { class: "muted" }, "What is said of GitHub is what was seen, and when. Nothing here asks GitHub, and nothing is decided by it."), pagesOf(d, "tickets", "skip")]];
@@ -379,8 +380,8 @@ function track(r) {
   for (let i = 1; i < places.length; i++) places[i] = Math.max(places[i], places[i - 1] + apart);
   for (let i = places.length - 1, most = 100; i >= 0; i--, most = places[i + 1] - apart) places[i] = Math.min(places[i], most);
   const bar = (kind, a, b, words) => tip(h("button", { type: "button", class: `bar ${kind}`, "--from": at(a), "--to": at(b || last), "aria-label": words.replaceAll("\n", ", ") }), words);
-  const KIND = { done: "done", interrupted: "cut" }, SAID = { pass: "done", fail: "fail", inconclusive: "cut" };
-  const lane = (name, all, more) => [h("span", null, name), h("div", { class: "lane" }, (all || []).map((x) => bar(x.status ? SAID[x.status] : "open", x.started_at, x.recorded_at, `${name} ${x.number}: ${VERDICTS[x.status || "open"][1].toLowerCase()}${x.counts === false ? ", outdated" : ""}${more(x)}`)))];
+  const KIND = { done: "done", interrupted: "cut" }, SAID = { pass: "done", fail: "fail", inconclusive: "cut", skip: "cut" };
+  const lane = (name, all, more) => [h("span", null, name), h("div", { class: "lane" }, (all || []).map((x) => bar(x.status ? SAID[x.status] : "open", x.started_at, x.recorded_at, `${name} ${x.number}: ${VERIFIED[x.status || "open"][1].toLowerCase()}${x.counts === false ? ", outdated" : ""}${more(x)}`)))];
   return h("div", { class: "track" },
     h("span", null, "At work"), h("div", { class: "lane" }, held.map(([a, b]) => bar("held", a, b, `A process held the lease\n${clock.format(new Date(a))}${b ? ` to ${clock.format(new Date(b))}` : ", until now"}`))),
     h("span", null, "Implementation"), h("div", { class: "lane" }, r.sessions.map((a) => bar(a.outcome ? KIND[a.outcome] || "fail" : "open", a.started_at, a.recorded_at, `Attempt ${a.number}: ${a.outcome ? OUTCOMES[a.outcome][1].toLowerCase() : "not ended"}\n${PROVIDERS[a.provider]}, ${a.duration_ms === null || a.duration_ms === undefined ? "nobody saw how long" : lasted(a.duration_ms)}`))),
@@ -409,7 +410,9 @@ async function projectNames() {
 
 // whoever uses the keyboard is where they were after the page was drawn again
 function focused() {
-  const x = document.activeElement, name = x && x !== document.body && ["id", "href", "aria-label"].find((n) => x.getAttribute(n));
+  const x = document.activeElement, part = x && x.tagName === "SUMMARY" && x.parentElement.dataset.k;
+  if (part) return () => { const y = document.querySelector(`details[data-k="${CSS.escape(part)}"] > summary`); if (y && y !== document.activeElement) y.focus({ preventScroll: true }); return Boolean(y); };
+  const name = x && x !== document.body && ["id", "href", "aria-label"].find((n) => x.getAttribute(n));
   if (!name) return () => false;
   const alike = () => [...document.querySelectorAll(`${x.tagName}[${name}="${CSS.escape(x.getAttribute(name))}"]`)], nth = alike().indexOf(x);
   return () => { const y = alike()[nth]; if (y && y !== document.activeElement) y.focus({ preventScroll: true }); return Boolean(y); };
