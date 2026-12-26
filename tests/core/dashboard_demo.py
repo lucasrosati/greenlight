@@ -45,6 +45,7 @@ def says_codex(tokens, out):
 class Demo(Runs):
     """The host of the tests, as a host that has a past."""
     live, profile = False, "web-react"
+    shows = {"AC1": ["site-builds"], "AC2": ["links-work"]}
 
     def runTest(self):
         """It is no test: only what a test has around it is used."""
