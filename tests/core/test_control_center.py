@@ -106,7 +106,7 @@ class Reviews(Center):
         with self.verified() as (h, run_id, _, _):
             self.review(h, run_id)
         whole = self.saved()
-        for what, statement in {"its verdict": "UPDATE review_ends SET status = 'fail'", "its time": "UPDATE reviews SET started_at = 'canary'", "the end of it": "UPDATE review_ends SET recorded_at = 'canary'", "a budget": "UPDATE reviews SET tokens = 'canary'", "what was asked": "UPDATE reviews SET asked_json = '[\"canary\"]'",
+        for what, statement in {"its verdict": "UPDATE review_ends SET status = 'fail'", "its time": "UPDATE reviews SET started_at = 'canary'", "the end of it": "UPDATE review_ends SET recorded_at = 'canary'", "a budget": "UPDATE reviews SET tokens = 'canary'", "what was asked": "UPDATE reviews SET asked_json = '[\"canary\"]'", "a text of it": "UPDATE reviews SET asked_json = json_set(asked_json, '$.text', 'canary')",
                                 "what it used": "UPDATE review_ends SET result_json = json_set(result_json, '$.usage.model', 'canary')", "how long": "UPDATE review_ends SET result_json = json_set(result_json, '$.duration_ms', -1)", "a manifest": "UPDATE reviews SET manifest_json = '{}'", "no text": "UPDATE review_ends SET result_json = CAST(X'FF' AS TEXT)"}.items():
             with self.subTest(what):
                 self.restore(whole)

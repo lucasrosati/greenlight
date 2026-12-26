@@ -91,7 +91,7 @@ class Seen(Host):
     def test_what_does_not_add_up(self):
         self.seen(ISSUE)
         self.seen(PULL)
-        for change in ("state = 'canary'", "commit_id = 'canary'", "checks = 'canary'", "seen_at = 'canary'", "issue = 'canary'", "number = -1", "kind = 'canary'", "state = CAST(X'FF' AS TEXT)"):
+        for change in ("state = 'canary'", "commit_id = 'canary'", "checks = 'canary'", "seen_at = 'canary'", "issue = 'canary'", "issue = 40", "number = -1", "kind = 'canary'", "state = CAST(X'FF' AS TEXT)"):
             with self.subTest(change), contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
                 c.execute("DROP TRIGGER IF EXISTS sightings_no_update")
                 c.execute("PRAGMA ignore_check_constraints = ON")
