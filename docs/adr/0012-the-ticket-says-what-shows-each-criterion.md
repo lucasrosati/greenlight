@@ -1,6 +1,6 @@
 # ADR-0012: The ticket says which check shows which criterion, and its approval names that
 
-- Status: Proposed 2026-12-26 (#68), as the owner decided after #66. It is accepted when its PR is merged by the owner
+- Status: Accepted (2026-12-26, owner's decision on #76, before its merge)
 - Spec: [§7](../spec/v1.md#issues-that-are-tickets), [§12.1](../spec/v1.md#121-verification), revision 8
 - Builds on [ADR-0008](0008-ticket-approval.md) (the form of a ticket and its approval) and [ADR-0011](0011-verification-is-of-a-commit-and-by-approved-commands.md) (verification)
 
@@ -15,6 +15,7 @@ ADR-0011 decided that a criterion which nothing shows is `UNKNOWN`, and left ope
 3. **It names checks and brings none.** A check that the configuration of the project does not have is refused before work is taken. What a check runs is approved with the project, and only there.
 4. **The claim records it**, in its own transaction, and a verification reads it there. The manifest names it, and the approval that it came from.
 5. **`none` is allowed, and it is not a success.** Such a criterion is `UNKNOWN`, and a verification of that ticket does not pass.
+6. **No opinion of a model turns an `UNKNOWN` into `PASS`** (owner's decision, 2026-12-26), of such a criterion or of any other. The reviewer (C3) has a gate of its own, and what it says stays there.
 
 ## Consequences
 

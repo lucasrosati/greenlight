@@ -40,14 +40,42 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 For all of them: what Greenlight ended is `UNKNOWN`, because that can be why something failed. Its time was over, it printed more than 8 MiB, or the disk was getting full. So is what could not be started, what something else ended, and what nobody saw end. Only a report that shows a failure counts also when something else ended the program.
 
-**What a report says** counts only if the program ended without Greenlight. It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
+### Reports of tests
 
-| Says it | Of a test, or of a suite |
+What a report says counts only if the program ended without Greenlight. It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none.
+
+**The format** is this, and nothing else is guessed:
+
+| Where | What can be in it |
 |---|---|
-| failed | `<failure>`, `<error>`; `failures` or `errors` above 0; `status` or `result` is `fail`, `failed`, `failure` or `error` |
-| skipped | `<skipped>`; `skipped`, `skip` or `disabled` above 0; `status` or `result` is `notrun`, `disabled`, `suppressed`, `skipped`, `skip`, `ignored` or `pending` |
-| tried again | `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`; `flakes` above 0 |
-| nothing that can be gone by | `status` or `result` is another word than these and than `run`, `completed`, `passed`, `pass`, `success` or `ok`; a count that is no number; more `tests` than there are; an element with a prefix, but for a failure; XML that ends or breaks in the middle |
+| the document | one `<testsuites>` or one `<testsuite>` |
+| a suite (both names mean the same) | suites, `<testcase>`, results, and what is besides |
+| `<testcase>` | results, and what is besides |
+| results | `<failure>`, `<error>`, `<skipped>`, `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`, with anything in them |
+| besides | `<properties>`, `<system-out>`, `<system-err>`. They say nothing about a result, and it does not matter what is in them |
+
+**Any other element directly in a suite or in a test makes the report `UNKNOWN`**, because it can be a result: PHPUnit has written `<warning>`, for example. So does a test or a suite where the format has none, and an element with a prefix.
+Of the attributes only the ones below are read. Another one (`name`, `time`, `file`, `assertions`) changes nothing.
+
+**A test passed only if nothing in it or about it says otherwise:**
+
+| Says it | In a test, or in a suite |
+|---|---|
+| failed | `<failure>`, `<error>`; `status` or `result` is `fail`, `failed`, `failure` or `error`; of a suite `failures` or `errors` above 0 |
+| skipped | `<skipped>`; `status` or `result` is `notrun`, `disabled`, `suppressed`, `skipped`, `skip`, `ignored` or `pending`; of a suite `skipped`, `skip` or `disabled` above 0 |
+| tried again | `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`; of a suite `flakes` above 0 |
+| nothing that can be gone by | `status` or `result` is another word than these and than `run`, `completed`, `passed`, `pass`, `success` or `ok`; a count that is no number; `tests` that does not agree, as below; an element that is not known; XML that ends or breaks in the middle |
+
+Upper and lower case are the same in these words, and not in the names of elements.
+
+**How many tests a suite says that it has**, in `tests`:
+
+- **None said** is no contradiction. The tests that are there count.
+- **A number** has to agree with what is there, also `0`, and also when it is too small. Suites can be in suites, and programs count them in two ways. For each suite one of them has to give the number:
+  1. all tests in it, at any depth. So do PHPUnit, and every program whose suites have no suites in them, where both ways are the same: pytest, jest-junit, Vitest, Playwright, Mocha, GoogleTest, Surefire;
+  2. what is directly in it, where a suite that has tests counts as one. So does the test runner of Node.
+- If neither does, the report is `UNKNOWN`. That is so for Catch2, which writes there how many assertions it made, and for Mocha when it leaves out the pending ones (`includePending` brings them in). Use the adapter `command` for a program like that.
+- The other counts are not compared with what is there. One above 0 can make the result worse, and none makes it better.
 
 **A failure that was seen is not lost to anything else that is wrong**, also if the rest of the report cannot be read, unless Greenlight ended the program: what gives no answer can be asked again, and so a real failure could pass at the next try.
 
@@ -83,7 +111,8 @@ The ticket says it, in its section `Verification`, with one line for each criter
 4. **Used:** it is in the manifest, with the hash of the approval. A verification asks for the approvals of the claim again right before it.
 
 - **An Issue names checks and brings none.** What `unit` runs is in the configuration, which is approved with the project.
-- `none` is an answer too: no check shows this, and somebody has to look. The criterion is `UNKNOWN`, so no verification of that ticket passes, and nothing says `VERIFIED` of it. Whether the reviewer (C3) can close that is not decided.
+- `none` is an answer too: no check shows this, and somebody has to look. The criterion is `UNKNOWN`, so no verification of that ticket passes, and nothing says `VERIFIED` of it.
+- **No opinion of a model closes that**, by decision of the owner. The reviewer (C3) can say what it thinks of an `UNKNOWN`, in its own gate. Here it stays `UNKNOWN`.
 - A run that was claimed before tickets said this has no mapping, and all of its criteria are `UNKNOWN`.
 - **That a check shows a criterion is what the approver says.** Greenlight does not compare the two texts, and does not know which test inside of a check is about it.
 
@@ -185,7 +214,7 @@ Both come after a verification, and never in its place. What they can go by:
 | What it is of | `verification.of(db, run_id)`: the manifest, the matrix and the evidence of each. `manifest_hash` names all inputs at once: an eval result that names it, and the hashes of its own inputs (suite, dataset, model, prompt, grader), is of exactly that commit |
 | Its own evidence | the same store and the same rule: by SHA-256, with size and commit, for each project and run on its own, read again when somebody goes by it |
 | Its own gate | `gates.eval` and `gates.review` of the checkpoint and `gate.decision` of the Journal exist in v1. Each has its own status, and none changes the one of `verification` |
-| What it cannot do | turn `fail`, `inconclusive` or `skip` into `pass`, add a criterion that it met, or be an adapter: those are read by rules, and an opinion of a model is none |
+| What it cannot do | turn `fail`, `inconclusive` or `skip` into `pass`, or a criterion that is `UNKNOWN`, `FAIL` or `SKIPPED` into `PASS`; add a criterion that it met, or be an adapter: those are read by rules, and an opinion of a model is none |
 
 An eval that is deterministic, for example a program with a threshold, can be a check with the adapter `command` today. One that asks a model is a gate of its own.
 
@@ -194,6 +223,7 @@ An eval that is deterministic, for example a program with a threshold, can be a 
 - A copy that takes longer to make than a lease lasts (120 s) gives no answer: the holder was late. No attempt can begin in a worktree that takes as long to look at either ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)).
 - A copy is no sandbox. A check can read whatever this account can, also through a link that is in the commit.
 - **The result is as good as the checks.** A worker writes the tests too, and a test can say anything. What it can do is bounded, what it says is not: that is what the reviewer and a person are for.
+- What shows each criterion is compared with the signed approval before work is taken, and not again when a verification starts. That has to come before the first real run (#79).
 - Whoever can write in the database and in the evidence can write a verification that adds up. That is #47 again. It would still give no approval, and nothing goes on because of it.
 - A program is compared by its own file. A script that starts another program, or one that loads libraries, can change without that file. The environment is given by the host, and what is in its directories (a cache in `HOME`) is not compared.
 - No file can be locked against other programs of this user. What is changed in the moment between the last look and the record is found by whoever goes by it next, who looks again ([ADR-0010](adr/0010-history-phase-and-end-are-three-things.md)).

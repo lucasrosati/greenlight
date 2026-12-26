@@ -156,7 +156,7 @@ class Read(unittest.TestCase):
                 ("all pass", junit(3), 0, PASS), ("one failed", junit(3, 1), 1, FAIL), ("one failed, and it ends with 0", junit(3, 1), 0, FAIL), ("an error", junit(1, inside="<testcase><error/></testcase>"), 1, FAIL),
                 ("one was skipped", junit(3, 0, 1), 0, SKIPPED), ("all were skipped", junit(0, 0, 2), 0, SKIPPED), ("one failed and one was skipped", junit(1, 1, 1), 1, FAIL),
                 ("no test", junit(), 0, UNKNOWN), ("it ends with 1, and no test failed", junit(3), 1, UNKNOWN), ("it was ended", junit(3), -9, UNKNOWN), ("only the suite says that one failed", junit(3, failures=1), 0, FAIL),
-                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("all of it does", "<testsuites tests='2'><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one does, and another one says less", "<testsuites><testsuite tests='2'><testcase/></testsuite><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
+                ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("all of it does", "<testsuites tests='2'><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one does, and another one says less", "<testsuites><testsuite tests='2'><testcase/></testsuite><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one says less than it shows", junit(3, tests="2"), 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
                 ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), *(("one passed only when it was tried again", junit(2, inside=f"<testcase><{how}/></testcase>"), 0, UNKNOWN) for how in ("flakyFailure", "flakyError", "rerunFailure", "rerunError")),
                 ("one suite", "<testsuite><testcase/></testsuite>", 0, PASS), ("suites in suites", "<testsuites><testsuite><testsuite><testcase><failure/></testcase></testsuite></testsuite></testsuites>", 0, FAIL)):
             with self.subTest(what):
@@ -178,6 +178,59 @@ class Read(unittest.TestCase):
                 ("words that are none of these", junit(3, inside="<properties><property name='failure' value='error'/></properties><system-out>&lt;failure/&gt;<![CDATA[<failure/>]]></system-out>"), PASS)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", 0, report_xml=text), result)
+
+    def test_how_many_tests_a_suite_says_that_it_has(self):
+        """None said is no contradiction. A number has to be one of the two that programs write: all tests in it, or what is directly in it, where a suite counts as one."""
+        def suite(n, *inside, tag="testsuite"):
+            return f"<{tag}{'' if n is None else f' tests={chr(39)}{n}{chr(39)}'}>{''.join(inside)}</{tag}>"
+        one = "<testcase/>"
+        three = suite(None, one, one, one)
+        for what, text, result in (
+                ("nothing", suite(None, one, one), PASS), ("as many", suite(2, one, one), PASS), ("more", suite(3, one, one), UNKNOWN), ("fewer", suite(1, one, one), UNKNOWN), ("none, and there are some", suite(0, one), UNKNOWN), ("none, and there is none", suite(None, suite(0), suite(1, one)), PASS),
+                ("all in it, as PHPUnit", suite(4, one, suite(3, one, one, one)), PASS), ("what is directly in it, as Node", suite(2, one, suite(3, one, one, one)), PASS), ("only its own tests", suite(1, one, suite(3, one, one, one)), UNKNOWN), ("neither", suite(3, one, suite(3, one, one, one)), UNKNOWN), ("fewer than any", suite(0, three), UNKNOWN),
+                ("three deep, all", suite(4, suite(4, one, three)), PASS), ("three deep, directly", suite(1, suite(2, one, three)), PASS), ("three deep, one of each", suite(4, suite(2, one, three)), PASS), ("only the inner one is wrong", suite(4, suite(4, one, suite(2, one, one, one))), UNKNOWN), ("only the outer one is wrong", suite(5, suite(4, one, three)), UNKNOWN),
+                ("an empty suite is nothing in it", suite(2, one, suite(None)), UNKNOWN), ("the same, and it is not counted", suite(1, one, suite(0)), PASS),
+                ("all suites together", suite(4, three, suite(1, one), tag="testsuites"), PASS), ("how many suites there are", suite(2, three, suite(1, one), tag="testsuites"), PASS), ("too few, of all together", suite(3, three, suite(1, one), tag="testsuites"), UNKNOWN), ("tests that are in no suite, as Node", suite(None, one, three, tag="testsuites"), PASS),
+                ("a wrong number, and one failed", suite(1, one, "<testcase><failure/></testcase>"), FAIL), ("a wrong number, and one was skipped", suite(1, one, "<testcase><skipped/></testcase>"), UNKNOWN)):
+            with self.subTest(what):
+                self.assertEqual(self.of("tests", 0, report_xml=text), result)
+
+    def test_what_nobody_knows_is_no_success(self):
+        """An element that the format does not have can be a result. What it does have besides results says nothing, whatever is in it."""
+        ok, of_suite, of_test = "<testcase/>", lambda x: f"<testsuites><testsuite><testcase/>{x}</testsuite></testsuites>", lambda x: f"<testsuite><testcase/><testcase>{x}</testcase></testsuite>"
+        for where in (of_suite, of_test, lambda x: f"<testsuites><testsuite><testcase/></testsuite>{x}</testsuites>"):
+            for inside, result in (
+                    *((f"<{tag}/>", UNKNOWN) for tag in ("warning", "risky", "incomplete", "inconclusive", "aborted", "ignored", "Failure", "FAILED", "result", "rerun", "property", "stackTrace")),
+                    ("<warning/><failure/>", FAIL), ("<unknown><failure/></unknown>", FAIL), ("<unknown><skipped/></unknown>", UNKNOWN), ("<unknown>text</unknown><skipped/>", UNKNOWN),
+                    ("<properties/>", PASS), ("<properties><property name='result' value='failed'/><property name='x'>text</property></properties>", PASS), ("<system-out/><system-err>FAILED</system-err>", PASS), ("<properties><step name='1'><x:y/></step></properties><system-out><b>bold</b></system-out>", PASS),
+                    ("<skipped><message>why</message></skipped>", SKIPPED), ("<flakyFailure><stackTrace>x</stackTrace><system-out/></flakyFailure>", UNKNOWN),
+                    ("<system-out><testcase/></system-out>", UNKNOWN), ("<properties><testsuite tests='1'><testcase/></testsuite></properties>", UNKNOWN), ("<system-out><failure/></system-out>", FAIL)):
+                with self.subTest(where("…"), inside=inside):
+                    self.assertEqual(self.of("tests", 0, report_xml=where(inside)), result)
+        for text in (of_test(ok), of_test(f"<testsuite>{ok}</testsuite>")):  # a test in a test
+            self.assertEqual(self.of("tests", 0, report_xml=text), UNKNOWN)
+
+    def test_a_suite_says_it_of_itself_too(self):
+        """By the same two words as a test."""
+        for tag in ("testsuite", "testsuites"):
+            for name in ("status", "result"):
+                for word, result in (("passed", PASS), ("run", PASS), ("Failed", FAIL), ("error", FAIL), ("skipped", SKIPPED), ("notrun", SKIPPED), ("aborted", UNKNOWN), ("", UNKNOWN)):
+                    with self.subTest(tag, name=name, word=word):
+                        self.assertEqual(self.of("tests", 0, report_xml=f"<{tag} {name}='{word}'><testsuite><testcase status='run'/></testsuite></{tag}>"), result)
+
+    def test_reports_as_programs_write_them(self):
+        """Made by hand in the form that the source of each has: what it writes when all is well, and nothing that this does not know."""
+        for who, text in {
+                "pytest": "<testsuites name='pytest tests'><testsuite name='pytest' errors='0' failures='0' skipped='0' tests='2' time='0.1' timestamp='x' hostname='h'><properties><property name='a' value='b'/></properties><testcase classname='t' name='a' time='0.1'><properties><property name='a' value='b'/></properties><system-out>x</system-out></testcase><testcase classname='t' name='b' time='0.1'/></testsuite></testsuites>",
+                "jest-junit, Vitest and Playwright": "<testsuites name='x' tests='3' failures='0' errors='0' time='1'><testsuite name='a' tests='2' failures='0' errors='0' skipped='0' time='1'><testcase classname='a' name='1' time='1'/><testcase classname='a' name='2' time='1'><system-out/><system-err/></testcase></testsuite><testsuite name='b' tests='1' failures='0' skipped='0'><testcase name='3'/></testsuite></testsuites>",
+                "Mocha": "<testsuites name='Mocha Tests' time='0.0' tests='1' failures='0'><testsuite name='Root Suite' timestamp='x' tests='0' time='0.0' failures='0'></testsuite><testsuite name='a' timestamp='x' tests='1' file='a.js' time='0.0' failures='0'><testcase name='a' time='0.0' classname='b'/></testsuite></testsuites>",
+                "Node": "<testsuites><testsuite name='outer' time='0.1' disabled='0' errors='0' tests='2' failures='0' skipped='0' hostname='h'><testcase name='a' time='0.0' classname='test' file='a.js'/><testsuite name='inner' time='0.1' disabled='0' errors='0' tests='3' failures='0' skipped='0' hostname='h'><testcase name='b'/><testcase name='c'/><testcase name='d'/></testsuite></testsuite><!-- tests 4 --><testcase name='e' time='0.0' classname='test'/></testsuites>",
+                "PHPUnit": "<testsuites><testsuite name='' tests='3' assertions='5' errors='0' warnings='0' failures='0' skipped='0' time='0.1'><testsuite name='A' file='A.php' tests='3' assertions='5' errors='0' warnings='0' failures='0' skipped='0' time='0.1'><testcase name='a' class='A' assertions='1'/><testsuite name='A::b' tests='2' assertions='4' errors='0' warnings='0' failures='0' skipped='0'><testcase name='b with data set 0'/><testcase name='b with data set 1'><system-out>x</system-out></testcase></testsuite></testsuite></testsuite></testsuites>",
+                "GoogleTest": "<testsuites tests='2' failures='0' disabled='0' errors='0' time='0.' timestamp='x' name='AllTests'><testsuite name='A' tests='2' failures='0' disabled='0' skipped='0' errors='0' time='0.' timestamp='x'><properties><property name='k' value='v'/></properties><testcase name='a' file='a.cc' line='1' status='run' result='completed' time='0.' timestamp='x' classname='A'/><testcase name='b' status='run' result='completed' classname='A'><properties><property name='k' value='v'/></properties></testcase></testsuite></testsuites>",
+                "Surefire": "<testsuite xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='x.xsd' version='3.0' name='A' time='0.1' tests='1' errors='0' skipped='0' failures='0'><properties><property name='java.version' value='21'/></properties><testcase name='a' classname='A' time='0.1'><system-out><![CDATA[x]]></system-out></testcase></testsuite>"}.items():
+            with self.subTest(who):
+                self.assertEqual(self.of("tests", 0, report_xml=text), PASS)
+        self.assertEqual(self.of("tests", 0, report_xml="<testsuites><testsuite name='x' errors='0' failures='0' skipped='0' tests='5'><testcase name='a' status='run'/><testcase name='b' status='run'/></testsuite></testsuites>"), UNKNOWN)  # Catch2 writes how many assertions there were
 
     def test_a_failure_that_was_seen_is_not_lost(self):
         """What gives no answer can be asked again. So a failure that is taken for that could pass at the next try."""
@@ -208,7 +261,7 @@ class Read(unittest.TestCase):
         """It is read by the core itself, and nobody would end that."""
         began = time.monotonic()
         self.assertEqual(self.of("tests", 0, report_xml="<testsuites>" + "<testsuite tests='1'><testcase name='a'/></testsuite>" * 100_000 + "</testsuites>"), PASS)
-        self.assertEqual(self.of("tests", 0, report_xml="<testsuite tests='1'>" * 100_000 + "<testcase/>" * 100_000 + "</testsuite>" * 100_000), PASS)
+        self.assertEqual(self.of("tests", 0, report_xml="<testsuite tests='1'>" * 100_000 + "<testsuite tests='100000'>" + "<testcase/>" * 100_000 + "</testsuite>" * 100_001), PASS)
         self.assertEqual(self.of("tests", 0, report_xml=f"<testsuite xmlns:p='{'u' * 500_000}'>" + "<testcase p:x='1'/>" * 100_000 + "</testsuite>"), PASS)  # a long name is not made longer by using it
         self.assertLess(time.monotonic() - began, 30)
 

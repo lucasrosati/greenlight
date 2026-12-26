@@ -48,52 +48,65 @@ _INSIDE = {"failure": "failed", "error": "failed", "skipped": "skipped", **dict.
 _NUMBERS = {"failures": "failed", "errors": "failed", "skipped": "skipped", "skip": "skipped", "disabled": "skipped", "flakes": "again"}  # what a number of a suite says, if there are any
 _WORDS = {**dict.fromkeys(("run", "completed", "passed", "pass", "success", "ok"), "passed"), **dict.fromkeys(("fail", "failed", "failure", "error"), "failed"),  # what `status` and `result` of a test say, as some programs have them
           **dict.fromkeys(("notrun", "disabled", "suppressed", "skipped", "skip", "ignored", "pending"), "skipped")}
+_BESIDES = ("properties", "system-out", "system-err")  # what a report has besides results: whatever is in one of them is its own matter
+_HAS = {"suite": {*_SUITES, "testcase", *_INSIDE, *_BESIDES}, "test": {*_INSIDE, *_BESIDES}}  # what can be directly in a suite and in a test. Anything else could be a result that is not known here
 
 
 def _counted(data) -> tuple[dict, set]:
     """({passed, failed, skipped: how many tests}, all that anything in the report says). A test passed only if nothing in it or about it says something else.
 
-    "unclear" is said too if not all of the report can be read, or it contradicts itself. What was read of it until then was said nevertheless.
+    "unclear" is said too if not all of the report can be read or is known here, or it contradicts itself. What was read of it until then was said nevertheless.
     """
-    of, said, suites, tests = {k: 0 for k in ("passed", "failed", "skipped")}, set(), [], []
+    of, said, path, suites, tests = {k: 0 for k in ("passed", "failed", "skipped")}, set(), [], [], []
 
     def none(*_):
         raise ValueError("it defines names of its own")
 
     def begins(tag, its):
-        if tag != (tag := tag.rpartition(":")[2]):
-            said.add("unclear")  # no program writes a prefix. What has one is never good, and a failure all the same
-        if not suites and tag not in _SUITES:
+        within = path[-1] if path else None
+        odd = tag != (tag := tag.rpartition(":")[2])  # no program writes a prefix. What has one is never good, and a failure all the same
+        kind = "suite" if tag in _SUITES else "test" if tag == "testcase" else "other"
+        if not within and kind != "suite":
             raise ValueError("another document")
-        if tag in _SUITES:
-            suites.append([0, 0])  # how many tests it says that it has, and how many there are in it
+        known = kind == "other" if within == "other" else not odd and (not within or tag in _HAS[within])
+        if not known:
+            said.add("unclear")
+        path.append(kind)
+        words = {_WORDS.get(its[k].lower(), "unclear") for k in ("status", "result") if k in its}
+        if kind == "suite":
+            said.update(words)
+            suites.append([None, 0, 0])  # how many tests it says that it has, how many things with tests are directly in it, and how many tests at any depth
             for k in ("tests", *_NUMBERS):
-                n = re.fullmatch(r"\s*\+?([0-9]{1,9})\s*", its.get(k, "0"))
+                if k not in its:
+                    continue
+                n = re.fullmatch(r"\s*\+?([0-9]{1,9})\s*", its[k])
                 if not n:
                     said.add("unclear")
                 elif k == "tests":
                     suites[-1][0] = int(n[1])
                 elif int(n[1]):
                     said.add(_NUMBERS[k])
-        elif tag == "testcase":
-            tests.append({_WORDS.get(its[k].lower(), "unclear") for k in ("status", "result") if k in its})
+        elif kind == "test":
+            tests.append(words)
         elif tag in _INSIDE:
             (tests[-1] if tests else said).add(_INSIDE[tag])
 
-    def ends(tag):
-        tag = tag.rpartition(":")[2]
-        if tag == "testcase":
+    def ends(_):
+        kind = path.pop()
+        if kind == "test":
             its = tests.pop()
             if how := next((k for k in ("failed", "skipped") if k in its), None if its - {"passed"} else "passed"):
                 of[how] += 1
             said.update(its)
             suites[-1][1] += 1
-        elif tag in _SUITES:
-            says, there = suites.pop()
-            if says > there:
+            suites[-1][2] += 1
+        elif kind == "suite":
+            says, directly, there = suites.pop()
+            if says not in (None, directly, there):  # programs count in one of these two ways (docs/verification.md)
                 said.add("unclear")
             if suites:
-                suites[-1][1] += there
+                suites[-1][1] += there > 0
+                suites[-1][2] += there
     parser = expat.ParserCreate()
     parser.StartElementHandler, parser.EndElementHandler, parser.StartDoctypeDeclHandler = begins, ends, none
     try:
