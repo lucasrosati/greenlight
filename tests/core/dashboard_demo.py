@@ -88,7 +88,7 @@ class Demo(Runs):
             real_supervise(h, run_id, job)
             if not self.live:
                 self.goes_on(h, run_id, self.minutes * 60)
-        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (verification, "shown_by", lambda *_: {"AC1": ["site-builds"], "AC2": ["links-work"]})):
+        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"}))):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)

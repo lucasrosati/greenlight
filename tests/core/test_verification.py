@@ -20,7 +20,7 @@ import unittest
 import unittest.mock
 import zlib
 
-from greenlight_core import attempts, checkpoints, checks, cli, ids, journal, leases, policy, registry, resume, skills, statefiles, supervisor, verification, worktrees
+from greenlight_core import attempts, checkpoints, checks, cli, eligibility, ids, journal, leases, policy, registry, resume, skills, statefiles, supervisor, verification, worktrees
 from support import ROOT
 from test_checkpoints import COMMIT, WORK, Runs
 from test_integrity import VALIDATOR as V
@@ -88,7 +88,7 @@ class Named(unittest.TestCase):
 
     def test_what_a_check_can_be(self):
         """Closed, and nothing in it is given to a shell, is a path to a program, or leads out of the project."""
-        for key, value in (("id", "Unit"), ("id", "a/b"), ("id", ""), ("id", "a b"), ("adapter", "llm"), ("adapter", "eval"), ("adapter", None), ("argv", []), ("argv", "true"), ("argv", ["/bin/sh"]), ("argv", ["./run.sh"]), ("argv", ["../x"]),
+        for key, value in (("id", "Unit"), ("id", "a/b"), ("id", ""), ("id", "a b"), ("id", "none"), ("adapter", "llm"), ("adapter", "eval"), ("adapter", None), ("argv", []), ("argv", "true"), ("argv", ["/bin/sh"]), ("argv", ["./run.sh"]), ("argv", ["../x"]),
                            ("argv", ["sh", 1]), ("argv", ["sh", "a\0b"]), ("argv", ["sh", "a\nb"]), ("argv", ["sh", "a\u3164b"]), ("argv", ["sh", "a\u202eb"]), ("argv", ["-x"]), ("argv", ["sh"] * 65), ("cwd", "/"), ("cwd", ".."), ("cwd", "a/../b"), ("cwd", "a/"), ("cwd", ".git"), ("cwd", "a/.git"), ("cwd", ""),
                            ("timeout_s", 0), ("timeout_s", 1.5), ("timeout_s", None), ("env", {"TOKEN": SECRET}), ("shell", True), ("optional", True)):
             with self.subTest(key, value=value):
@@ -157,11 +157,50 @@ class Read(unittest.TestCase):
                 ("one was skipped", junit(3, 0, 1), 0, SKIPPED), ("all were skipped", junit(0, 0, 2), 0, SKIPPED), ("one failed and one was skipped", junit(1, 1, 1), 1, FAIL),
                 ("no test", junit(), 0, UNKNOWN), ("it ends with 1, and no test failed", junit(3), 1, UNKNOWN), ("it was ended", junit(3), -9, UNKNOWN), ("only the suite says that one failed", junit(3, failures=1), 0, FAIL),
                 ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("all of it does", "<testsuites tests='2'><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one does, and another one says less", "<testsuites><testsuite tests='2'><testcase/></testsuite><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
-                ("more than it shows, and one failed", junit(2, 1, tests="4"), 1, UNKNOWN),
                 ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), ("one passed only when it was tried again", junit(2, inside="<testcase><flakyFailure/></testcase>"), 0, UNKNOWN), ("the same", junit(2, inside="<testcase><rerunError/></testcase>"), 0, UNKNOWN),
                 ("one suite", "<testsuite><testcase/></testsuite>", 0, PASS), ("suites in suites", "<testsuites><testsuite><testsuite><testcase><failure/></testcase></testsuite></testsuite></testsuites>", 0, FAIL)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", exit_, report_xml=text), result)
+
+    def test_a_test_passed_only_if_nothing_says_otherwise(self):
+        """In it, about it, or next to it: as the programs write it that have no element for each."""
+        ok, said = "<testcase name='a'/>", lambda k, n: f"<testsuite {k}='{n}'><testcase/></testsuite>"
+        for what, text, result in (
+                ("an error of a suite, as when its file cannot be loaded", junit(3, inside="<error message='x'/>"), FAIL), ("a failure of a suite", junit(3, inside="<failure/>"), FAIL), ("one of all suites", f"<testsuites><testsuite>{ok}</testsuite><error/></testsuites>", FAIL),
+                ("one deeper in a test", junit(3, inside="<testcase><x><failure/></x></testcase>"), FAIL), ("one after a test in it", f"<testsuite><testcase>{ok}<failure/></testcase></testsuite>", FAIL), ("a suite that was skipped", junit(3, inside="<skipped/>"), SKIPPED), ("one that was tried again, of a suite", junit(3, inside="<flakyError/>"), UNKNOWN),
+                *((f"its {name} is {word}", junit(3, inside=f"<testcase {name}='{word}'/>"), result) for name in ("status", "result") for words, result in (
+                    (("run", "completed", "passed", "Passed", "pass", "success", "ok"), PASS), (("fail", "failed", "Failed", "failure", "error"), FAIL), (("notrun", "NotRun", "disabled", "suppressed", "skipped", "skip", "ignored", "pending"), SKIPPED), (("timedout", "", "0"), UNKNOWN)) for word in words),
+                ("it was run, and has a failure", junit(3, inside="<testcase status='run'><failure/></testcase>"), FAIL), ("it is said to be good, and was skipped", junit(3, inside="<testcase status='run' result='skipped'/>"), SKIPPED), ("it says something unknown, and was skipped", junit(3, inside="<testcase status='x'><skipped/></testcase>"), UNKNOWN),
+                *((f"only a number says it: {k}", said(k, 1), result) for k, result in (("skip", SKIPPED), ("skipped", SKIPPED), ("disabled", SKIPPED), ("flakes", UNKNOWN), ("errors", FAIL), ("failures", FAIL))),
+                *((f"less than none: {k}", said(k, -1), UNKNOWN) for k in ("tests", "failures", "errors", "skipped")), ("numbers of all suites", "<testsuites failures='1'><testsuite><testcase/></testsuite></testsuites>", FAIL),
+                ("words that are none of these", junit(3, inside="<properties><property name='failure' value='error'/></properties><system-out>&lt;failure/&gt;<![CDATA[<failure/>]]></system-out>"), PASS)):
+            with self.subTest(what):
+                self.assertEqual(self.of("tests", 0, report_xml=text), result)
+
+    def test_a_failure_that_was_seen_is_not_lost(self):
+        """What gives no answer can be asked again. So a failure that is taken for that could pass at the next try."""
+        torn = "<testsuites><testsuite><testcase/><testcase><failure>\x1b[31m</failure></testcase></testsuite></testsuites>"
+        for what, text in (("there were more tests than it shows", junit(2, 1, tests="4")), ("a number that is none, before it", junit(2, 1, errors="")), ("one after it", f"<testsuites>{junit(1, 1)[12:-13]}<testsuite tests='x'/></testsuites>"), ("a letter that XML does not have", torn), ("cut off after it", junit(1, 1)[:-20]),
+                           ("another one was tried again", junit(1, 1, inside="<testcase><flakyFailure/></testcase>")), ("a word that nobody knows", junit(1, 1, inside="<testcase status='?'/>"))):
+            for exit_ in (0, 1, 125, 126, 200, 255, -6):  # some programs end with the number of the tests that failed
+                with self.subTest(what, exit=exit_):
+                    self.assertEqual(self.of("tests", exit_, report_xml=text), FAIL)
+            self.assertEqual(self.of("tests", None, report_xml=text), UNKNOWN)  # Greenlight ended it, or nobody saw it end: that can be why it failed
+        for exit_ in (126, 200, 255, -6):
+            self.assertEqual(self.of("tests", exit_, report_xml=junit(3)), UNKNOWN)
+
+    def test_what_a_test_printed_does_not_make_a_report_unreadable(self):
+        page = "<!DOCTYPE html><!ENTITY x><p>"
+        for inside in (f"<system-out><![CDATA[{page}]]></system-out>", f"<!-- {page} -->"):
+            self.assertEqual([self.of("tests", 0, report_xml=junit(3, inside=inside)), self.of("tests", 1, report_xml=junit(3, 1, inside=inside))], [PASS, FAIL])
+
+    def test_a_report_says_how_it_is_written(self):
+        for code in ("utf-8", "utf-8-sig", "utf-16", "iso-8859-1", "windows-1252"):
+            for failed, result in ((0, PASS), (1, FAIL)):
+                text = f'<?xml version="1.0" encoding="{code.removesuffix("-sig")}"?>' + junit(2, failed, inside="<testcase name='não'/>")
+                self.assertEqual(self.of("tests", failed, report_xml=text.encode(code)), result, code)
+        for code in ("no-such-code", "utf-7", "rot13", "shift_jis"):
+            self.assertEqual(self.of("tests", 0, report_xml=f'<?xml version="1.0" encoding="{code}"?>{junit(3)}'), UNKNOWN, code)
 
     def test_a_long_report_is_read_in_time(self):
         """It is read by the core itself, and nobody would end that."""
@@ -172,7 +211,7 @@ class Read(unittest.TestCase):
 
     def test_what_is_no_report(self):
         bomb = "<!DOCTYPE x [<!ENTITY a 'aaaa'><!ENTITY b '&a;&a;'>]><testsuite><testcase name='&b;'/></testsuite>"
-        for what, data in (("empty", ""), ("cut off", junit(3)[:-5]), ("no XML", "ok 1"), ("another document", "<html><testcase/></html>"), ("entities", bomb), ("in another encoding", "<testsuite><testcase/></testsuite>".encode("utf-16")),
+        for what, data in (("empty", ""), ("cut off", junit(3)[:-5]), ("no XML", "ok 1"), ("another document", "<html><testcase/></html>"), ("entities", bomb), ("two of them", junit(3) * 2), ("a list of names after nothing", "<!DOCTYPE testsuite><testsuite><testcase/></testsuite>"), ("the same, as something else", '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase name="&a;"/></testsuite>'.encode("utf-16")),
                            ("no UTF-8", b"<testsuite><testcase name='\xff'/></testsuite>"), ("a name of an entity that is not there", "<testsuite><testcase name='&x;'/></testsuite>"), ("very deep, and not closed", "<testsuite>" * 200000), ("very deep", "<testsuite tests='1'>" * 100000 + "</testsuite>" * 100000)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", 0, report_xml=data), UNKNOWN)
@@ -218,7 +257,7 @@ class Read(unittest.TestCase):
         """The part that judges has numbers and bytes, and no way to a process, to the network or to a model."""
         tree = ast.parse(pathlib.Path(checks.__file__).read_text())
         imported = {(n.module or "") if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertLessEqual(imported, {"", "__future__", "re", "struct", "typing", "xml.etree", "zlib"})
+        self.assertLessEqual(imported, {"", "__future__", "re", "struct", "typing", "xml.parsers", "zlib"})
 
 
 class Apart(unittest.TestCase):
@@ -296,10 +335,9 @@ class Verifying(Runs):
         (self.tmp / "checks").mkdir()
         self.host = verification.Runner({"sh": "/bin/sh"}, {"HOME": str(self.tmp / "checks"), "PATH": f"{os.path.dirname(test_worktrees.GIT)}:/usr/bin:/bin", "TOKEN": SECRET})
         self.shows = {"AC1": ["unit"], "AC2": ["unit"]}
-        for name, value in (("runner", lambda: self.host), ("shown_by", lambda *_: self.shows)):
-            p = unittest.mock.patch.object(verification, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+        p = unittest.mock.patch.object(verification, "runner", lambda: self.host)
+        p.start()
+        self.addCleanup(p.stop)
 
     given = {}  # what a configuration has besides: skills
 
@@ -356,7 +394,7 @@ class Whole(Verifying):
             doc, rev = policy.resolve(V, inputs, rec["project_id"], "main").doc, max(r for r, in self.sql("SELECT revision FROM config_revisions WHERE project_id = ?", self.ids["web"]))
             sha = policy.digest(["/bin/sh", "sha256:" + hashlib.sha256(pathlib.Path("/bin/sh").read_bytes()).hexdigest()])
             self.assertEqual(v["manifest"], {
-                "kind": "verification-manifest", "schema_version": 1, "project_id": self.ids["web"], "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"]}, "attempt": 1, "base_sha": self.bases["web"], "head_sha": head,
+                "kind": "verification-manifest", "schema_version": 2, "project_id": self.ids["web"], "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "attempt": 1, "base_sha": self.bases["web"], "head_sha": head,
                 "checkpoint_id": first["checkpoint_id"], "fingerprint": self.sql("SELECT fingerprint FROM checkpoints")[0][0], "configuration": {"revision": rev, "effective_config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "skills_hash": policy.digest(doc["skills"])},
                 "criteria": ["AC1", "AC2"], "shown_by": self.shows, "checks": doc["verification"], "programs": {"sh": sha}, "environment": policy.digest(self.host.env), "wrapper": None, "rules": checks.RULES})
             self.assertEqual((v["manifest_hash"], v["number"], v["ledger_commit"], v["started_at"]), (policy.digest(v["manifest"]), 1, self.heads[0], stamp(START)))
@@ -418,10 +456,10 @@ class Whole(Verifying):
             self.assertEqual(self.sql(f"SELECT count(*) FROM {table} WHERE {column} LIKE ?", f"%{SECRET}%"), [(0,)], table)
 
     def test_no_real_host_does_any_of_it(self):
-        """Shadow mode: nothing to run anything with, and nobody who says what shows a criterion."""
+        """Shadow mode: nothing to run anything with, and no approval that could be used."""
         unittest.mock.patch.stopall()
         self.assertIsNone(verification.runner())
-        self.assertEqual(verification.shown_by(None, {}), {})
+        self.assertIsNone(eligibility.sources())
 
     def test_without_a_runner_nothing_begins(self):
         with self.implemented(check()) as (h, run_id, _):
@@ -439,7 +477,7 @@ class Whole(Verifying):
             self.nothing_left(run_id)
 
     def test_nothing_says_what_shows_a_criterion(self):
-        """As on every real host: then every criterion is UNKNOWN, whatever passed."""
+        """A ticket that says `none`, or a claim from before tickets said it: then every criterion is UNKNOWN, whatever passed."""
         self.shows = {}
         with self.implemented(check()) as (h, run_id, _):
             self.assertEqual(self.said(self.verify(h, run_id)), ("inconclusive", {"unit": PASS}, {"AC1": UNKNOWN, "AC2": UNKNOWN}))
@@ -482,7 +520,7 @@ class Results(Verifying):
     def test_what_says_nothing(self):
         big = f'(echo "{junit(1)}"; head -c 200000 /dev/zero | tr "\\000" " ") > {{evidence}}/report.xml'
         every = {"it takes too long": (sh("late", "exec sleep 30", timeout_s=1), "its time was over"), "it takes too long, and ends well when it is asked to": (sh("asked", "trap 'exit 0' TERM; sleep 30 & wait", timeout_s=1), "its time was over"), "something ends it": (sh("killed", "kill -9 $$"), "something ended it"), "there is no such program": (sh("gone", "exec /nonexistent"), "it was not started"),
-                 "it prints without end": (sh("loud", "head -c 300000 /dev/zero; exec sleep 30"), "it printed too much"), "no report": (sh("none", "true", adapter="tests"), "no report"), "its report is a link": (sh("link", f'echo "{junit(1)}" > x; ln -s $PWD/x {{evidence}}/report.xml', adapter="tests"), "no report"),
+                 "it prints without end": (sh("loud", "head -c 300000 /dev/zero; exec sleep 30"), "it printed too much"), "no report": (sh("no-report", "true", adapter="tests"), "no report"), "its report is a link": (sh("link", f'echo "{junit(1)}" > x; ln -s $PWD/x {{evidence}}/report.xml', adapter="tests"), "no report"),
                  "its report is too long": (sh("long", big, adapter="tests"), "no report"), "its report is a pipe": (sh("pipe", "mkfifo {evidence}/report.xml", adapter="tests"), "no report"), "its directory is not there": (check("nowhere", cwd="code/none"), "is not there"),
                  "its directory is a file": (check("file", cwd="run.sh"), "is not there"), "a report that is as long as it can be": (sh("fits", big.replace("200000", "50000"), adapter="tests"), "")}
         self.shows = {"AC1": ["fits"], "AC2": ["fits", "late"]}
@@ -706,18 +744,25 @@ class Stale(Verifying):
             p.chmod(0o755)
             return verification.Runner({"sh": str(p)}, self.host.env)
         with self.verified() as (h, run_id, _):
-            before = self.host, self.shows, dict(self.env)
+            before = self.host, dict(self.env)
             wrapper = {**self.env, "HEAVY_WRAPPER": "/usr/bin/env A=1"}
             for what, change in (("another environment", lambda: setattr(self, "host", self.host._replace(env={**self.host.env, "X": "1"}))), ("another program", lambda: setattr(self, "host", program("#!/bin/sh\nexit 0\n"))), ("the same name, and another content", lambda: setattr(self, "host", program("#!/bin/sh\nexit 1\n"))),
-                                 ("no program", lambda: setattr(self, "host", self.host._replace(programs={}))), ("the same program, under another name", lambda: (shutil.copy("/bin/sh", self.tmp / "other"), setattr(self, "host", self.host._replace(programs={"sh": str(self.tmp / "other")})))), ("no runner", lambda: setattr(self, "host", None)), ("something else shows a criterion", lambda: setattr(self, "shows", {**self.shows, "AC2": ["lint"]})), ("a wrapper", lambda: setattr(self, "env", wrapper)),
-                                 ("other rules", lambda: self.enterContext(unittest.mock.patch.object(checks, "RULES", 2)))):
+                                 ("no program", lambda: setattr(self, "host", self.host._replace(programs={}))), ("the same program, under another name", lambda: (shutil.copy("/bin/sh", self.tmp / "other"), setattr(self, "host", self.host._replace(programs={"sh": str(self.tmp / "other")})))), ("no runner", lambda: setattr(self, "host", None)), ("a wrapper", lambda: setattr(self, "env", wrapper)),
+                                 ("other rules", lambda: self.enterContext(unittest.mock.patch.object(checks, "RULES", checks.RULES - 1)))):
                 with self.subTest(what):
                     change()
                     self.assertEqual({k: self.next(h, run_id)[k] for k in ("phase", "next")}, {"phase": "IMPLEMENTED", "next": "verify"})
                     self.assertEqual(self.phases(run_id)[-1], ("VERIFYING", "IMPLEMENTED", journal.OVER))
-                    self.host, self.shows, self.env = before
+                    self.host, self.env = before
                     if what != "other rules":
                         self.assertEqual(self.next(h, run_id)["next"], "review")
+
+    def test_what_shows_a_criterion(self):
+        """It is written down when the work is taken, and never changed. If it is another one nevertheless, nothing that was verified by it holds."""
+        with self.verified() as (h, run_id, _):
+            self.sql("INSERT INTO claim_checks VALUES (NULL, ?, 'AC2', 'lint')", run_id)
+            self.assertEqual({k: self.next(h, run_id)[k] for k in ("phase", "next")}, {"phase": "IMPLEMENTED", "next": "verify"})
+            self.assertEqual(self.said(self.verify(h, run_id, 2)), ("inconclusive", {"unit": PASS}, {"AC1": PASS, "AC2": UNKNOWN}))
 
     def test_a_configuration_that_was_changed_and_changed_back(self):
         """Its digest is the same. Whoever changed it wanted something else meanwhile."""
@@ -796,8 +841,8 @@ class Stale(Verifying):
     def test_evidence_that_is_gone_before_it_ended(self):
         """What passed is written down with all that it is made of, or it did not pass."""
         (self.tmp / "checks/new").write_bytes(png())
+        self.shows = {"AC1": ["unit", "a-look"], "AC2": ["unit"]}
         with self.implemented(sh("a-look", "cp $HOME/new {evidence}/picture.png", adapter="pictures"), sh("unit", "for f in $HOME/../state/artifacts/*/*/evidence/*; do grep -q verification-result $f || rm $f; done")) as (h, run_id, _):
-            self.shows = {"AC1": ["unit", "a-look"], "AC2": ["unit"]}
             v = self.verify(h, run_id)
             self.assertEqual((self.said(v), self.kinds(h, run_id)), (("inconclusive", {"a-look": UNKNOWN, "unit": PASS}, {"AC1": UNKNOWN, "AC2": PASS}), ["IMPLEMENTED"]))  # nor does its criterion pass
             self.assertEqual(v["end"]["checks"][0]["reason"], "something that it depends on was changed meanwhile")

@@ -213,7 +213,7 @@ of their repository, not by separate files. What is done to one project does not
 | files | written only through the open directory of the checkout whose identity was just checked |
 | claims, what happened to them, and the lease ([leases.md](leases.md)) | every row has the `project_id`, and is read back only if it agrees with the others and with the repository of the record |
 | worktrees, attempts and how they ended ([worktrees.md](worktrees.md), [providers.md](providers.md)) | each belongs to one run, and has the `project_id` and the `run_id` in its path. A run is only found by whoever works on its project |
-| checkpoints, their events and the criteria of a claim ([checkpoints.md](checkpoints.md)) | each belongs to one run, and is read back only if it agrees with the claim, with its approvals and with the ones before it |
+| checkpoints, their events, the criteria of a claim and what shows them ([checkpoints.md](checkpoints.md), [verification.md](verification.md#which-check-shows-which-criterion)) | each belongs to one run, and is read back only if it agrees with the claim, with its approvals and with the ones before it |
 | mutual exclusion | `project-<project_id>.lock`: operations on different projects run at the same time. `lease-<project_id>.lock`: who is at work on it |
 
 - A project is named by its exact alias or its exact `project_id`. Part of a name, a remote, a path or the working directory never chooses one.

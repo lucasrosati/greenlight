@@ -374,6 +374,7 @@ class Holder:
                             rec["policy"]["policy_hash"], its["project"], its["ticket"], answer["ledger"]["node_id"], answer["ledger"]["commit"], registry._actor(), now))
                 db.execute("INSERT INTO leases VALUES (?, ?, ?, 1, ?, ?, ?, ?)", (run_id, self.project_id, rec["repo"]["node_id"], self.token, os.getpid(), now, until))
                 db.executemany("INSERT INTO claim_criteria VALUES (NULL, ?, ?, ?)", [(run_id, self.project_id, c) for c in answer["ticket"]["acceptance_criteria"]["ids"]])
+                db.executemany("INSERT INTO claim_checks VALUES (NULL, ?, ?, ?)", [(run_id, v["criterion"], n) for v in answer["ticket"]["verification"] for n in v["checks"]])
                 self._event(run_id, "claimed", expires_at=until)
             return "claimed", self._run(run_id)
 

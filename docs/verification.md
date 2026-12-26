@@ -2,7 +2,7 @@
 
 Whether the commit that a run made does what its ticket asks for. Commands, reports and files decide it, and no opinion of a model does. The rules are in the spec: [Verification](spec/v1.md#121-verification), and why they are so in [ADR-0011](adr/0011-verification-is-of-a-commit-and-by-approved-commands.md).
 
-**It is in shadow mode, and nothing uses it yet.** It is a part of the core (`checks.py`, `verification.py`) that no command calls. No host has anything to run a check with ([`runner()`](#what-a-host-has-to-have), until #47), and nothing that a person approves says yet which check shows which criterion ([`shown_by()`](#which-check-shows-which-criterion)).
+**It is in shadow mode, and nothing uses it yet.** It is a part of the core (`checks.py`, `verification.py`) that no command calls. No host has anything to run a check with ([`runner()`](#what-a-host-has-to-have), until #47), and no ticket can be approved yet ([tickets.md](tickets.md)).
 So on a real host nothing can be started, and nothing can be `VERIFIED`. It was built and tested with synthetic projects.
 
 ## What can run
@@ -18,7 +18,7 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 | Field | What it is |
 |---|---|
-| `id` | small letters, digits and `-`. The same one with another content in another layer is a conflict |
+| `id` | small letters, digits and `-`, and not `none`. The same one with another content in another layer is a conflict. Tickets name it ([below](#which-check-shows-which-criterion)) |
 | `adapter` | how its end is read ([below](#how-a-check-is-read)) |
 | `argv` | the program, by a **name** that the host knows and never by a path, and its arguments, as they are. No shell reads them, unless that is the program. `{evidence}` stands for the directory where it can leave its report. It can have spaces: inside of a shell, put it in quotes |
 | `cwd` | a directory of the project. No link is followed to it |
@@ -35,12 +35,21 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 | Adapter | `PASS` | `FAIL` | `SKIPPED` | `UNKNOWN` |
 |---|---|---|---|---|
 | `command` | it ended with 0 | with 1 to 125 | | with anything else |
-| `tests`: a JUnit report in `{evidence}/report.xml`, which nearly every test program can write | at least one test, and all passed | one failed or had an error, also if the program ended with 0 | one was skipped, and none failed | no report, one that cannot be read or says that there were more tests than it shows, no test in it, a program that ended with an error although no test failed, or a test that passed only when it was tried again |
+| `tests`: a JUnit report in `{evidence}/report.xml`, which nearly every test program can write | at least one test, and all passed | anything in it says that something failed or had an error, whatever else is wrong with the report and with the end of the program | something was skipped or not run, and nothing failed | no report, one that cannot be read or contradicts itself, no test in it, a program that ended with an error or was ended although nothing failed, or a test that passed only when it was tried again |
 | `pictures`: `{evidence}/picture.png`, taken once at the commit that the work began with and once at the one that is verified | there are both, and each is a PNG with all of its parts | | | not so |
 
-For all of them: whatever did not end by itself is `UNKNOWN`. Its time was over, it printed more than 8 MiB, the disk was getting full, something ended it, it could not be started, or nobody saw it end.
+For all of them: what Greenlight ended is `UNKNOWN`, because that can be why something failed. Its time was over, it printed more than 8 MiB, or the disk was getting full. So is what could not be started, what something else ended, and what nobody saw end. Only a report that shows a failure counts also when something else ended the program.
 
-A report is only counted. One of more than 8 MiB, one that is a link and one that defines names of its own (`<!DOCTYPE`, `<!ENTITY`) is none.
+**What a report says.** It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
+
+| Says it | Of a test, or of a suite |
+|---|---|
+| failed | `<failure>`, `<error>`; `failures` or `errors` above 0; `status` or `result` is `fail`, `failed`, `failure` or `error` |
+| skipped | `<skipped>`; `skipped`, `skip` or `disabled` above 0; `status` or `result` is `notrun`, `disabled`, `suppressed`, `skipped`, `skip`, `ignored` or `pending` |
+| tried again | `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`; `flakes` above 0 |
+| nothing that can be gone by | `status` or `result` is another word than these and than `run`, `completed`, `passed`, `pass`, `success` or `ok`; a count that is no number; more `tests` than there are; XML that ends or breaks in the middle |
+
+**A failure that was seen is not lost to anything else that is wrong**, also if the rest of the report cannot be read, unless Greenlight ended the program: what gives no answer can be asked again, and so a real failure could pass at the next try.
 
 A picture has its parts in their order, each with its checksum, and all of its lines. That every program can show it is not proved. An interlaced one is not taken.
 
@@ -61,7 +70,22 @@ These are words of `gate_status` in the v1 contracts, and only `pass` counts as 
 
 ### Which check shows which criterion
 
-`shown_by()` gives `{criterion: [ids of checks]}`, and today it gives nothing: neither the ticket nor the configuration says it, and it is not guessed. The place for it is the text of the ticket, because that is what a person approves for this work. That changes the [form of a ticket](spec/v1.md#issues-that-are-tickets), and is a decision of the owner.
+The ticket says it, in its section `Verification`, with one line for each criterion ([the form](spec/v1.md#issues-that-are-tickets), [ADR-0012](adr/0012-the-ticket-says-what-shows-each-criterion.md)):
+
+```text
+- AC1 unit, types
+- AC2 none
+```
+
+1. **Read:** Greenlight reads it as strictly as the rest of a ticket. A criterion without a line, a line without a criterion and a check that the configuration of the project does not have are refused before work is taken, and nothing is guessed.
+2. **Approved:** the signed [approval of the ticket](spec/v1.md#approval-of-a-ticket) names the mapping as Greenlight read it. Another one ends that approval, also if it is changed back.
+3. **Recorded:** the claim writes it down in its own transaction, next to the criteria (`claim_checks`), where nothing changes or deletes it. `shown_by()` reads it there, and asks nobody.
+4. **Used:** it is in the manifest, with the hash of the approval. A verification asks for the approvals of the claim again right before it.
+
+- **An Issue names checks and brings none.** What `unit` runs is in the configuration, which is approved with the project.
+- `none` is an answer too: no check shows this, and somebody has to look. The criterion is `UNKNOWN`, so no verification of that ticket passes, and nothing says `VERIFIED` of it. Whether the reviewer (C3) can close that is not decided.
+- A run that was claimed before tickets said this has no mapping, and all of its criteria are `UNKNOWN`.
+- **That a check shows a criterion is what the approver says.** Greenlight does not compare the two texts, and does not know which test inside of a check is about it.
 
 ## What is verified
 
@@ -86,13 +110,13 @@ What the answer depends on, and nothing else. It is written down before the firs
 
 | Field | |
 |---|---|
-| `kind`, `schema_version` | `verification-manifest`, `1` |
-| `project_id`, `run_id`, `ticket` (`issue`, `spec_hash`), `attempt` | whose work it is |
+| `kind`, `schema_version` | `verification-manifest`, `2` (`1` did not name the approval of the ticket) |
+| `project_id`, `run_id`, `ticket` (`issue`, `spec_hash`, `approval`), `attempt` | whose work it is |
 | `base_sha`, `head_sha`, `checkpoint_id`, `fingerprint` | the commits, the `IMPLEMENTED` checkpoint and the digest of the worktree that goes with it ([checkpoints.md](checkpoints.md#what-is-in-it)) |
 | `configuration` | `effective_config_hash`, `policy_hash`, `skills_hash` (of the [skills](skills.md) in it, or `null`), and `revision`: one that was changed and changed back has the same hashes, and is another one |
 | `criteria`, `shown_by`, `checks` | what is asked, and how |
 | `programs`, `environment`, `wrapper` | the SHA-256 of each program and of where it is, of the environment that the host gives, and of `HEAVY_WRAPPER`. The host is asked once, and that is used until the end; the programs are compared again right before each start |
-| `rules` | the version of how a result is read and summed up |
+| `rules` | the version of how a result is read and summed up: `2` since C2.1. What was verified by another one is verified again |
 
 It is internal to the core. `schemas/v1` has no contract for it, and did not change.
 

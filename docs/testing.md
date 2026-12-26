@@ -192,7 +192,7 @@ core-macos (4)
 dashboard
 ```
 
-- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 384 of the 1243 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 389 of the 1253 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
@@ -204,9 +204,9 @@ A group is a list of files, `modules`, in the workflow. There is one list for bo
 | Group | Files in `tests/core/` | Tests | macOS |
 |---|---|---|---|
 | 1 | `test_providers` (323 s), `test_dashboard` (71), `test_integrity` (59), `test_executables` (40), `test_registry_cli` (31) | 296 | about 524 s |
-| 2 | `test_checkpoints` (265 s), `test_verification` (245 in one run, before some more tests) | 128 | about 525 s |
+| 2 | `test_checkpoints` (265 s), `test_verification` (245 in one run, before some more tests) | 133 | about 525 s |
 | 3 | `test_onboarding` (189 s), `test_journal` (109), `test_approval_model` (108), `test_doctor` (60), `test_skills` (17), `test_groups` (14), `test_canon`, `test_discover` (2 together) | 435 | about 499 s |
-| 4 | `test_isolation` (101 s), `test_policy_verification` (85), `test_tickets` (81), `test_config_cli` (68), `test_leases` (64), `test_worktrees` (53), `test_bootstrap_cli` (36), `test_lifecycle` (7), `test_paths` (3), `test_policy`, `test_schema` (2 together) | 384 | about 500 s |
+| 4 | `test_isolation` (101 s), `test_policy_verification` (85), `test_tickets` (81), `test_config_cli` (68), `test_leases` (64), `test_worktrees` (53), `test_bootstrap_cli` (36), `test_lifecycle` (7), `test_paths` (3), `test_policy`, `test_schema` (2 together) | 389 | about 500 s |
 
 The same tree can take a third longer from one run to the next, because the machines differ: in those four runs a group of the ones before took between 319 and 585 s, of 900 for the whole job.
 

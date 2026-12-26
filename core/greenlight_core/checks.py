@@ -11,7 +11,7 @@ import re
 import struct
 import typing
 import zlib
-from xml.etree import ElementTree
+from xml.parsers import expat
 
 from . import policy, strictjson
 
@@ -19,10 +19,10 @@ PASS, FAIL, UNKNOWN, SKIPPED = "PASS", "FAIL", "UNKNOWN", "SKIPPED"
 _WORST = (FAIL, UNKNOWN, SKIPPED, PASS)
 STATUS = {FAIL: "fail", UNKNOWN: "inconclusive", SKIPPED: "skip", PASS: "pass"}  # as the gates of the v1 contracts call them
 LARGEST = 1 << 28  # bytes that a picture can have when it is unpacked: about 8000 by 8000 points
-RULES = 1  # of all that is judged here: whoever changes what something means gives it another number, and what was verified by the ones before is verified again
+RULES = 2  # of all that is judged here: whoever changes what something means gives it another number, and what was verified by the ones before is verified again
 REASONS = frozenset(("", "it ended with an error", "it was not started, or something ended it", "there is no report that can be read", "a test failed", "no test ran", "it ended with an error, and no test failed", "a test passed only when it was tried again",
                      "a test was skipped", "it did not end well", "there is no picture of before and of after"))  # nothing else is ever said of a result
-_NAME = "[a-z0-9]+(-[a-z0-9]+)*"
+NAME, NONE = "[a-z0-9]+(-[a-z0-9]+)*", "none"  # of a check, and what a ticket says of a criterion that no check shows: no check can have that name
 
 
 class Adapter(typing.NamedTuple):
@@ -43,44 +43,78 @@ def _command(exit_, _files):
     return (UNKNOWN, {}, why) if why else (FAIL, {}, "it ended with an error") if exit_ else (PASS, {}, "")
 
 
-_AGAIN = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
+_SUITES = ("testsuite", "testsuites")
+_INSIDE = {"failure": "failed", "error": "failed", "skipped": "skipped", **dict.fromkeys(("flakyFailure", "flakyError", "rerunFailure", "rerunError"), "again")}  # what an element says, of a test or of a suite
+_NUMBERS = {"failures": "failed", "errors": "failed", "skipped": "skipped", "skip": "skipped", "disabled": "skipped", "flakes": "again"}  # what a number of a suite says, if there are any
+_WORDS = {**dict.fromkeys(("run", "completed", "passed", "pass", "success", "ok"), "passed"), **dict.fromkeys(("fail", "failed", "failure", "error"), "failed"),  # what `status` and `result` of a test say, as some programs have them
+          **dict.fromkeys(("notrun", "disabled", "suppressed", "skipped", "skip", "ignored", "pending"), "skipped")}
+
+
+def _counted(data) -> tuple[dict, set]:
+    """({passed, failed, skipped: how many tests}, all that anything in the report says). A test passed only if nothing in it or about it says something else.
+
+    "unclear" is said too if not all of the report can be read, or it contradicts itself. What was read of it until then was said nevertheless.
+    """
+    of, said, suites, tests = {k: 0 for k in ("passed", "failed", "skipped")}, set(), [], []
+
+    def none(*_):
+        raise ValueError("it defines names of its own")
+
+    def begins(tag, its):
+        if not suites and tag not in _SUITES:
+            raise ValueError("another document")
+        if tag in _SUITES:
+            suites.append([0, 0])  # how many tests it says that it has, and how many there are in it
+            for k in ("tests", *_NUMBERS):
+                n = int(its.get(k, "0")) if re.fullmatch("[0-9]{1,9}", its.get(k, "0")) else None
+                if n is None:
+                    said.add("unclear")
+                elif k == "tests":
+                    suites[-1][0] = n
+                elif n:
+                    said.add(_NUMBERS[k])
+        elif tag == "testcase":
+            tests.append({_WORDS.get(its[k].lower(), "unclear") for k in ("status", "result") if k in its})
+        elif tag in _INSIDE:
+            (tests[-1] if tests else said).add(_INSIDE[tag])
+
+    def ends(tag):
+        if tag == "testcase":
+            its = tests.pop()
+            of[next((k for k in ("failed", "skipped") if k in its), "passed")] += 1
+            said.update(its)
+            suites[-1][1] += 1
+        elif tag in _SUITES:
+            says, there = suites.pop()
+            if says > there:
+                said.add("unclear")
+            if suites:
+                suites[-1][1] += there
+    parser = expat.ParserCreate()
+    parser.StartElementHandler, parser.EndElementHandler, parser.StartDoctypeDeclHandler = begins, ends, none
+    try:
+        parser.Parse(data, True)
+    except (expat.ExpatError, LookupError, ValueError):
+        said.update({"unclear"}.union(*tests))  # the test that it was in did not end
+    return of, said
 
 
 def _tests(exit_, files):
     """A report as JUnit writes it, which nearly every program for tests can. Only counted: names and messages can have anything in them."""
+    of, said = _counted(files.get("report.xml", b""))
+    if "failed" in said and exit_ is not None:  # first of all: nothing else that is wrong takes a failure away. But if Greenlight ended it, that can be why
+        return FAIL, of, "a test failed"
     if why := _ended(exit_):
         return UNKNOWN, {}, why
-    try:
-        text = files["report.xml"].decode()
-        if "<!DOCTYPE" in text or "<!ENTITY" in text:
-            raise ValueError("it defines names of its own")
-        root = ElementTree.fromstring(text)
-        if root.tag not in ("testsuite", "testsuites"):
-            raise ValueError("another document")
-        suites = [e for e in root.iter() if e.tag in ("testsuite", "testsuites")]
-        said = {k: any(int(s.get(k, "0")) for s in suites) for k in ("failures", "errors", "skipped", "disabled")}
-        of = {k: 0 for k in ("passed", "failed", "skipped")}
-        again = False
-        for case in root.iter("testcase"):
-            inside = {c.tag for c in case}
-            again |= bool(inside & set(_AGAIN))
-            of["failed" if inside & {"failure", "error"} else "skipped" if "skipped" in inside else "passed"] += 1
-        there = {}
-        for e in reversed(list(root.iter())):  # what is in an element comes after it
-            there[e] = (e.tag == "testcase") + sum(there[c] for c in e)
-        if any(int(s.get("tests", "0")) > there[s] for s in suites):
-            raise ValueError("it says that there were more tests than it shows")
-    except (LookupError, ValueError, RecursionError, ElementTree.ParseError):
+    if "unclear" in said:
         return UNKNOWN, {}, "there is no report that can be read"
-    if of["failed"] or said["failures"] or said["errors"]:
-        return FAIL, of, "a test failed"
     if not sum(of.values()):
         return UNKNOWN, of, "no test ran"
     if exit_:
         return UNKNOWN, of, "it ended with an error, and no test failed"
-    if again:
+    if "again" in said:
         return UNKNOWN, of, "a test passed only when it was tried again"
-    if of["skipped"] or said["skipped"] or said["disabled"]:
+    if "skipped" in said:
         return SKIPPED, of, "a test was skipped"
     return PASS, of, ""
 
@@ -134,7 +168,7 @@ ADAPTERS = {"command": Adapter((("verify-local",), ()), (), ("head",), _command,
 def form() -> dict:
     """The schema of one check. Its program is a name that the host knows (verification.Runner), never a path; nothing of it is given to a shell, unless that is the program that it names."""
     part = "[A-Za-z0-9_-][A-Za-z0-9._-]*"
-    props = {"id": {"type": "string", "pattern": f"^{_NAME}$"}, "adapter": {"enum": list(ADAPTERS)}, "argv": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string"}},
+    props = {"id": {"type": "string", "pattern": f"^{NAME}$"}, "adapter": {"enum": list(ADAPTERS)}, "argv": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string"}},
              "cwd": {"type": "string", "pattern": f"^(\\.|{part}(/{part})*)$"}, "timeout_s": {"type": "integer", "minimum": 1}}
     return {"type": "object", "additionalProperties": False, "properties": props, "required": list(props)}
 
@@ -142,6 +176,8 @@ def form() -> dict:
 def valid(of, layer):
     """What the schema of a check cannot say."""
     for c in of:
+        if c["id"] == NONE:
+            raise policy.PolicyError(f"{layer}: a verification cannot be called {NONE!r}: in a ticket that says that no check shows a criterion")
         program = c["argv"][0]
         if not all(a.isprintable() and not strictjson.invisible(a) for a in c["argv"]) or not program or program[0] in "-." or not all(x.isalnum() or x in "._+-" for x in program) or not program.isascii():
             raise policy.PolicyError(f"{layer}: verification {c['id']!r}: its program is named, without a path, and nothing in it is hidden")

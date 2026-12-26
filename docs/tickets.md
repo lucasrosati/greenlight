@@ -21,7 +21,7 @@ owner sets it up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), and 
 | `configuration` | the applied configuration is the one the policy, the profile and the overrides give now |
 | `project-state` | the project is `READY` and not blocked |
 | `project-approval` | the [approval of the project](spec/v1.md#approval-of-a-project) in use on this host is in force |
-| `issue` | the Issue is an open ticket of that repository, in the form below |
+| `issue` | the Issue is an open ticket of that repository, in the form below, and names only checks that the configuration of the project has |
 | `dependencies` | every Issue it depends on was closed as completed by a pull request merged into the base branch, and that merge is in the commit the work would start from |
 | `ticket-approval` | the [approval of the ticket](spec/v1.md#approval-of-a-ticket) is in force. It is not the one of the project, and neither replaces the other |
 
@@ -37,10 +37,16 @@ If the commit is not in the checkout, run `git fetch` there. Greenlight asks Git
 - AC1 The command lists every project.
 - AC2 An unknown project is refused.
 
+## Verification
+- AC1 unit, types
+- AC2 none
+
 ## Depends on
 - none
 ```
 
+- `Verification` has one line for each criterion: the checks that show it, by their `id` in the configuration of the project ([`config show`](policy.md)), or `none`. Then nothing but a person can say that the criterion is met, and no verification of this ticket passes
+  ([verification.md](verification.md#which-check-shows-which-criterion)). Plain words, as above: no backticks and no colon. Any other section with that name is refused too, so call it something else.
 - `Depends on` has `- #12` for each Issue of the same repository, or `- none`.
 - Anything else can be in other sections. HTML outside of code, link definitions (`[name]: …`) and invisible characters are refused, because the page does not show them to whoever approves.
   So are underlined headings (use `#`), links in headings and code blocks inside a list or a quotation: where they end is easy to get wrong.

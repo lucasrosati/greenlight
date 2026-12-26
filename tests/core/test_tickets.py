@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import subprocess
+import time
 import unittest
 import unittest.mock
 
@@ -21,12 +22,12 @@ from test_approval_model import ALICE, BASE, BOB, LEDGER, SPEC, SPEC_TEXT, WORKE
 from test_onboarding import APPLY, Faults, forked
 
 NODE = "R_syntha"  # of the repository of project "alpha"
-BODY = "## Problem\nSomething.\n\n## Acceptance criteria\n- AC1 It lists\n  every project.\n- [ ] AC2 It refuses the others.\n\n## Depends on\n- none\n"
+BODY = "## Problem\nSomething.\n\n## Acceptance criteria\n- AC1 It lists\n  every project.\n- [ ] AC2 It refuses the others.\n\n## Depends on\n- none\n\n## Verification\n- AC1 none\n- AC2 none\n"
 REQUIREMENTS = ["identity", "bootstrap", "onboarding", "configuration", "project-state", "project-approval", "issue", "dependencies", "ticket-approval"]
 
 
-def body(criteria="- AC1 One.", depends="- none", before="", after=""):
-    return f"{before}## Acceptance criteria\n{criteria}\n\n## Depends on\n{depends}\n{after}"
+def body(criteria="- AC1 One.", depends="- none", before="", after="", shown="- AC1 none"):
+    return f"{before}## Acceptance criteria\n{criteria}\n\n## Verification\n{shown}\n\n## Depends on\n{depends}\n{after}"
 
 
 def issue(number=12, **changes):
@@ -67,12 +68,13 @@ class Text(unittest.TestCase):
                 self.assertEqual((problems, facts["acceptance_criteria"]["ids"]), ([], ["AC1", "AC2"]))
 
     def test_a_ticket(self):
-        facts, problems = self.facts(userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1}, **reopened(2))
+        text = BODY.replace("AC1 none", "AC1 unit, types")
+        facts, problems = self.facts(body=text, userContentEdits={"totalCount": 3}, timelineItems={"totalCount": 1}, **reopened(2))
         self.assertEqual(problems, [])
         criteria = [{"id": "AC1", "text": "It lists\nevery project."}, {"id": "AC2", "text": "It refuses the others."}]
         self.assertEqual(facts, {"issue": {"number": 12, "node_id": "I_12"}, "repository": NODE, "depends_on": [],
-                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": BODY}), "edits": 3, "renames": 1}, "reopenings": {"count": 2, "last": "REE_2"},
-                                 "acceptance_criteria": {"ids": ["AC1", "AC2"], "hash": policy.digest(criteria)}})
+                                 "specification": {"hash": policy.digest({"title": "A ticket", "body": text}), "edits": 3, "renames": 1}, "reopenings": {"count": 2, "last": "REE_2"},
+                                 "acceptance_criteria": {"ids": ["AC1", "AC2"], "hash": policy.digest(criteria)}, "verification": [{"criterion": "AC1", "checks": ["types", "unit"]}, {"criterion": "AC2", "checks": []}]})
 
     def test_the_hash_is_of_exactly_what_github_gives(self):
         crlf, _ = self.facts(body=BODY.replace("\n", "\r\n"))
@@ -95,6 +97,27 @@ class Text(unittest.TestCase):
                                ("none and something", "- none\n- #3"), ("none and something", "- none\n- none"), ("depends on itself", "- #12"), ("too many", "\n".join(f"- #{n}" for n in range(100, 151)))):
             with self.subTest(depends):
                 self.refused(words, body=body(depends=depends))
+
+    def test_what_shows_each_criterion(self):
+        two = "- AC1 One.\n- AC2 Two."
+        for shown, by in (("- AC1 unit\n- AC2 unit", (["unit"], ["unit"])), ("- AC2 b, a\n\n- AC1 none  ", ([], ["a", "b"])), ("- AC1 none\n- AC2 none", ([], [])), ("- AC1   a-1,b,  c2\n- AC2 nones", (["a-1", "b", "c2"], ["nones"]))):
+            with self.subTest(shown):
+                facts, problems = self.facts(body=body(two, shown=shown))
+                self.assertEqual((problems, facts["verification"]), ([], [{"criterion": f"AC{n}", "checks": b} for n, b in enumerate(by, 1)]))  # in the order of the criteria, whatever the one of the lines
+        for words, shown in (("does not say what shows AC2", "- AC1 unit"), ("does not say what shows AC1, AC2", ""), ("AC1 is there twice", "- AC1 unit\n- AC1 types\n- AC2 none"), ("AC3, which is no criterion", "- AC1 unit\n- AC2 unit\n- AC3 unit"),
+                             ("AC1 names a check twice", "- AC1 unit, unit\n- AC2 none"),
+                             *(("is not a criterion and its checks", f"{line}\n- AC2 none") for line in ("- AC1", "- AC1 ", "AC1 unit", "- AC1: unit", "* AC1 unit", "- AC1 unit types", "- AC1 unit,", "- AC1 ,unit", "- AC1 Unit", "- AC1 `unit`", "- AC1 unit.", "- AC1 none, unit", "- AC1 unit, none", "- AC1 -unit",
+                                                                                                         "- AC1 unit-", "- AC1 un--it", "- AC1 un_it", "- AC01 unit", "- [ ] AC1 unit", "  - AC1 unit", "- AC1 unit\n  types", "- AC1 \u0661", "- AC1\tunit", "and more", "```\n- AC1 unit\n```"))):
+            with self.subTest(shown):
+                self.refused(words, body=body(two, shown=shown))
+                self.assertEqual(self.facts(body=body(two, shown=shown))[0]["verification"], [])  # nothing of it is taken for what was said
+        for text in (body(shown="- AC1 x\n\n### Verification\n- AC1 y"), body(after="\n> ## Verification:\n")):
+            self.refused("more than one section Verification", body=text)
+        self.refused("no section Verification", body=body().replace("## Verification", "Verification"))
+        for text in (f"- AC1 {'a-' * 30000}", f"- AC1 {'a, ' * 20000}", f"- AC1 a{' ' * 60000}b"):  # not quoted, and refused at once
+            began = time.monotonic()
+            _, problems = self.facts(body=body(shown=text))
+            self.assertLess((len("".join(problems)), time.monotonic() - began), (200, 2))
 
     def test_each_section_exists_once_and_as_a_heading(self):
         self.refused("no section", body="AC1 One.")
@@ -149,7 +172,7 @@ class Text(unittest.TestCase):
         self.assertEqual(intake.facts(None), (None, ["there is no such Issue"]))
         self.assertEqual(intake.facts({"__typename": "PullRequest"}), (None, ["it is a pull request, not an Issue"]))
         facts, problems = self.facts(title="", state="CLOSED", body="")
-        self.assertEqual((facts["depends_on"], len(problems)), ([], 4))  # every reason, not the first
+        self.assertEqual((facts["depends_on"], len(problems)), ([], 5))  # every reason, not the first
 
 
 class Case(ApprovalCase):
@@ -179,7 +202,7 @@ class Case(ApprovalCase):
         facts, rec = self.ticket_facts(number), self.record()
         out = {"kind": "ticket-approval", "format": 1, "ledger": LEDGER, "project_id": self.a, "sequence": sequence, "previous": previous, "approver": approver,
                "signed_at": "2026-12-23T12:00:00Z", "spec": SPEC, "repository": {k: rec["repo"][k] for k in ("node_id", "canonical_remote")},
-               **{k: facts[k] for k in ("issue", "specification", "reopenings", "acceptance_criteria", "depends_on")}}
+               **{k: facts[k] for k in ("issue", "specification", "reopenings", "acceptance_criteria", "verification", "depends_on")}}
         return {**out, **changes}
 
     def ticket_revocation(self, sequence, previous, approver=ALICE):
@@ -267,6 +290,7 @@ class TicketApproval(Case):
         for words, changes in (("repository", {"repository": {**record["repository"], "node_id": "R_other"}}), ("repository", {"repository": {**record["repository"], "canonical_remote": "github.com/a/b"}}),
                                ("Issue", {"issue": {"number": 12, "node_id": "I_other"}}), ("text of the Issue", {"specification": {**record["specification"], "hash": zero}}),
                                ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "hash": zero}}), ("list of acceptance criteria", {"acceptance_criteria": {**record["acceptance_criteria"], "ids": ["AC1"]}}), ("list of dependencies", {"depends_on": [3]}),
+                               *(("list of what shows each criterion", {"verification": v}) for v in ([], record["verification"][:1], record["verification"][::-1], [{"criterion": "AC1", "checks": ["unit"]}, record["verification"][1]], [record["verification"][0], {"criterion": "AC2", "checks": ["unit"]}])),
                                ("revision of the spec", {"spec": {**SPEC, "revision": 3}})):
             with self.subTest(words):
                 self.empty()
@@ -280,7 +304,7 @@ class TicketApproval(Case):
 
     def test_a_change_of_the_issue_ends_it_also_when_it_is_undone(self):
         self.approve()
-        for what, changes in (("text of the Issue", {"title": "Another"}), ("text of the Issue", {"body": "more\n" + BODY}), ("list of acceptance", {"acceptance_criteria": {"ids": ["AC1"], "hash": "sha256:" + "0" * 64}}), ("list of dependencies", {"depends_on": [3]}),
+        for what, changes in (("text of the Issue", {"title": "Another"}), ("text of the Issue", {"body": "more\n" + BODY}), ("list of acceptance", {"acceptance_criteria": {"ids": ["AC1"], "hash": "sha256:" + "0" * 64}}), ("list of dependencies", {"depends_on": [3]}), ("list of what shows each criterion", {"verification": []}),
                               ("text of the Issue", {"body": "no ticket any more"}),
                               ("was edited since", {"userContentEdits": {"totalCount": 2}}), ("was edited since", {"timelineItems": {"totalCount": 2}})):
             with self.subTest(what):
@@ -470,6 +494,25 @@ class Eligible(Case):
         self.assertEqual(out["approvals"], {"project": given["ready"], "ticket": given["ticket"]})
         self.assertEqual(out["ticket"], self.ticket_facts())
         self.assertEqual(self.everything(), before)
+
+    def test_a_check_that_the_project_does_not_have_would_never_run(self):
+        """Said before the work begins, and not when it is over: what names it can only end as UNKNOWN."""
+        self.say(body=BODY.replace("AC1 none", "AC1 unit, types"))
+        _, out = self.check()
+        found = {r["requirement"]: (r["state"], r["reasons"]) for r in out["requirements"]}
+        self.assertEqual((found["issue"], found["dependencies"]), (("failed", ["AC1 names a check that the configuration of the project does not have"]), ("unproved", ["not looked at: it is not a ticket"])))
+        self.assertIsNone(out["ticket"])
+        self.assertNotIn("types", json.dumps(out))
+        (self.w.ghome / f"overrides-{self.a}.json").write_text(json.dumps({"schema_version": 1, "project_id": self.a, "restrict": {"add_verification": [
+            {"id": n, "adapter": "command", "argv": ["true"], "cwd": ".", "timeout_s": 60} for n in ("types", "unit", "more")]}}))
+        profile = self.record()["config"]["profile"]
+        self.w.run("config", "apply", "--project", "alpha", "--profile", f"{profile['name']}@{profile['version']}", check=True)
+        _, out = self.check()
+        self.assertEqual({r["requirement"]: r["state"] for r in out["requirements"]}["issue"], "met")
+        self.assertEqual(out["ticket"]["verification"], [{"criterion": "AC1", "checks": ["types", "unit"]}, {"criterion": "AC2", "checks": []}])
+        self.say(body=BODY.replace("AC2 none", "AC2 more, less"))
+        _, out = self.check()
+        self.assertEqual([r["reasons"] for r in out["requirements"] if r["requirement"] == "issue"], [["AC2 names a check that the configuration of the project does not have"]])
 
     def test_the_real_command_never_says_so(self):
         given = self.everything_approved()

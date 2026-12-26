@@ -20,11 +20,11 @@ import unittest
 import unittest.mock
 import pathlib
 
-from greenlight_core import approvals, cli, eligibility, identity, ids, intake, leases, policy, registry
+from greenlight_core import approvals, cli, eligibility, identity, ids, intake, leases, policy, registry, verification
 from support import ROOT, discard
 from test_integrity import VALIDATOR
 from test_approval_model import BASE, LEDGER as LEDGER_NODE
-from test_tickets import CLOSED, NODE, Case as TicketCase, body, issue, reopened
+from test_tickets import BODY, CLOSED, NODE, Case as TicketCase, body, issue, reopened
 
 ALIASES = ("api", "tool", "web")
 START = 1_800_000_000
@@ -46,6 +46,7 @@ def project(alias):
 
 class Host(unittest.TestCase):
     """Three projects in one Registry. No test has it open while it starts a process: SQLite does not survive a fork."""
+    shows = {}  # {criterion: the checks that show it}, as the tickets say it
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-")).resolve()
@@ -98,7 +99,7 @@ class Host(unittest.TestCase):
                     states[what] = now
             self.during()
             return rec, {"eligible": set(states.values()) == {"met"}, "commit": self.heads[1], "ledger": {"node_id": self.ledger, "commit": self.heads[0]}, "approvals": approvals, "ended": dict(self.over), "seen": {b: [self.ledger if b == "ledger" else f"R_{alias}", self.heads[b != "ledger"]] for b in self.proved},
-                         "ticket": {"specification": {"hash": policy.digest(["text", alias, issue])}, "acceptance_criteria": {"ids": ["AC1", "AC2"]}},
+                         "ticket": {"specification": {"hash": policy.digest(["text", alias, issue])}, "acceptance_criteria": {"ids": ["AC1", "AC2"]}, "verification": [{"criterion": c, "checks": list(self.shows.get(c, ()))} for c in ("AC1", "AC2")]},
                          "requirements": [{"requirement": r, "state": s, "reasons": [] if s == "met" else [f"synthetic {s}"]} for r, s in states.items()]}, lambda: self.reread
         return ask
 
@@ -224,6 +225,39 @@ class Claim(Host):
         self.assertEqual((run["lease"]["pid"], run["lease"]["heartbeat_at"], run["lease"]["expires_at"], run["lease"]["slot"]), (os.getpid(), stamp(START), stamp(START + leases.SECONDS), 1))
         self.assertEqual([(e["status"], e["recorded_at"]) for e in run["events"]], [("claimed", stamp(START))])
         self.assertEqual(VALIDATOR.errors("event", {**json.loads((ROOT / "schemas/v1/examples/event.example.json").read_text()), "run_id": run_id}), [])  # an id that the contracts accept
+
+    def test_it_records_what_shows_each_criterion(self):
+        """C2.1: as the approved ticket says it. What a ticket says later, or another one, does not change that."""
+        saw = []
+        for alias, issue, shows in (("web", 12, {"AC1": ["types", "unit"]}), ("web", 13, {"AC2": ["unit"]}), ("api", 12, {})):
+            self.shows = shows
+            run_id = self.claimed(alias, issue)
+            self.shows = {"AC1": ["other"], "AC2": ["other"]}
+            with self.at(alias) as h:
+                h.reconcile()
+                h.go_on(run_id)
+                saw.append((run_id, shows))
+                for its_id, its in saw:
+                    self.assertEqual(verification.shown_by(h.store, its_id), its)
+                h.release(run_id, "abandoned")
+        for statement in ("UPDATE claim_checks SET check_id = 'x'", "DELETE FROM claim_checks", f"INSERT OR REPLACE INTO claim_checks VALUES (1, '{saw[0][0]}', 'AC1', 'x')", f"INSERT OR REPLACE INTO claim_checks VALUES (NULL, '{saw[0][0]}', 'AC1', 'unit')"):
+            with self.subTest(statement), self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                self.sql(statement)
+        with contextlib.closing(sqlite3.connect(self.db)) as c, self.assertRaisesRegex(sqlite3.IntegrityError, "FOREIGN KEY"):  # of no claim, and of no criterion of one
+            c.execute("PRAGMA foreign_keys = ON")
+            c.execute("INSERT INTO claim_checks VALUES (NULL, ?, 'AC9', 'unit')", (saw[0][0],))
+
+    def test_a_claim_from_before_tickets_said_what_shows_a_criterion(self):
+        """Its registry has no place for that, and gets one. Nothing is made up for the claim."""
+        self.shows = {"AC1": ["unit"]}
+        run_id = self.claimed()
+        self.sql("DROP TABLE claim_checks")
+        with self.at("web") as h:
+            self.assertEqual(verification.shown_by(h.store, run_id), {})
+            h.reconcile()
+            h.go_on(run_id)
+            h.release(run_id, "abandoned")
+        self.assertEqual({t for t, in self.sql("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'claim_checks'")}, {f"claim_checks_no_{what}" for what in ("update", "delete", "replace")})
 
     def test_of_many_processes_one_gets_it(self):
         """AC1, AC3: all at once, for the same ticket and for others, with the lock of the project and with the database alone."""
@@ -1333,6 +1367,32 @@ class Whole(TicketCase):
             self.assertEqual(h.go_on(run_id), after)
             h.release(run_id, "finished")
         self.assertEqual([e["status"] for e in self.runs()[0]["events"]], ["claimed", "interrupted", "resumed", "finished"])
+
+    def test_what_shows_a_criterion_is_what_was_signed(self):
+        """C2.1, from the text of the Issue to the record of the claim: read, signed, compared, and written down."""
+        (self.home / f"overrides-{self.a}.json").write_text(json.dumps({"schema_version": 1, "project_id": self.a, "restrict": {"add_verification": [{"id": n, "adapter": "command", "argv": ["true"], "cwd": ".", "timeout_s": 60} for n in ("types", "unit")]}}))
+        profile = self.record()["config"]["profile"]
+        self.w.run("config", "apply", "--project", "alpha", "--profile", f"{profile['name']}@{profile['version']}", check=True)
+        self.do(h=self.hash())
+        self.assertTrue(self.verified())
+        self.commit("bootstrap again")
+        self.w.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.repo)
+        self.given["ready"] = self.publish(self.draft(2, self.given["ready"]))
+        self.say(body=BODY.replace("AC1 none", "AC1 unit, types"), userContentEdits={"totalCount": 1})
+        signed = self.ticket_draft(2, self.given["ticket"])
+        with self.at() as h, self.assertRaisesRegex(registry.RegistryError, "ticket-approval: the Issue was edited since"):
+            h.claim(ids.new_run_id(), 12)
+        wrong = self.publish_ticket({**signed, "verification": [{"criterion": "AC1", "checks": ["unit"]}, signed["verification"][1]]})
+        with self.at() as h, self.assertRaisesRegex(registry.RegistryError, "ticket-approval: the list of what shows each criterion is not the approved one"):
+            h.claim(ids.new_run_id(), 12)
+        signed = {**signed, "sequence": 3, "previous": wrong}
+        self.publish_ticket(signed)
+        run_id = ids.new_run_id()
+        with self.at() as h:
+            _, run = h.claim(run_id, 12)
+            self.assertEqual((run["ticket_approval"], verification.shown_by(h.store, run_id)), (approvals.record_hash(signed), {"AC1": ["types", "unit"]}))
+            h.go_on(run_id)
+            h.release(run_id, "abandoned")
 
     def test_nothing_can_be_claimed_for_real(self):
         with self.at(sources=None) as h, self.assertRaisesRegex(registry.RegistryError, "no ledger, approvers or proof"):

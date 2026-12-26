@@ -245,6 +245,15 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   UNIQUE (run_id, criterion),
   FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
 )""",
+# Which check shows which criterion (C2.1): what the approved ticket said when it was claimed. A criterion without a row is one that nothing shows
+"""CREATE TABLE IF NOT EXISTS claim_checks (
+  seq        INTEGER PRIMARY KEY,
+  run_id     TEXT NOT NULL,
+  criterion  TEXT NOT NULL,
+  check_id   TEXT NOT NULL,
+  UNIQUE (run_id, criterion, check_id),
+  FOREIGN KEY (run_id, criterion) REFERENCES claim_criteria(run_id, criterion)
+)""",
 # The Event Journal (B5, journal.py): the events of schemas/v1/event.schema.json, each in the transaction of what it tells of
 """CREATE TABLE IF NOT EXISTS events (
   event_id        INTEGER PRIMARY KEY,
@@ -275,11 +284,11 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {same})
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, same in (
-    ("claim_criteria", "run_id = NEW.run_id AND criterion = NEW.criterion OR seq = NEW.seq"), ("events", "idempotency_key = NEW.idempotency_key OR event_id = NEW.event_id"),
+    ("claim_criteria", "run_id = NEW.run_id AND criterion = NEW.criterion OR seq = NEW.seq"), ("claim_checks", "(run_id, criterion, check_id) = (NEW.run_id, NEW.criterion, NEW.check_id) OR seq = NEW.seq"), ("events", "idempotency_key = NEW.idempotency_key OR event_id = NEW.event_id"),
     ("checkpoints", "checkpoint_id = NEW.checkpoint_id OR previous_checkpoint_id = NEW.previous_checkpoint_id OR event_id = NEW.event_id OR seq = NEW.seq"))),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations",
-                                                                     "claim_criteria", "events", "checkpoints", "verifications", "verification_ends")
+                                                                     "claim_criteria", "claim_checks", "events", "checkpoints", "verifications", "verification_ends")
   for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)

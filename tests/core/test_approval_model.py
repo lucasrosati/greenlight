@@ -22,7 +22,7 @@ from support import ROOT
 from test_integrity import VALIDATOR
 from test_onboarding import APPLY, HALFWAY, Base, Faults, forked
 
-SPEC = {"version": 1, "revision": 7}
+SPEC = {"version": 1, "revision": 8}
 SPEC_TEXT = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 ALICE, BOB, WORKER = 1001, 1002, 9001  # GitHub user ids, all made up
 PROTECTED = {"rules": ["pull_request", "non_fast_forward", "deletion"], "bypass": []}

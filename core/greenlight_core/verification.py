@@ -5,7 +5,9 @@ one and what is kept as evidence is what it was: that is worked out each time, a
 
 What runs is the code of a worker. It runs in a copy of the commit and under the supervisor of B3, and is taken for what it is: its output is counted and not kept, and its reports are only counted too.
 
-It is in shadow mode: it says what it found, and what comes next is for a person. No command uses it yet: no host has a runner (runner()), and nothing says which check shows which criterion (shown_by()).
+Which check shows which criterion is said by the ticket that a person approved, and was written down when its work was taken.
+
+It is in shadow mode: it says what it found, and what comes next is for a person. No command uses it yet, and no host has a runner (runner()).
 """
 from __future__ import annotations
 
@@ -40,9 +42,12 @@ def runner() -> Runner | None:
     return None
 
 
-def shown_by(store, run) -> dict:
-    """{criterion of the ticket: the ids of the checks that show it}. Empty: nothing that a person approves says it yet, and it is not guessed. So every criterion is UNKNOWN."""
-    return {}
+def shown_by(store, run_id) -> dict:
+    """{criterion of the ticket: the ids of the checks that show it}, as the approved ticket said it when it was claimed. One that is not in it is shown by nothing, and so is every one of a claim from before tickets said it."""
+    out = {}
+    for criterion, name in store.db.execute("SELECT criterion, check_id FROM claim_checks WHERE run_id = ? ORDER BY criterion, check_id", (run_id,)):
+        out.setdefault(criterion, []).append(name)
+    return out
 
 
 # ------------------------------------------------------------------------------------------ what it depends on
@@ -79,11 +84,11 @@ def manifest(h, run, proof, host) -> dict:
     if missing := sorted({c["argv"][0] for c in todo} - its.programs.keys()):
         raise NotSetUp(f"this host has no program for {', '.join(map(repr, missing))}, which the checks of this project need; the owner has to set it up. No other one is used")
     loose = git["uncommitted"]["changed_files"] or git["uncommitted"]["untracked_files"]
-    return {"kind": "verification-manifest", "schema_version": 1, "project_id": h.project_id, "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "attempt": made[-1]["number"],
+    return {"kind": "verification-manifest", "schema_version": 2, "project_id": h.project_id, "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "attempt": made[-1]["number"],
             "base_sha": run["base_commit"], "head_sha": None if loose else git["head_sha"],  # work that is not committed has no name
             "checkpoint_id": checkpoints.holds(h, run, made, proof), "fingerprint": proof.fingerprint,
             "configuration": configuration,
-            "criteria": [c for c, in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))], "shown_by": {c: sorted(by) for c, by in shown_by(h.store, run).items()},
+            "criteria": [c for c, in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))], "shown_by": shown_by(h.store, run["run_id"]),
             "checks": todo, **_programs(todo, host), "environment": policy.digest(its.env), "rules": checks.RULES}
 
 

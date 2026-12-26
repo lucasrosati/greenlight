@@ -699,6 +699,7 @@ def _evaluate(conn, home, validator, roots, env, ref, number, going_on=False):
             else:
                 found["onboarding"] = _onboarded(rec, commit, env, tmp)
                 ticket, problems = intake.facts(issue, rec["repo"]["node_id"])
+                problems += intake.without_checks(ticket, policy.resolve(validator, inputs, rec["project_id"], rec["base_branch"]).doc)
                 found["issue"] = eligibility.Found(problems)
                 found["dependencies"] = eligibility.Found(*intake.dependencies(rec, ticket, issue, commit, env)) if not problems and not going_on else eligibility.Found((), ["not looked at: " + ("it is not a ticket" if problems else "the work has begun")])
         given = eligibility.sources()
