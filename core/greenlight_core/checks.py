@@ -61,7 +61,6 @@ def _counted(data) -> tuple[dict, set]:
         raise ValueError("it defines names of its own")
 
     def begins(tag, its):
-        tag = tag.rpartition(" ")[2]  # wherever its name is from, it is no other thing
         if not suites and tag not in _SUITES:
             raise ValueError("another document")
         if tag in _SUITES:
@@ -76,11 +75,10 @@ def _counted(data) -> tuple[dict, set]:
                     said.add(_NUMBERS[k])
         elif tag == "testcase":
             tests.append({_WORDS.get(its[k].lower(), "unclear") for k in ("status", "result") if k in its})
-        elif tag in _INSIDE:
-            (tests[-1] if tests else said).add(_INSIDE[tag])
+        elif (name := tag.rpartition(":")[2]) in _INSIDE or name != tag:  # no program writes a prefix: what has one is never good, and a failure is one
+            (tests[-1] if tests else said).add(_INSIDE.get(name, "unclear"))
 
     def ends(tag):
-        tag = tag.rpartition(" ")[2]
         if tag == "testcase":
             its = tests.pop()
             if how := next((k for k in ("failed", "skipped") if k in its), None if its - {"passed"} else "passed"):
@@ -93,7 +91,7 @@ def _counted(data) -> tuple[dict, set]:
                 said.add("unclear")
             if suites:
                 suites[-1][1] += there
-    parser = expat.ParserCreate(namespace_separator=" ")
+    parser = expat.ParserCreate()
     parser.StartElementHandler, parser.EndElementHandler, parser.StartDoctypeDeclHandler = begins, ends, none
     try:
         parser.Parse(data, True)

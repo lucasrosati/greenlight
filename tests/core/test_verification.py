@@ -173,7 +173,7 @@ class Read(unittest.TestCase):
                 ("it was run, and has a failure", junit(3, inside="<testcase status='run'><failure/></testcase>"), FAIL), ("it is said to be good, and was skipped", junit(3, inside="<testcase status='run' result='skipped'/>"), SKIPPED), ("it says something unknown, and was skipped", junit(3, inside="<testcase status='x'><skipped/></testcase>"), UNKNOWN),
                 *((f"only a number says it: {k}", said(k, 1), result) for k, result in (("skip", SKIPPED), ("skipped", SKIPPED), ("disabled", SKIPPED), ("flakes", UNKNOWN), ("errors", FAIL), ("failures", FAIL))),
                 *((f"a number written in another way: {n}", said("failures", n), FAIL) for n in ("+1", " 1 ", "007")), ("the same, and none", said("failures", "+0"), PASS), ("a number that nobody can read", said("tests", "9" * 5000), UNKNOWN),
-                *((f"the same names, with a prefix: {tag}", f"<testsuite xmlns='u' xmlns:p='u'><testcase/><testcase><p:{tag}/></testcase></testsuite>", result) for tag, result in (("failure", FAIL), ("skipped", SKIPPED), ("flakyError", UNKNOWN), ("system-out", PASS))), ("a prefix that nobody explains", "<p:testsuite><p:testcase/></p:testsuite>", UNKNOWN), ("all of them have one", "<p:testsuites xmlns:p='u'><p:testsuite tests='1'><p:testcase/></p:testsuite></p:testsuites>", PASS),
+                *((f"with a prefix, which no report has: {tag}", f"<testsuite xmlns='u' xmlns:p='u'><testcase/><testcase><p:{tag}/></testcase></testsuite>", result) for tag, result in (("failure", FAIL), ("skipped", SKIPPED), ("flakyError", UNKNOWN), ("system-out", UNKNOWN), ("testcase", UNKNOWN))), ("all of them have one", "<p:testsuite xmlns:p='u'><p:testcase/></p:testsuite>", UNKNOWN), ("a name of its own for all of it", "<testsuite xmlns='u'><testcase/></testsuite>", PASS),
                 *((f"less than none: {k}", said(k, -1), UNKNOWN) for k in ("tests", "failures", "errors", "skipped")), ("numbers of all suites", "<testsuites failures='1'><testsuite><testcase/></testsuite></testsuites>", FAIL),
                 ("words that are none of these", junit(3, inside="<properties><property name='failure' value='error'/></properties><system-out>&lt;failure/&gt;<![CDATA[<failure/>]]></system-out>"), PASS)):
             with self.subTest(what):
@@ -182,7 +182,7 @@ class Read(unittest.TestCase):
     def test_a_failure_that_was_seen_is_not_lost(self):
         """What gives no answer can be asked again. So a failure that is taken for that could pass at the next try."""
         torn = "<testsuites><testsuite><testcase/><testcase><failure>\x1b[31m</failure></testcase></testsuite></testsuites>"
-        for what, text in (("there were more tests than it shows", junit(2, 1, tests="4")), ("a number that is none, before it", junit(2, 1, errors="")), ("one that nobody can read, before it", junit(2, 1, errors="9" * 5000)), ("one after it", f"<testsuites>{junit(1, 1)[12:-13]}<testsuite tests='x'/></testsuites>"), ("a letter that XML does not have", torn), ("cut off after it", junit(1, 1)[:-20]),
+        for what, text in (("there were more tests than it shows", junit(2, 1, tests="4")), ("a number that is none, before it", junit(2, 1, errors="")), ("one that nobody can read, before it", junit(2, 1, errors="9" * 5000)), ("one after it", f"<testsuites>{junit(1, 1)[12:-13]}<testsuite tests='x'/></testsuites>"), ("a letter that XML does not have", torn), ("a prefix that nobody explains", "<testsuite><testcase><failure p:x='y'/></testcase></testsuite>"), ("cut off after it", junit(1, 1)[:-20]),
                            ("another one was tried again", junit(1, 1, inside="<testcase><flakyFailure/></testcase>")), ("a word that nobody knows", junit(1, 1, inside="<testcase status='?'/>"))):
             for exit_ in (0, 1, 125, 126, 200, 255, -6):  # some programs end with the number of the tests that failed
                 with self.subTest(what, exit=exit_):
@@ -209,6 +209,7 @@ class Read(unittest.TestCase):
         began = time.monotonic()
         self.assertEqual(self.of("tests", 0, report_xml="<testsuites>" + "<testsuite tests='1'><testcase name='a'/></testsuite>" * 100_000 + "</testsuites>"), PASS)
         self.assertEqual(self.of("tests", 0, report_xml="<testsuite tests='1'>" * 100_000 + "<testcase/>" * 100_000 + "</testsuite>" * 100_000), PASS)
+        self.assertEqual(self.of("tests", 0, report_xml=f"<testsuite xmlns:p='{'u' * 500_000}'>" + "<testcase p:x='1'/>" * 100_000 + "</testsuite>"), PASS)  # a long name is not made longer by using it
         self.assertLess(time.monotonic() - began, 30)
 
     def test_what_is_no_report(self):

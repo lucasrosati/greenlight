@@ -47,7 +47,7 @@ For all of them: what Greenlight ended is `UNKNOWN`, because that can be why som
 | failed | `<failure>`, `<error>`; `failures` or `errors` above 0; `status` or `result` is `fail`, `failed`, `failure` or `error` |
 | skipped | `<skipped>`; `skipped`, `skip` or `disabled` above 0; `status` or `result` is `notrun`, `disabled`, `suppressed`, `skipped`, `skip`, `ignored` or `pending` |
 | tried again | `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`; `flakes` above 0 |
-| nothing that can be gone by | `status` or `result` is another word than these and than `run`, `completed`, `passed`, `pass`, `success` or `ok`; a count that is no number; more `tests` than there are; XML that ends or breaks in the middle |
+| nothing that can be gone by | `status` or `result` is another word than these and than `run`, `completed`, `passed`, `pass`, `success` or `ok`; a count that is no number; more `tests` than there are; an element with a prefix, but for a failure; XML that ends or breaks in the middle |
 
 **A failure that was seen is not lost to anything else that is wrong**, also if the rest of the report cannot be read, unless Greenlight ended the program: what gives no answer can be asked again, and so a real failure could pass at the next try.
 
