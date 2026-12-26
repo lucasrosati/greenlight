@@ -222,7 +222,7 @@ def _verifications(store, run_id) -> list | None:
         made = [{"number": v["number"], "head_sha": v["manifest"]["head_sha"], "started_at": v["started_at"], "recorded_at": v["end"] and v["end"]["recorded_at"], "status": v["end"] and v["end"]["status"], "reason": v["end"] and v["end"]["reason"],
                  "criteria": {c: m["result"] for c, m in v["end"]["matrix"].items()} if v["end"] else {}, "checks": [{k: c[k] for k in ("id", "adapter", "result", "reason")} for c in v["end"]["checks"]] if v["end"] else []} for v in verification.of(store.db, run_id)]
         good = all(journal.TIME.fullmatch(t) for v in made for t in (v["started_at"], v["recorded_at"]) if t is not None) and all(v["head_sha"] is None or journal.COMMIT.fullmatch(v["head_sha"]) for v in made) \
-            and all(_CRITERION.fullmatch(c) for v in made for c in v["criteria"]) and all(re.fullmatch(checks._NAME, c["id"]) for v in made for c in v["checks"])
+            and all(_CRITERION.fullmatch(c) for v in made for c in v["criteria"]) and all(re.fullmatch(checks.NAME, c["id"]) for v in made for c in v["checks"])
         return made if good else None
     except (registry.RegistryError, TypeError):
         return None

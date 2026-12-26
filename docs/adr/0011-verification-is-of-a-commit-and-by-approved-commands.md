@@ -1,6 +1,6 @@
 # ADR-0011: A verification is of a commit, by commands that a person approved, and holds only while nothing changed
 
-- Status: Proposed 2026-12-25 (#65). It is accepted when its PR is merged by the owner
+- Status: Accepted (2026-12-26, by the merge of #66 by the owner). Which check shows which criterion is decided in [ADR-0012](0012-the-ticket-says-what-shows-each-criterion.md)
 - Spec: [§6](../spec/v1.md#6-configuration-and-policy), [§7](../spec/v1.md#history-phase-and-end), [§12.1](../spec/v1.md#121-verification), revision 7
 
 ## Context

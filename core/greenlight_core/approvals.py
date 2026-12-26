@@ -17,7 +17,7 @@ import tempfile
 
 from . import bootstrap, executables, gitio, policy, strictjson
 
-SPEC = {"version": 1, "revision": 7}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
+SPEC = {"version": 1, "revision": 8}  # of docs/spec/v1.md: what this Greenlight follows, and what an approval has to name
 ARTIFACTS = ("AGENTS.md", "CLAUDE.md")
 NAMESPACES = {"project": "greenlight-approval", "ticket": "greenlight-ticket-approval"}
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -68,7 +68,7 @@ SHAPES = {
                          "artifacts": {"commit": str, **dict.fromkeys(ARTIFACTS, str)}},
     "project-revocation": {**_ENTRY, "reason": str},
     "ticket-approval": {**_ENTRY, "repository": _REPOSITORY, "spec": _SPEC, "issue": _ISSUE, "specification": {"hash": str, "edits": int, "renames": int},
-                        "reopenings": {"count": int, "last": (str, type(None))}, "acceptance_criteria": {"ids": [str], "hash": str}, "depends_on": [int]},
+                        "reopenings": {"count": int, "last": (str, type(None))}, "acceptance_criteria": {"ids": [str], "hash": str}, "verification": [{"criterion": str, "checks": [str]}], "depends_on": [int]},
     "ticket-revocation": {**_ENTRY, "issue": _ISSUE, "reason": str},
 }
 
@@ -365,6 +365,6 @@ def ticket(record, facts, ledger, host, *, env, tmp, ended=None) -> tuple[str, s
         if (now["edits"], now["renames"]) != (then["edits"], then["renames"]):
             raise Ended("the Issue was edited since, even if it was changed back")
         compare(("repository", last["repository"]["node_id"] == facts["repository"]), ("text of the Issue", then["hash"] == now["hash"]), ("list of acceptance criteria", last["acceptance_criteria"] == facts["acceptance_criteria"]),
-                ("list of dependencies", last["depends_on"] == facts["depends_on"]))
+                ("list of what shows each criterion", last["verification"] == facts["verification"]), ("list of dependencies", last["depends_on"] == facts["depends_on"]))
         return h
     return _verdict(judge, {} if ended is None else ended)

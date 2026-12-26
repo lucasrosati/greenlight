@@ -9,7 +9,7 @@ import html
 import re
 import subprocess
 
-from . import approvals, executables, gitio, identity, policy, strictjson
+from . import approvals, checks, executables, gitio, identity, policy, strictjson
 
 MAX_DEPENDENCIES = 50
 
@@ -88,8 +88,9 @@ _LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:(?:\\.|[^\]\\])*$|.*\
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
 _LINK = re.compile(r"<https?://")
-_CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
+_CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]{0,8}) +(\S.*)")
 _DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
+_SHOWN = re.compile(rf"- (AC[1-9][0-9]{{0,8}}) +({checks.NAME}(?:, *{checks.NAME})*)")
 def _name(heading) -> str:
     """The letters of a heading: markup, spaces and punctuation do not make it another one."""
     return "".join(re.findall(r"[^\W_]", heading)).casefold()
@@ -117,9 +118,11 @@ def _split(body, problems):
                     problems.append("it has a heading with a link or an escape")
                 here = []
                 sections.setdefault(_name(heading[2]), []).append(here)
-                if re.fullmatch(" {0,3}", heading[1]):
+                if not heading[1]:
                     content = here
                     continue
+                if re.fullmatch(" {1,3}", heading[1]):  # after an item of a list it is a part of that, or ends it
+                    problems.append("it has a heading that does not begin at the start of a line")
         content.append(line)
     return text, sections
 
@@ -146,6 +149,27 @@ def _criteria(lines, problems) -> list[dict]:
     if not out:
         problems.append("it has no acceptance criteria")
     return out
+
+
+def _verification(lines, criteria, problems) -> list[dict]:
+    """[{criterion, checks: the ids of what shows it}], in the order of the criteria. Whether the project has those checks is not known here."""
+    by, before = {}, len(problems)
+    for line in filter(str.strip, lines):
+        m = _SHOWN.fullmatch(line.rstrip())
+        names = re.split(", *", m[2]) if m else []
+        if not m or "none" in names and len(names) > 1:
+            problems.append("a line under Verification is not a criterion and its checks (- AC1 unit, types, or - AC1 none)")
+            return []
+        if m[1] in by:
+            problems.append(f"under Verification {m[1]} is there twice")
+        if len(set(names)) < len(names):
+            problems.append(f"{m[1]} names a check twice")
+        by[m[1]] = sorted(set(names) - {"none"})
+    if criteria:  # if not, that is the problem
+        problems += [f"under Verification there is {c}, which is no criterion" for c in by if c not in criteria]
+        if missing := [c for c in criteria if c not in by]:
+            problems.append(f"it does not say what shows {', '.join(missing)} (none, when nothing does)")
+    return [{"criterion": c, "checks": by[c]} for c in criteria] if len(problems) == before else []
 
 
 def _depends_on(lines, number, problems) -> list[int]:
@@ -189,18 +213,25 @@ def facts(issue, repository=None) -> tuple[dict | None, list[str]]:
     if any(map(_LABEL.match, text)):
         problems.append("it has a line that begins a link or footnote definition ([name]:), which the page does not show")
     found = {}
-    for name in ("Acceptance criteria", "Depends on"):
+    for name in ("Acceptance criteria", "Verification", "Depends on"):
         same = sections.get(_name(name), [])
         if len(same) != 1:
             problems.append(f"it has {'more than one' if same else 'no'} section {name}")
         found[name] = same[0] if len(same) == 1 else None
     criteria = [] if found["Acceptance criteria"] is None else _criteria(found["Acceptance criteria"], problems)
+    shown = [] if found["Verification"] is None else _verification(found["Verification"], [c["id"] for c in criteria], problems)
     depends = [] if found["Depends on"] is None else _depends_on(found["Depends on"], issue["number"], problems)
     return {"issue": {"number": issue["number"], "node_id": issue["id"]}, "repository": issue["repository"]["id"], "depends_on": depends,
             "specification": {"hash": policy.digest({"title": issue["title"], "body": issue["body"]}), "edits": issue["userContentEdits"]["totalCount"],
                               "renames": issue["timelineItems"]["totalCount"]},
             "reopenings": {"count": issue["reopenings"]["totalCount"], "last": next((e["id"] for e in issue["reopenings"]["nodes"]), None)},
-            "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}}, problems
+            "acceptance_criteria": {"ids": [c["id"] for c in criteria], "hash": policy.digest(criteria)}, "verification": shown}, problems
+
+
+def without_checks(ticket, configuration) -> list[str]:
+    """Why the checks that a ticket names cannot show anything in this project: the ones that its configuration does not have would never run."""
+    there = {c["id"] for c in configuration.get("verification", ())}
+    return [f"{v['criterion']} names a check that the configuration of the project does not have" for v in (ticket or {"verification": ()})["verification"] if not there.issuperset(v["checks"])]
 
 
 # ------------------------------------------------------------------------------------------ what comes first

@@ -1,7 +1,7 @@
 # ADR-0008: Approval of a ticket: its own signed record in the same ledger
 
 - Status: Accepted (2026-12-23, owner's decision on #35)
-- Spec: [§7](../spec/v1.md#approval-of-a-ticket), revision 4; decision 8 since revision 5 (#38). Answers §17, question 2, for tickets.
+- Spec: [§7](../spec/v1.md#approval-of-a-ticket), revision 4; decision 8 since revision 5 (#38). Answers §17, question 2, for tickets. The third section of a ticket, and its field in the record, are of [ADR-0012](0012-the-ticket-says-what-shows-each-criterion.md), revision 8.
 - Builds on [ADR-0007](0007-project-approval-model.md)
 
 ## Context

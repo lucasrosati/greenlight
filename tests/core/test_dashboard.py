@@ -75,13 +75,13 @@ class Shown(Runs, Looks):
 
     def test_a_run_that_was_verified(self):
         """C2: what it says of each criterion, and nothing that a check printed."""
-        self.profile, secret = "web-react", "sk-synthetic-0123456789"
+        self.profile, self.shows, secret = "web-react", {"AC1": ["unit"]}, "sk-synthetic-0123456789"
         with self.store() as s, s.tx():
             rec = s.get("web")
             s._write_config(rec, {**self.shipped(), "overrides": {"schema_version": 1, "project_id": rec["project_id"], "restrict": {"add_verification": [{"id": "unit", "adapter": "command", "argv": ["sh", "-c", "cat $HOME/says; exit $(cat $HOME/exit)"], "cwd": ".", "timeout_s": 60}]}}})
         (self.worker_home / "says").write_text(secret)
         (self.worker_home / "exit").write_text("0")
-        with unittest.mock.patch.object(verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"HOME": str(self.worker_home), "PATH": "/usr/bin:/bin"})), unittest.mock.patch.object(verification, "shown_by", lambda *_: {"AC1": ["unit"]}), self.working() as (h, run_id, where):
+        with unittest.mock.patch.object(verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"HOME": str(self.worker_home), "PATH": "/usr/bin:/bin"})), self.working() as (h, run_id, where):
             self.assertEqual(self.ask(f"/api/runs/{run_id}")["verifications"], [])
             self.implement(h, run_id, WORK, "git add -A; git commit -q -m work")
             verification.verify(h, run_id, 1, self.env)
