@@ -93,11 +93,7 @@ def work(classes, queue, parent, report):
     Result.over = staticmethod(lambda: not go.exists() or os.getppid() != parent)
     os.set_inheritable(queue, False)  # it is for no program that a test starts
     with report.with_suffix(".txt").open("w", encoding="utf-8", errors="backslashreplace") as said:
-        try:
-            result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
-        except KeyboardInterrupt:
-            go.unlink(missing_ok=True)  # and not a new file: there may be no room for one
-            raise
+        result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
     report.write_text(json.dumps({"ran": result.ran, "skipped": [t.id() for t, _ in result.skipped], "good": result.wasSuccessful() and not result.expectedFailures}))
 
 
@@ -129,9 +125,14 @@ if __name__ == "__main__":
         sys.exit(f"no such file of tests: {' '.join(gone)}")
     there = collections.Counter(i for found in files.values() for i in found_in(found[0]))
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
-    classes = [list(tests) for _, tests in itertools.groupby(flat(unittest.TestLoader().loadTestsFromNames(names)), type)]
-    if mine:
-        sys.exit(work(classes, int(mine[0]), int(mine[1]), pathlib.Path(mine[2])))
+    try:
+        classes = [list(tests) for _, tests in itertools.groupby(flat(unittest.TestLoader().loadTestsFromNames(names)), type)]
+        if mine:
+            sys.exit(work(classes, int(mine[0]), int(mine[1]), pathlib.Path(mine[2])))
+    except KeyboardInterrupt:  # from the first file that is loaded to the last word of the report
+        if mine:
+            pathlib.Path(mine[2]).with_name(GO).unlink(missing_ok=True)  # and not a new file: there may be no room for one
+        raise
     with tempfile.TemporaryDirectory(prefix="greenlight-core-") as out:
         results = run(names, classes, pathlib.Path(out))
     if lost := [r for r in results if isinstance(r, str)]:

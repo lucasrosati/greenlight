@@ -185,7 +185,7 @@ class Groups(unittest.TestCase):
     def test_no_other_test_begins(self):
         """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them, also while a class is being prepared. Each comes to the end of its test. A lost disk has no room for a new file."""
         text = textwrap.dedent("""\
-            import atexit, os, pathlib, time, unittest
+            import atexit, pathlib, sys, time, unittest
             HERE = pathlib.Path(__file__).parent
             class Both:
                 def until(self, *names):
@@ -214,14 +214,25 @@ class Groups(unittest.TestCase):
                     self.begin()
                     self.until("WAITS")
                 def test_b(self): (HERE / "later").touch()
+            if LOADS and "--work" in sys.argv:
+                try:
+                    (HERE / "first").touch(exist_ok=False)
+                except FileExistsError:
+                    pass  # the other one has the tests
+                else:
+                    T().until("T")
+                    atexit.register((HERE / "U ended").touch)
+                    (HERE / "U").touch()
+                    raise KeyboardInterrupt
             """)
-        for what, end, waits, prepares in (
-                ("the disk is lost", "pathlib.Path.touch = None; raise KeyboardInterrupt", "T ended", False),
-                ("the program is gone", "self.until('killed')", "killed", False),
-                ("the same before the first test of a class", "self.until('killed')", "killed", True)):
+        for what, end, waits, prepares, loads in (
+                ("the disk is lost", "pathlib.Path.touch = None; raise KeyboardInterrupt", "T ended", False, False),
+                ("the same while the files are loaded", "self.until('U ended')", "T", False, True),
+                ("the program is gone", "self.until('killed')", "killed", False, False),
+                ("the same before the first test of a class", "self.until('killed')", "killed", True, False)):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 here = pathlib.Path(d)
-                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits).replace("PREPARES", str(prepares)))
+                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits).replace("PREPARES", str(prepares)).replace("LOADS", str(loads)))
                 p = subprocess.Popen([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "TMPDIR": d, "PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.addCleanup(p.kill)
                 until = time.monotonic() + 30
