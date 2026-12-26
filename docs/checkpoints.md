@@ -25,6 +25,7 @@ It is not a git commit either. Nothing is committed, staged, stashed or reset fo
 |---|---|---|
 | `IMPLEMENTED` | an attempt ended well **and** its work is on the branch of the run, committed or not | the end of the attempt, and the event |
 | `VERIFIED` | a [verification](verification.md) of the commit passed | the end of the verification, and both events |
+| `REVIEWED` | a [review](review.md) of the commit passed, after a verification that holds | the end of the review, and its events |
 | `INTERRUPTED` | the process at work was gone, or late; or a session was stopped while the run went on, for example because the disk was getting full | the event |
 | `BLOCKED` | an approval of the claim could not be used | the event |
 
@@ -33,14 +34,14 @@ It is not a git commit either. Nothing is committed, staged, stashed or reset fo
 - **Only what the provider left is its work.** If anything in the worktree was changed after it was seen that nothing is left of the session, and before the checkpoint was made, nobody can say what of it is whose: the attempt counts as interrupted, and what is there stays. The system keeps the time of the last change of every file, and nobody can set it back.
 - **A computer that cannot look says nothing about the work.** Without room on the disk, or with an error of it, the attempt keeps having no end, and it is asked again. It does not fail for that.
 - An interruption or a block is written down before anything else begins, also when somebody makes the worktree or starts an attempt without asking what comes next, and **before the worktree of the run is deleted**. The run can be closed without it.
-- The other classifications of the contract belong to steps that do not exist yet. One that says `MERGED` is refused, whoever wrote it, and so is a `VERIFIED` one without a verification that passed.
+- The other classifications of the contract belong to steps that do not exist yet. One that says `MERGED` is refused, whoever wrote it, and so is a `VERIFIED` or a `REVIEWED` one without a verification or a review that passed.
 - The same fact has one checkpoint: its `idempotency_key` names the attempt or the event of the claim. To write it again changes nothing.
 
 Each has its `checkpoint.written` event, as §9.2 wants, among the other events of the run in the [Event Journal](journal.md).
 
 ## What is in it
 
-The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them, but in a `VERIFIED` one), the gates (`not_run`, but for the verification in a `VERIFIED` one), how each attempt ended, what the last one used, and who had the lease.
+The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them, but in a `VERIFIED` and a `REVIEWED` one), the gates (`not_run`, but for the verification in a `VERIFIED` one, and that and the review in a `REVIEWED` one), how each attempt ended, what the last one used, and who had the lease.
 
 **The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were found for the last attempt (for the claim, if there is none) are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
 
@@ -74,6 +75,7 @@ All checkpoints of a run are read together, and used only if everything adds up:
 | `IMPLEMENTING` | `implement`, and the number of the attempt | no attempt implemented the ticket, or somebody changed the work since then |
 | `IMPLEMENTED` | `verify` | the last attempt implemented it, and the work is exactly as its checkpoint says |
 | `IMPLEMENTED` or `VERIFYING` | `verify`, `review` or `person` | it was verified, or somebody tried to: [verification.md](verification.md#what-comes-next) |
+| `VERIFYING` or `REVIEWING` | `review` or `person` | it was reviewed, or somebody tried to: [review.md](review.md#what-comes-next) |
 | `FAILED` | `person` | another attempt would be needed, and the attempts or the budget are used up. If the work is put back exactly, it is `IMPLEMENTED` again |
 | `BLOCKED` | `person` | an approval cannot be used |
 | none | none | the run is closed |
