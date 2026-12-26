@@ -101,15 +101,15 @@ jobs:
         group: [1, 2, 3, 4, 5]
         include:
           - group: 1
-            modules: test_approval_model test_executables test_skills test_verification
+            modules: test_config_cli test_executables test_isolation test_providers
           - group: 2
-            modules: test_bootstrap_cli test_canon test_integrity test_leases test_lifecycle test_policy test_providers test_schema
+            modules: test_discover test_doctor test_integrity test_policy_verification test_schema test_verification
           - group: 3
-            modules: test_isolation test_journal test_onboarding test_registry_cli
+            modules: test_bootstrap_cli test_dashboard test_lifecycle test_review
           - group: 4
-            modules: test_config_cli test_discover test_doctor test_groups test_paths test_policy_verification test_review
+            modules: test_journal test_leases test_onboarding test_paths test_skills test_worktrees
           - group: 5
-            modules: test_checkpoints test_dashboard test_tickets test_worktrees
+            modules: test_approval_model test_canon test_checkpoints test_groups test_policy test_registry_cli test_tickets
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
