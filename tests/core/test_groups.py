@@ -116,6 +116,8 @@ class Groups(unittest.TestCase):
                 ("the tests of another class", case + it + "class U(T): ...\n", "test_it_.U.test_it is there 0 times and ran 1 times"),
                 ("the tests of another file", case + it + "from test_lent_ import L\n", "test_lent_.L.test_it is there 0 times and ran 1 times"),
                 ("a hook", case + it + "def load_tests(loader, tests, pattern): return unittest.TestSuite()\n", "test_it_.T.test_it is there 1 times and ran 0 times"),
+                ("a suite with a way of its own to run", case + it + "class S(unittest.TestSuite):\n    def run(self, result, debug=False): raise SystemExit(super().run(result, debug) and 'it is not good')\n"
+                 "def load_tests(loader, tests, pattern): return S(tests)\n", "S is a suite of its own"),
                 ("a filter", case + it + "    def test_that(self): ...\nunittest.defaultTestLoader.testNamePatterns = ['*that']\n", None),
                 ("a directory with the name of the file", None, "test_it_.T.test_it is there 1 times and ran 0 times"),
                 ("the file ends the program", case + it + "raise SystemExit(0)\n", "ended the program"),
@@ -206,6 +208,7 @@ class Groups(unittest.TestCase):
                 @classmethod
                 def setUpClass(cls):
                     if PREPARES:
+                        cls.addClassCleanup((HERE / "cleaned").touch)
                         cls().begin()
                         cls().until("killed")
                 def test_a(self):
@@ -245,6 +248,7 @@ class Groups(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertNotEqual(p.wait(), 0)
                 self.assertFalse((here / "later").exists())
+                self.assertEqual((here / "cleaned").exists(), prepares)
                 self.assertFalse((here / "finished").exists())
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):

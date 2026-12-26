@@ -8,6 +8,7 @@ for example because both machines lack the same program. So a person looks at it
 The classes run in a few processes at once, because most of a test is waiting for one program after another. Each process takes the next class when it is done with one. What they say is shown when all have ended; before that, there is only which test began.
 """
 import collections
+import functools
 import itertools
 import json
 import os
@@ -59,8 +60,6 @@ class Result(unittest.TextTestResult):
         self.ran = collections.Counter()
 
     def startTest(self, test):
-        if self.over():  # since the class was prepared
-            raise KeyboardInterrupt
         super().startTest(test)
         self.ran[test.id()] += 1
         os.write(2, f"began {test.id()}\n".encode())  # one write, so that two processes do not mix their lines
@@ -79,12 +78,19 @@ class Drawn(unittest.TestSuite):
             for test in self.classes[int.from_bytes(one)]:
                 if Result.over():
                     return
+                test.run = functools.partial(self.unless_over, test.run)  # asked again when its class is prepared, which can take long
                 yield test
+
+    @staticmethod
+    def unless_over(run, result):
+        return result if Result.over() else run(result)
 
 
 def flat(suite):
+    if type(suite) is not unittest.TestSuite:  # what it does besides running its tests would be lost
+        sys.exit(f"{type(suite).__name__} is a suite of its own, and only its tests would run")
     for t in suite:
-        yield from flat(t) if isinstance(t, unittest.TestSuite) else (t,)
+        yield from flat(t) if isinstance(t, unittest.BaseTestSuite) else (t,)
 
 
 def work(classes, queue, parent, report):
