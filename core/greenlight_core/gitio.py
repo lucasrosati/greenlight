@@ -80,24 +80,25 @@ def git(args, cwd, env, timeout=20) -> str:
     return out
 
 
-def read(args, repo, env, input=b"", ok=(0,)) -> tuple[int, bytes]:
+def read(args, repo, env, input=b"", ok=(0,), keep=()) -> tuple[int, bytes]:
     """run() in the repository whose .git is in `repo`, and in no other above it."""
-    rc, out = run([f"--git-dir={repo}/.git", *args], repo, env, input=input)
+    rc, out = run([f"--git-dir={repo}/.git", *args], repo, env, input=input, keep=keep)
     if rc not in ok:
         raise GitError(f"git {args[0]} failed")
     return rc, out
 
 
-def objects(names, repo, env) -> list[bytes]:
+def objects(names, repo, env, keep=()) -> list[bytes]:
     """The content of each object, in the order of `names`."""
-    data, out = read(["cat-file", "--batch"], repo, env, "".join(f"{n}\n" for n in names).encode("utf-8", "surrogateescape"))[1], []
+    data, out = read(["cat-file", "--batch"], repo, env, "".join(f"{n}\n" for n in names).encode("utf-8", "surrogateescape"), keep=keep)[1], []
+    at = 0
     for _ in names:
-        header, _, data = data.partition(b"\n")
-        size = header.rpartition(b" ")[2]
+        end = data.find(b"\n", at)
+        size = data[at:max(end, at)].rpartition(b" ")[2]
         if not size.isdigit():  # "<name> missing"
             raise GitError("git cat-file failed")
-        out.append(data[:int(size)])
-        data = data[int(size) + 1:]
+        out.append(data[end + 1:end + 1 + int(size)])
+        at = end + 2 + int(size)
     return out
 
 

@@ -172,7 +172,7 @@ def _claude_opinion(text) -> tuple:
 
 
 def _claude_heard(text) -> list:
-    r = opinions.parsed(text)
+    r = opinions.parsed(text) or opinions.parsed(text.lstrip().partition("\n")[0])  # it is one line, whatever comes after it
     return [r.get("structured_output")] if isinstance(r, dict) else []
 
 

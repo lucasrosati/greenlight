@@ -67,7 +67,7 @@ It is closed: a key more or less, another word or a longer text, and it is no an
 | `FAIL` with something to settle, within all limits | `fail` |
 | everything else: no answer, one that is cut off, in another form, without the right receipt or about a file that is not there; one that contradicts itself; `UNKNOWN`; a session that was ended, or ended with an error; more used than allowed, or a budget and no word of what was used; a tool that was used | `inconclusive`, which is `UNKNOWN` |
 
-**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again. It is heard in everything that the session printed, also in an earlier message, in one of a session that failed, and in what came before the limit for what may be printed. What was found is kept then too, if it is in the form and has the receipt.
+**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again. It is heard in everything that the session printed, also in an earlier message, in one of a session that failed, and in what came before the limit for what may be printed. What was found is kept then too, if it is in the form and has the receipt: everything once, and what has to be settled first.
 
 ## After the verification, and never in its place
 
@@ -114,7 +114,7 @@ Its raw answer, its thoughts and the text that it was given are not kept. The su
 | no review of this work yet | `VERIFYING` | `review` |
 | it passed, and holds | `REVIEWING` | `person`: there is no step after it yet |
 | something has to be settled | `REVIEWING` | `person` |
-| it gave no answer, and nothing in it says that something is wrong | `REVIEWING` | `review` again, up to `limits.max_attempts` times for this work, and then `person` |
+| it gave no answer, and nothing in it says that something is wrong | `REVIEWING` | `review` again, up to `limits.max_attempts` times for this change, and then `person` |
 | the change is too large or cannot be shown | `REVIEWING` | `person` |
 | the budget is used up, or is of something that the provider does not report | as it is | `person` |
 | it does not hold any more: its evidence, the reviewer, the skills or the rules are not what they were | `VERIFYING` | `review`, as often in all as said above |
@@ -125,7 +125,7 @@ Its raw answer, its thoughts and the text that it was given are not kept. The su
 
 ## Budget
 
-`limits.budget` of the provider that reviews counts for its reviews: each one, all in this run, and all under this approval of the ticket. A review takes no attempt away from the implementation. If nobody was asked, nothing was used. What is not known counts for all that it was allowed, as [for an attempt](providers.md#limits-of-a-session).
+`limits.budget` of the provider that reviews counts for its reviews: each one, all in this run, and all under this approval of the ticket. A review takes no attempt away from the implementation. If the change could not be given to anybody, nothing was used. Once a session is written down, what is not known counts for all that it was allowed, also if it never came to begin, as [for an attempt](providers.md#limits-of-a-session).
 
 ## Interruptions
 

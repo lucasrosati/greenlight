@@ -111,10 +111,11 @@ def judge(answer, its, names, clean=True, heard=()) -> dict:
     """{verdict, reason, alarm, findings} of an answer that was parsed, or None if there was none. `its` is the receipt of the question, `names` are the files that there are in either commit, `clean` is whether the reviewer did nothing else than
     answer, and `heard` is every answer that can be found in what it said. If one of them says that something is wrong, what it found is kept, also when none of it counts."""
     wrong = [a for a in heard if says_wrong(a)]
-    whole = next((a["findings"] for a in reversed(wrong) if _formed(a) and a["receipt"] == its and _there(a, names)), [])
+    others = [f for a in wrong if _formed(a) and a["receipt"] == its and _there(a, names) for f in a["findings"]]
 
     def said(reason, findings=()):
-        findings = findings if any(f["severity"] in SETTLE for f in findings) else [*findings, *whole][:FINDINGS]
+        if others:  # each once, and the worst first: no small one takes the place of one that has to be settled
+            findings = sorted({strictjson.dumps(f): f for f in (*others, *findings)}.values(), key=lambda f: SEVERITIES.index(f["severity"]))[:FINDINGS]
         return {"verdict": UNKNOWN if reason else answer["verdict"], "reason": reason, "alarm": bool(wrong) or says_wrong(answer), "findings": list(findings)}
     if answer is None:
         return said("it gave no answer that can be read")

@@ -153,14 +153,16 @@ def _wrong(r) -> bool:
 
 def _following(h, run, made, plan, found) -> tuple[str, str, int | None, str | None]:
     """What comes next of verified work with this manifest, as stage() says it: whether a review holds, whether another one could say more, or whether a person has to look."""
-    same, over = _same(h, run, _subject(plan)), False
+    every, over = _same(h, run, _subject(plan)), False
+    same = [r for r in every if r["manifest"]["base_sha"] == plan["base_sha"]]  # from another base it is another change: what could not be shown or answered there says nothing here
     try:
         _left(h, run, plan["reviewer"]["provider"])
     except (attempts.Exhausted, attempts.Unmeasured):
         over = True
+    wrong = any(map(_wrong, every))
     if not same:
-        return (found[0], "person", *found[2:]) if over else found
-    last, ck, wrong = same[-1], found[3], any(map(_wrong, same))
+        return (found[0], "person", *found[2:]) if over or wrong else found
+    last, ck = same[-1], found[3]
     exactly, passed = last["manifest_hash"] == policy.digest(plan), last["end"]["status"] == "pass"  # which run it is of is in the manifest too
     there = exactly and (not passed or _record(h.store, run, last) is not None)  # evidence that is not there any more has to be made again
     if there and passed and not wrong:

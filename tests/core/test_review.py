@@ -220,10 +220,14 @@ class Adapters(unittest.TestCase):
         """The rest cannot be read, or says that it failed."""
         wrong = json.dumps(answer(FAIL, finding("high")))
         for what, provider, text in (("cut off after it", "codex", said_by_codex(wrong) + '{"type": "item.comp'), ("two turns", "codex", said_by_codex(wrong) * 2), ("bytes that are no text", "codex", said_by_codex(wrong) + "\udcff"), ("a turn that failed", "codex", codex([{"type": "item.completed", "item": {"type": "agent_message", "text": wrong}}, {"type": "turn.failed"}])),
-                                     ("a session that failed", "claude", claude(structured_output=json.loads(wrong), is_error=True)), ("over its budget", "claude", claude(structured_output=json.loads(wrong), subtype="error_max_budget_usd", is_error=True)), ("a result without a word that it needs", "claude", json.dumps({"structured_output": json.loads(wrong)}))):
+                                     ("more after it", "claude", claude(structured_output=json.loads(wrong)) + "\nnoise {"), ("a session that failed", "claude", claude(structured_output=json.loads(wrong), is_error=True)), ("over its budget", "claude", claude(structured_output=json.loads(wrong), subtype="error_max_budget_usd", is_error=True)), ("a result without a word that it needs", "claude", json.dumps({"structured_output": json.loads(wrong)}))):
             with self.subTest(what):
                 opinion = opinions.told(providers.reviewed(provider, text.encode("utf-8", "surrogateescape"), {"receipt": RECEIPT, "names": NAMES})["opinion"])
                 self.assertEqual((opinion["verdict"], opinion["alarm"], opinion["findings"]), (UNKNOWN, True, [finding("high")]))  # and a person can read what
+        many = [finding(title=f"small {n}") for n in range(50)]
+        texts = [{"type": "agent_message", "text": json.dumps(a)} for a in (answer(FAIL, finding("high")), answer(FAIL), answer(FAIL, finding("critical", None, None), finding("high")))]
+        opinion = self.reviewed("codex", said_by_codex(answer(PASS, *many), *texts))[1]
+        self.assertEqual((len(opinion["findings"]), opinion["findings"][:3]), (50, [finding("critical", None, None), finding("high"), many[0]]))  # none of them pushes out what has to be settled
         for bad in (answer(FAIL, finding("high"), receipt="0" * 16), answer(FAIL, finding("high", "code/none.txt")), {**answer(FAIL, finding("high")), "note": SECRET}):  # of another question, or not in the form: known, and not kept
             opinion = self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(bad)}))[1]
             self.assertEqual((opinion["verdict"], opinion["alarm"], opinion["findings"]), (UNKNOWN, True, []))
@@ -674,6 +678,17 @@ class Again(Reviewing):
             self.assertEqual(self.step(h, again), {"phase": "VERIFYING", "next": "person"})
             with self.assertRaisesRegex(registry.Conflict, "is person"):
                 self.review(h, again)
+
+    def test_the_same_commit_from_another_base(self):
+        """A failure is of the commit. That a change could not be shown is of the change, and from another base it is another one."""
+        plan = lambda base: {"ticket": {"issue": 12}, "head_sha": HEAD, "base_sha": base, "reviewer": {"provider": "codex"}}
+        made = lambda base, status, reason, alarm: {"manifest": plan(base), "manifest_hash": policy.digest(plan(base)), "number": 1, "end": {"status": status, "reason": reason, "alarm": alarm}}
+        h, found = unittest.mock.MagicMock(), ("VERIFYING", "review", None, "ckp")
+        h.store.get.return_value = {"limits": {"max_attempts": 1}}
+        for what, r, following in (("a failure", made("1", "fail", "", True), "person"), ("one that was heard", made("1", "inconclusive", "it was stopped", True), "person"), ("no answer", made("1", "inconclusive", "it was stopped", False), "review"), ("what could not be shown", made("1", "inconclusive", worktrees.UNSEEN, False), "review"),
+                                   ("the same change", made("2", "inconclusive", worktrees.UNSEEN, False), "person")):
+            with self.subTest(what), unittest.mock.patch.object(review, "_same", lambda *_: [r]), unittest.mock.patch.object(review, "_left"):
+                self.assertEqual(review._following(h, {}, [], plan("2"), found)[1], following)
 
     def test_other_work_is_another_question(self):
         with self.verified() as (h, run_id, where, head):
