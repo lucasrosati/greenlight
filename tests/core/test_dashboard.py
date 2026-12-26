@@ -91,7 +91,11 @@ class Shown(Runs, Looks):
             self.assertNotIn(secret, json.dumps(r))
             for t in ("verifications", "verification_ends"):
                 self.sql(f"DROP TRIGGER {t}_no_update")
-            for change in (("UPDATE verification_ends SET status = 'pass'",), ("UPDATE verification_ends SET result_json = replace(result_json, '\"reason\": \"\"', ?)", f'"reason": "{secret}"'), ("UPDATE verifications SET started_at = ?", secret)):
+            for change in (("UPDATE verifications SET started_at = ?", secret), ("UPDATE verifications SET started_at = ?", stamp(START))):
+                self.sql(*change)
+                r = self.ask(f"/api/runs/{run_id}")
+                self.assertEqual((r["verifications"] is None, secret in json.dumps(r)), (change[1] == secret, False))
+            for change in (("UPDATE verification_ends SET status = 'pass'",), ("UPDATE verification_ends SET result_json = replace(result_json, '\"reason\": \"\"', ?)", f'"reason": "{secret}"')):
                 self.sql(*change)
                 r = self.ask(f"/api/runs/{run_id}")
                 self.assertIsNone(r["verifications"])

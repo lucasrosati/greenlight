@@ -192,6 +192,13 @@ class Read(unittest.TestCase):
                          ("too little in it", {"before_png": good, "after_png": png(2, 2, rows=1)}), ("too much in it", {"before_png": good, "after_png": png(2, 2, rows=3)}), ("nothing in it", {"before_png": good, "after_png": png(rows=0)})):
             with self.subTest(what):
                 self.assertEqual(self.of("pictures", 0, **kw), UNKNOWN)
+        self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(1, how=(3, 0, 0, 0, 0))), UNKNOWN)  # as many bytes as it needs, and no way to have colours
+        self.assertEqual(self.of("pictures", 0, before_png=good, after_png=png(1500, 1000, colour=200)), PASS)  # it is unpacked in two parts, and the second one begins in the middle of a line
+        begins, ends, inside = good[:33], chunk(b"IEND", b""), zlib.compress(b"\0\0\0")
+        for what, data, result in (("in two parts", chunk(b"IDAT", inside[:5]) + chunk(b"IDAT", inside[5:]), PASS), ("with something between them", chunk(b"IDAT", inside[:5]) + chunk(b"tEXt", b"x") + chunk(b"IDAT", inside[5:]), UNKNOWN)):
+            with self.subTest(what):
+                self.assertEqual(self.of("pictures", 0, before_png=good, after_png=begins + data + ends), result)
+        self.assertEqual(self.of("pictures", 0, before_png=good, after_png=good[:8] + chunk(b"IHDR", good[16:29] + b"x") + good[33:]), UNKNOWN)
         three = chunk(b"PLTE", b"\0" * 3)
         for what, more, end, result in (("with its colours", three, b"", PASS), ("with something that nobody has to know", chunk(b"gAMA", b"\0" * 4) + three + chunk(b"tEXt", b"x"), b"", PASS), ("no colour in it", chunk(b"PLTE", b""), b"", UNKNOWN), ("a part of a colour", chunk(b"PLTE", b"\0" * 4), b"", UNKNOWN),
                                         ("colours twice", three * 2, b"", UNKNOWN), ("something that it is not known how to read", three + chunk(b"NEWX", b""), b"", UNKNOWN), ("it begins twice", chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 3, 0, 0, 0)) + three, b"", UNKNOWN), ("something in its end", three, b"x", UNKNOWN),
@@ -515,10 +522,16 @@ class Results(Verifying):
     def test_its_time_is_the_one_of_the_ticket(self):
         """All of the checks together have no more than an attempt has."""
         now = itertools.chain([time.monotonic() - 57], iter(time.monotonic, None))  # when it began, for the clock that counts it
-        with unittest.mock.patch.object(verification, "time", unittest.mock.Mock(monotonic=lambda: next(now))):
-            v = self.of(sh("a", "sleep 2"), sh("b", "exec sleep 8", timeout_s=30), sh("unit", "touch $HOME/ran", timeout_s=30), task_timeout_s=60)
+        copies, real = [], worktrees.copy
+        with unittest.mock.patch.object(verification, "time", unittest.mock.Mock(monotonic=lambda: next(now))), unittest.mock.patch.object(worktrees, "copy", lambda *a: copies.append(1) or real(*a)):
+            v = self.of(sh("a", "true"), sh("b", "exec sleep 8", timeout_s=30), sh("unit", "touch $HOME/ran", timeout_s=30), task_timeout_s=60)
         self.assertEqual({c["reason"] for c in v["end"]["checks"] if c["id"] != "a"}, {"its time was over"})
         self.assertFalse((self.tmp / "checks/ran").exists())  # nothing begins when nothing is left of it
+        self.assertLess(len(copies), 3)  # nor is anything copied for it
+        later = [0]  # and when it is over while a copy is made
+        with unittest.mock.patch.object(verification, "time", unittest.mock.Mock(monotonic=lambda: time.monotonic() + later[0])), unittest.mock.patch.object(worktrees, "copy", lambda *a: later.__setitem__(0, 4000) or real(*a)):
+            self.assertEqual(self.reason(self.of(sh("unit", "touch $HOME/ran"))), "its time was over")
+        self.assertFalse((self.tmp / "checks/ran").exists())
 
 
 class Copies(Verifying):
@@ -531,7 +544,7 @@ class Copies(Verifying):
         self.assertFalse(self.mark.exists())  # no program that the operator's repository names
 
     def test_what_a_check_leaves_behind_is_deleted(self):
-        with self.implemented(sh("unit", "mkdir -p a/b; echo x > a/b/c; ln -s / a/out; chmod 500 a/b; chmod 0 a")) as (h, run_id, _):
+        with self.implemented(sh("unit", "mkdir -p a/b; echo x > a/b/c; ln -s / a/out; chmod 500 a/b; chmod 0 a; chmod 0 ..")) as (h, run_id, _):
             self.assertEqual(self.said(self.verify(h, run_id))[0], "pass")
             self.nothing_left(run_id)
 
@@ -625,7 +638,7 @@ class Copies(Verifying):
         """One file can have any number of names in a tree."""
         with self.implemented(check(), work=("mkdir big; head -c 3000000 /dev/zero > big/0; for i in 1 2 3 4 5 6 7 8 9; do cp big/0 big/$i; done", COMMIT)) as (h, run_id, _):
             run, head = h.run(run_id), checkpoints.observed(h, h.run(run_id), self.env).git["head_sha"]
-            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 89_000_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
+            with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 90_050_000), self.assertRaisesRegex(worktrees.Unavailable, "no room on the disk for a copy"):
                 worktrees.copy(h, run, head, self.env)
             self.nothing_left(run_id)
             with unittest.mock.patch.object(statefiles, "free", lambda where: statefiles.SPARE + 93_000_000):  # three times: as an object, and with longer ends of lines
@@ -771,13 +784,13 @@ class Stale(Verifying):
         """That says nothing about the evidence."""
         with self.verified() as (h, run_id, _):
             real = os.open
-
-            def broken(path, *a, **kw):
-                if path == "evidence" or re.fullmatch("[0-9a-f]{64}", str(path)):
-                    raise OSError(5, "Input/output error")
-                return real(path, *a, **kw)
-            with self.nothing(), unittest.mock.patch.object(os, "open", broken), self.assertRaises(worktrees.Unavailable):
-                self.next(h, run_id)
+            for what in ("evidence", "[0-9a-f]{64}"):
+                def broken(path, *a, **kw):
+                    if re.fullmatch(what, str(path)):
+                        raise OSError(5, "Input/output error")
+                    return real(path, *a, **kw)
+                with self.nothing(), unittest.mock.patch.object(os, "open", broken), self.assertRaises(worktrees.Unavailable):
+                    self.next(h, run_id)
             self.assertEqual(self.next(h, run_id)["next"], "review")
 
     def test_evidence_that_is_gone_before_it_ended(self):
@@ -788,6 +801,17 @@ class Stale(Verifying):
             v = self.verify(h, run_id)
             self.assertEqual((self.said(v), self.kinds(h, run_id)), (("inconclusive", {"a-look": UNKNOWN, "unit": PASS}, {"AC1": UNKNOWN, "AC2": PASS}), ["IMPLEMENTED"]))  # nor does its criterion pass
             self.assertEqual(v["end"]["checks"][0]["reason"], "something that it depends on was changed meanwhile")
+
+    def test_a_failure_whose_evidence_is_gone(self):
+        """It did fail."""
+        with self.implemented(sh("a", "exit 1"), sh("unit", "rm $HOME/../state/artifacts/*/*/evidence/*")) as (h, run_id, _):
+            self.assertEqual(self.said(self.verify(h, run_id))[:2], ("fail", {"a": FAIL, "unit": PASS}))
+
+    def test_what_is_no_file(self):
+        os.mkfifo(self.tmp / "pipe")
+        (self.tmp / "file").write_bytes(b"x")
+        with worktrees._held(self.tmp) as where:
+            self.assertEqual([verification._taken(where, n, 10) for n in ("pipe", "checks", "none", "file")], [None, None, None, b"x"])
 
     def test_a_link_in_the_place_of_a_directory_for_evidence(self):
         """What is somewhere else was not made by this check, and nothing is written there."""
@@ -835,6 +859,30 @@ class Stale(Verifying):
             with unittest.mock.patch.object(verification, "runner", lambda: next(asked, other)), self.assertRaisesRegex(registry.Conflict, "is person"):
                 self.verify(h, run_id, 2)
             self.assertEqual(self.sql("SELECT count(*) FROM verifications"), [(1,)])
+            self.host = other
+            asked = iter([other, other])  # when it began, and when it was asked what comes next
+            with unittest.mock.patch.object(verification, "runner", lambda: next(asked, fails)):
+                v = self.verify(h, run_id, 2)
+            self.assertEqual((v["end"]["status"], v["end"]["reason"], self.said(v)[1]), ("inconclusive", "something that it depends on was changed meanwhile", {"unit": PASS}))
+
+    def test_a_configuration_that_was_another_one_before(self):
+        with self.implemented(check()) as (h, run_id, _):
+            self.configure(check(), sh("lint", "true"))
+            with self.assertRaisesRegex(registry.RegistryError, "is not the one of the claim"):
+                self.verify(h, run_id)
+            self.assertEqual(self.sql("SELECT count(*) FROM verifications"), [(0,)])
+
+    def test_what_changes_in_the_last_moment(self):
+        """What passed is written down by who has the run, and for the configuration that is there then."""
+        for what, change, error in (("it is late", lambda: setattr(self, "clock", self.clock + 2 * leases.SECONDS), leases.Stale), ("the configuration was written anew", lambda: self.configure(check()), registry.RegistryError)):
+            real, ran = verification._end, []
+            with self.subTest(what), self.implemented(check()) as (h, run_id, _):
+                with unittest.mock.patch.object(verification, "_end", lambda *a: (ran or change(), ran.append(1), real(*a))), self.assertRaises(error):
+                    self.verify(h, run_id)
+                self.assertEqual((verification.of(h.store.db, run_id)[0]["end"]["reason"], self.kinds(h, run_id)), ("nobody saw it end", ["IMPLEMENTED"]))
+                h.reconcile()
+                h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
     def test_a_configuration_that_is_another_one_meanwhile(self):
         """Then no other check of the old one begins."""
@@ -922,6 +970,7 @@ class Again(Verifying):
     def test_a_failure_is_an_answer(self):
         with self.implemented(sh("unit", "echo x >> $HOME/n; test $(wc -l < $HOME/n) -gt 1"), max_attempts=3) as (h, run_id, where):  # it would pass the second time
             self.assertEqual(self.said(self.verify(h, run_id))[0], "fail")
+            self.assertEqual([json.loads(t)["severity"] for t, in self.sql("SELECT record_json FROM events WHERE type = 'gate.decision'")], ["warning"])
             for _ in range(2):
                 self.assertEqual({k: self.next(h, run_id)[k] for k in ("phase", "next")}, {"phase": "VERIFYING", "next": "person"})
                 with self.nothing(), self.assertRaisesRegex(registry.Conflict, "is person"):
@@ -957,15 +1006,20 @@ class Again(Verifying):
 
             def its(*a):
                 ran.append(1)
-                if len(ran) == (2 if where[1] == "_supervise" else 1):
+                if len(ran) == (3 if where[1] == "_supervise" else 1):
                     raise error
                 return real(*a)
-            with self.subTest(what), self.implemented(sh("a", "exit 1"), check()) as (h, run_id, _):
+            with self.subTest(what), self.implemented(sh("a", "exit 1"), sh("b", "true"), check()) as (h, run_id, _):
                 with unittest.mock.patch.object(*where, its), self.assertRaises(type(error)):
                     self.verify(h, run_id)
                 v, = verification.of(h.store.db, run_id)
                 self.assertEqual((v["end"]["status"], v["end"]["reason"], v["end"]["checks"][0]["result"], len(v["end"]["checks"][0]["evidence"])), ("fail", "nobody saw it end", FAIL, 1))
+                self.assertEqual(v["end"]["checks"][1]["result"], UNKNOWN)  # that it passed is of no use without the others
                 self.assertEqual(self.next(h, run_id)["next"], "person")
+                self.host = self.host._replace(env={**self.host.env, "X": what})  # another question. What failed for the one before is no answer to it
+                with unittest.mock.patch.object(verification, "_check", lambda *_: 1 / 0), self.assertRaises(ZeroDivisionError):
+                    self.verify(h, run_id, 2)
+                self.assertEqual(verification.of(h.store.db, run_id)[1]["end"]["status"], "inconclusive")
                 h.release(run_id, "abandoned")
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
@@ -1096,6 +1150,26 @@ class Interrupted(Verifying):
                     self.sql("DROP TRIGGER full")
                     self.assertEqual(self.next(h, run_id)["next"], "verify")
             self.assertEqual(self.said(self.verify(h, run_id, 5))[0], "pass")
+            for f in self.artifacts(run_id).glob("verification-*.processes"):  # what was proved and settled is not asked for again
+                f.write_text("{")
+            self.assertEqual(self.next(h, run_id)["next"], "review")
+            h.release(run_id, "abandoned")
+
+    def test_no_place_for_evidence_any_more(self):
+        with self.implemented(check()) as (h, run_id, _):
+            with unittest.mock.patch.object(verification, "_check", lambda *_: shutil.rmtree(self.evidence(run_id)) or 1 / 0), self.assertRaises(ZeroDivisionError):
+                self.verify(h, run_id)
+            self.assertEqual(verification.of(h.store.db, run_id)[0]["end"]["reason"], "nobody saw it end")
+
+    def test_what_was_written_down_of_a_session_is_gone(self):
+        """Then nothing says who is left."""
+        with self.implemented(check()) as (h, run_id, _):
+            def lost(*_):
+                its, = self.artifacts(run_id).glob("verification-*.processes")
+                its.unlink()
+                h.quiet(run_id)
+            with unittest.mock.patch.object(verification, "_check", lost), self.assertRaises(leases.Alive):
+                self.verify(h, run_id)
 
     def test_a_holder_that_was_late(self):
         """It says nothing for a run that it does not hold any more."""
@@ -1136,7 +1210,7 @@ class Limits(Verifying):
 
     def test_the_host_has_no_room(self):
         with self.implemented(sh("unit", "touch $HOME/ran")) as (h, run_id, _):
-            for what, change in (("the disk", lambda: unittest.mock.patch.object(statefiles, "free", lambda _: 0)), ("LOAD_CHECK", lambda: unittest.mock.patch.dict(self.env, LOAD_CHECK="/usr/bin/false"))):
+            for what, change in (("the disk", lambda: unittest.mock.patch.object(statefiles, "free", lambda _: 0)), ("enough to look at the work, and not for a session", lambda: unittest.mock.patch.object(statefiles, "free", lambda _: 3 << 30)), ("LOAD_CHECK", lambda: unittest.mock.patch.dict(self.env, LOAD_CHECK="/usr/bin/false"))):
                 with self.subTest(what), change(), self.assertRaises((attempts.Deferred, worktrees.Unavailable)):
                     self.verify(h, run_id)
                 self.assertEqual(self.sql("SELECT count(*) FROM verifications"), [(0,)])
