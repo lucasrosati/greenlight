@@ -111,6 +111,7 @@ class Text(unittest.TestCase):
             with self.subTest(shown):
                 self.refused(words, body=body(two, shown=shown))
                 self.assertEqual(self.facts(body=body(two, shown=shown))[0]["verification"], [])  # nothing of it is taken for what was said
+        self.assertEqual(self.facts(body=body("- It works."))[1], ["a line under Acceptance criteria is not a criterion (- AC1 text)"])  # one reason, and not what follows from it
         for text in (body(shown="- AC1 x\n\n### Verification\n- AC1 y"), body(after="\n> ## Verification:\n")):
             self.refused("more than one section Verification", body=text)
         self.refused("no section Verification", body=body().replace("## Verification", "Verification"))
