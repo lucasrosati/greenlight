@@ -54,7 +54,7 @@ What a report says counts only if the program ended without Greenlight. It is on
 | results | `<failure>`, `<error>`, `<skipped>`, `<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`, with anything in them |
 | besides | `<properties>`, `<system-out>`, `<system-err>`. It does not matter what is in them, but for a result, which counts wherever it is, and a test or a suite, which the format does not have there |
 
-**Any other element directly in a suite or in a test makes the report `UNKNOWN`**, because it can be a result: PHPUnit has written `<warning>`, for example. So does a test or a suite where the format has none, and an element with a prefix.
+**Any other element directly in a suite or in a test makes the report `UNKNOWN`**, because it can be a result: PHPUnit has written `<warning>`, for example. An element with a prefix is another one too. A test or a suite where the format has none makes it `UNKNOWN` as well, at any depth.
 Of the attributes only the ones below are read. Another one (`name`, `time`, `file`, `assertions`) changes nothing.
 
 **A test passed only if nothing in it or about it says otherwise:**
@@ -72,9 +72,9 @@ Upper and lower case are the same in these words, and not in the names of elemen
 
 - **None said** is no contradiction. The tests that are there count.
 - **A number** has to agree with what is there, also `0`, and also when it is too small. Suites can be in suites, and programs count them in two ways. For each suite one of them has to give the number:
-  1. all tests in it, at any depth. So do PHPUnit, and every program whose suites have no suites in them, where both ways are the same: pytest, jest-junit, Vitest, Playwright, Mocha, GoogleTest, Surefire;
+  1. all tests in it, at any depth. So do PHPUnit, and the ones that have suites only directly in `<testsuites>`: pytest, jest-junit, Vitest, Playwright, mocha-junit-reporter, GoogleTest, Surefire. In a suite that has no suites in it both ways are the same;
   2. what is directly in it, where a suite that has tests counts as one. So does the test runner of Node.
-- If neither does, the report is `UNKNOWN`. That is so for Catch2, which writes there how many assertions it made (if that is not by chance the number of tests), and for Mocha when it leaves out the pending ones (`includePending` brings them in). Use the adapter `command` for a program like that.
+- If neither does, the report is `UNKNOWN`. That is so for Catch2, which writes there how many assertions it made (if that is not by chance the number of tests), and for mocha-junit-reporter when it leaves out the pending ones (its option `includePending` brings them in). Use the adapter `command` for a program like that.
 - The other counts are not compared with what is there. One above 0 can make the result worse, and none makes it better.
 
 **A failure that was seen is not lost to anything else that is wrong**, also if the rest of the report cannot be read, unless Greenlight ended the program: what gives no answer can be asked again, and so a real failure could pass at the next try.
