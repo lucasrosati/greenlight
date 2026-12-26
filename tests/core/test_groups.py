@@ -116,6 +116,7 @@ class Groups(unittest.TestCase):
                 ("the tests of another class", case + it + "class U(T): ...\n", "test_it_.U.test_it is there 0 times and ran 1 times"),
                 ("the tests of another file", case + it + "from test_lent_ import L\n", "test_lent_.L.test_it is there 0 times and ran 1 times"),
                 ("a hook", case + it + "def load_tests(loader, tests, pattern): return unittest.TestSuite()\n", "test_it_.T.test_it is there 1 times and ran 0 times"),
+                ("a test that is over is forgotten", "import weakref\nOVER = []\n" + case + "    def test_a(self): OVER.append(weakref.ref(self))\n    def test_b(self): self.assertIsNone(OVER[0]())\n", None),
                 ("a suite with a way of its own to run", case + it + "class S(unittest.TestSuite):\n    def run(self, result, debug=False): raise SystemExit(super().run(result, debug) and 'it is not good')\n"
                  "def load_tests(loader, tests, pattern): return S(tests)\n", "S is a suite of its own"),
                 ("a filter", case + it + "    def test_that(self): ...\nunittest.defaultTestLoader.testNamePatterns = ['*that']\n", None),

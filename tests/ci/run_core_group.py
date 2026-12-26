@@ -8,6 +8,7 @@ for example because both machines lack the same program. So a person looks at it
 The classes run in a few processes at once, because most of a test is waiting for one program after another. Each process takes the next class when it is done with one. What they say is shown when all have ended; before that, there is only which test began.
 """
 import collections
+import contextlib
 import functools
 import itertools
 import json
@@ -67,7 +68,7 @@ class Result(unittest.TextTestResult):
 
 class Drawn(unittest.TestSuite):
     """The classes that this process gets: the next one is in the pipe that all of them read. One suite, so that a module keeps what it made for its next class."""
-    _cleanup = False  # it has no list of tests to forget
+    _cleanup = False  # it has no list of tests, and forgets each itself
 
     def __init__(self, classes, queue):
         super().__init__()
@@ -75,11 +76,14 @@ class Drawn(unittest.TestSuite):
 
     def __iter__(self):
         while one := os.read(self.queue, 4):
-            for test in self.classes[int.from_bytes(one)]:
+            tests = self.classes[int.from_bytes(one)]
+            while tests:
                 if Result.over():
                     return
+                test = tests.pop(0)
                 test.run = functools.partial(self.unless_over, test.run)  # asked again when its class is prepared, which can take long
                 yield test
+                del test.run, test  # with all that it holds, as a suite does it
 
     @staticmethod
     def unless_over(run, result):
@@ -112,9 +116,10 @@ def run(names, classes, out):
     queue, last = os.pipe()
     reports = [out / f"{n}.json" for n in range(min(max(os.cpu_count() or 1, 2), MOST, len(classes)))]
     workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(os.getpid()), str(report), *names], pass_fds=[queue]) for report in reports]
-    os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))  # they read already, so it does not matter how much a pipe holds
-    os.close(last)
     os.close(queue)
+    with contextlib.suppress(BrokenPipeError):  # nobody reads any more: how they ended says why
+        os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))  # they read already, so it does not matter how much a pipe holds
+    os.close(last)
     ended = [p.wait() for p in workers]
     for report in reports:
         said = report.with_suffix(".txt")
