@@ -200,12 +200,36 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   UNIQUE (run_id, number),
   FOREIGN KEY (run_id, number) REFERENCES attempts(run_id, number)
 )""",
+# Every verification of the work of a run (C2, verification.py): all that it depends on, written before it starts, and how it ended
+"""CREATE TABLE IF NOT EXISTS verifications (
+  seq           INTEGER PRIMARY KEY,
+  run_id        TEXT NOT NULL,
+  number        INTEGER NOT NULL CHECK (number >= 1),
+  project_id    TEXT NOT NULL,
+  session       TEXT NOT NULL,  -- what its processes are written down under: no other verification ever has the same
+  manifest_hash TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  ledger_commit TEXT NOT NULL,  -- where the approvals of the claim were found right before it
+  started_at    TEXT NOT NULL,
+  UNIQUE (run_id, number),
+  FOREIGN KEY (run_id, project_id) REFERENCES claims(run_id, project_id)
+)""",
+"""CREATE TABLE IF NOT EXISTS verification_ends (
+  seq         INTEGER PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  number      INTEGER NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('pass', 'fail', 'inconclusive', 'skip')),
+  result_json TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  UNIQUE (run_id, number),
+  FOREIGN KEY (run_id, number) REFERENCES verifications(run_id, number)
+)""",
 # That a person looked, and says that nothing is left of what a run started, where the core could not prove it (B3, leases.py)
 """CREATE TABLE IF NOT EXISTS confirmations (
   seq         INTEGER PRIMARY KEY,
   run_id      TEXT NOT NULL,
   project_id  TEXT NOT NULL,
-  session     TEXT NOT NULL,  -- the number of an attempt, or the name of a LOAD_CHECK
+  session     TEXT NOT NULL,  -- the number of an attempt, or the session of a verification or of a LOAD_CHECK
   reason      TEXT NOT NULL,
   actor       TEXT NOT NULL,
   recorded_at TEXT NOT NULL,
@@ -255,7 +279,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
     ("checkpoints", "checkpoint_id = NEW.checkpoint_id OR previous_checkpoint_id = NEW.previous_checkpoint_id OR event_id = NEW.event_id OR seq = NEW.seq"))),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
   BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t in ("bootstrap_operations", "bootstrap_events", "claims", "claim_events", "approval_ends", "seen_commits", "worktree_events", "attempts", "attempt_ends", "confirmations",
-                                                                     "claim_criteria", "events", "checkpoints")
+                                                                     "claim_criteria", "events", "checkpoints", "verifications", "verification_ends")
   for op in ("UPDATE", "DELETE")),
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE {key} = NEW.{key} OR seq = NEW.seq)
@@ -272,7 +296,7 @@ f"""CREATE TABLE IF NOT EXISTS projects (
 "CREATE INDEX IF NOT EXISTS events_by_run ON events (run_id, event_id)",
 *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_replace BEFORE INSERT ON {t}
   WHEN EXISTS (SELECT 1 FROM {t} WHERE run_id = NEW.run_id AND {key} = NEW.{key} OR seq = NEW.seq)
-  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("attempts", "number"), ("attempt_ends", "number"), ("confirmations", "session"))),
+  BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END""" for t, key in (("attempts", "number"), ("attempt_ends", "number"), ("verifications", "number"), ("verification_ends", "number"), ("confirmations", "session"))),
 ]
 
 

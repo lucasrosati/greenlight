@@ -35,21 +35,25 @@ PAYLOADS = {
     "run.started": ("run.started/1", {"base_commit": COMMIT}),
     "run.finished": ("run.finished/1", {"outcome": _words("finished", "abandoned")}),
     "phase.transition": ("phase.transition/1", {"from": _words(*PHASES), "to": _words(*PHASES), "reason": re.compile(r"[a-z0-9 ]+")}),  # and TRANSITIONS
-    "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "INTERRUPTED", "BLOCKED")}),
+    "checkpoint.written": ("checkpoint.written/1", {"checkpoint_id": re.compile(r"ckp_[0-9a-hjkmnp-tv-z]{26}"), "classification": _words("IMPLEMENTED", "VERIFIED", "INTERRUPTED", "BLOCKED")}),
     "lease.acquired": ("lease.acquired/1", {"expires_at": TIME, "resumed": _TRUTH}),
     "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
     "lease.released": ("lease.released/1", {}),
     "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "provider": _words(*PROVIDERS), "outcome": _words(*OUTCOMES), "duration_ms": (_COUNT, None),
                                             **dict.fromkeys(("model", "quality", "input_tokens", "output_tokens", "source", "cost_quality", "cost_usd", "cost_source"), _USED)}),
+    "gate.decision": ("gate.decision/1", {"gate": _words("verification"), "mode": _words("shadow", "diagnosis"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive", "skip"), "manifest": HASH,
+                                          **dict.fromkeys(("passed", "failed", "unknown", "skipped"), _COUNT)}),  # how many of the criteria. It authorizes nothing: `shadow`
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-_FACT = re.compile(r"(?:(?:revision|attempt|implemented|found|IMPLEMENTED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
+_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|found|IMPLEMENTED|VERIFIED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
+OF_THIS, OVER = "there is a verification of exactly this", "its verification does not count any more"  # whatever it said
 # {(from, to): its reasons}. These are all that there can be, as in spec §7. Back it goes only because the work was changed, and nothing leads out of an end
 TRANSITIONS = {phases: re.compile(reasons) for phases, reasons in {
     ("READY", "CLAIMED"): "it was claimed", ("CLAIMED", "IMPLEMENTING"): "its worktree is ready", ("IMPLEMENTING", "IMPLEMENTING"): r"attempt \d+ began", ("IMPLEMENTING", "IMPLEMENTED"): rf"attempt \d+ implemented it|{RESTORED}",
+    ("IMPLEMENTED", "VERIFYING"): rf"verification \d+ began|{OF_THIS}", ("VERIFYING", "VERIFYING"): r"verification \d+ began", ("VERIFYING", "IMPLEMENTED"): OVER, ("VERIFYING", "IMPLEMENTING"): CHANGED,
     ("IMPLEMENTED", "IMPLEMENTING"): CHANGED, ("IMPLEMENTING", "FAILED"): "no attempt is left", ("FAILED", "IMPLEMENTED"): RESTORED,
-    **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "FAILED")), "an approval of the claim could not be used")}.items()}
+    **dict.fromkeys(((phase, "BLOCKED") for phase in ("CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "FAILED")), "an approval of the claim could not be used")}.items()}
 _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
@@ -93,7 +97,7 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
     bad = kind == "registry.lifecycle" and payload.get("lifecycle") == "BLOCKED" or kind == "phase.transition" and payload.get("to") in ("BLOCKED", "FAILED")
     run_id = run and run["run_id"]
     return {"schema_version": 1, "event_id": event_id, "idempotency_key": key(project_id, run_id, kind, fact), "type": kind, "occurred_at": at, "recorded_at": at, "project_id": project_id, "repo": repo, "run_id": run_id,
-            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else _SEVERITY.get(kind, "info"),
+            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else _SEVERITY.get(kind, "info"),
             "payload_schema": PAYLOADS[kind][0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
 
 

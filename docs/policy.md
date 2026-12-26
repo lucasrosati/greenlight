@@ -46,6 +46,7 @@ key inherits:
 | `limits.max_attempts`, `limits.task_timeout_s` | lower or equal |
 | `limits.budget` | each amount lower or equal ([below](#budgets)) |
 | `add_required_checks` | only adds; there is no way to write a removal. The same name with another source is a conflict |
+| `add_verification` | only adds: the commands that a commit has to pass ([verification.md](verification.md#what-can-run)). Each needs a capability of the same configuration, and gives none |
 | `skills` | names from the layer above; `[]` means none ([skills.md](skills.md#which-ones-a-project-gets)) |
 | agents, concurrency, merge mode | fixed by the global policy; a layer has no key for them |
 | credentials, autonomy, anything else | refused as unknown |
@@ -91,7 +92,7 @@ sets (capabilities, checks) are sorted first, so neither formatting nor order ch
 
 - `policy_hash` covers the whole global policy, the whole profile and the skills in force. Projects with the same policy share it.
 - `effective_config_hash` covers the whole effective document: `project_id`, `base_branch`, profile,
-  `policy_hash`, capabilities, checks, agents, limits, merge mode and skills. A configuration from before there were skills has none in it, and its hashes are what they were. Because it contains the
+  `policy_hash`, capabilities, checks, agents, limits, merge mode, skills and the commands of a verification. A configuration from before there were skills, and one without such commands, has none in it, and its hashes are what they were. Because it contains the
   `project_id`, evidence or a future approval for one project never matches another.
 
 ## Unauthorized changes

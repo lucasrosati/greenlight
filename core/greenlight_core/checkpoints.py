@@ -1,9 +1,9 @@
 """What a run had done at some moment, written down so that the core can go on from it (B4; spec v1 §9; docs/checkpoints.md).
 
 The core writes them, never a worker, and they are only added: when an implementation ends well, in the transaction in which its end is recorded and before anything can
-verify it, and when a run was interrupted or blocked. Each has its `checkpoint.written` event, in the same transaction too.
+verify it, when a verification passed, in the one in which that is recorded, and when a run was interrupted or blocked. Each has its `checkpoint.written` event, in the same transaction too.
 
-A checkpoint says what was observed. It proves no approval and no verification, and it authorizes nothing: approvals are asked for again before every effect, and none of what
+A checkpoint says what was observed. It proves no approval, and that it says VERIFIED is no verification either: whoever goes by one looks at the evidence again (verification.py). It authorizes nothing: approvals are asked for again before every effect, and none of what
 decides on them, on a lease or on a release reads a checkpoint. It has identifiers, digests, counts and words that are known here, and nothing that a person or a provider wrote.
 
 This is the operational record of one run. The notes that a person's assistant keeps about its own sessions are something else: they are not read here, and decide nothing.
@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from . import ids, journal, leases, registry, strictjson, worktrees
 
-NOT_RUN = dict.fromkeys(("verification", "review", "ci", "eval", "risk"), "not_run")  # there is no step yet that could say anything else
-WRITTEN = {"IMPLEMENTED": "verify the work of attempt {}", "INTERRUPTED": "resume the run", "BLOCKED": "a person has to abandon the run: it does not go on"}  # what comes next. The other classifications of the contract have no step yet
+NOT_RUN = dict.fromkeys(("verification", "review", "ci", "eval", "risk"), "not_run")  # there is no step yet that could say anything else, but for the first
+WRITTEN = {"IMPLEMENTED": "verify the work of attempt {}", "VERIFIED": "review the work of attempt {}", "INTERRUPTED": "resume the run", "BLOCKED": "a person has to abandon the run: it does not go on"}  # what comes next. The other classifications of the contract have no step yet
 BLOCKER = "an approval of the claim could not be used"  # why exactly is in the ledger: it can name anything
 _OF = {"INTERRUPTED": "interrupted", "BLOCKED": "blocked"}  # which event of the claim they are about. An attempt can be interrupted too, while its run is at work
 _NOTHING = {"provider": "none", "model": None, "quality": "unknown", "input_tokens": None, "output_tokens": None, "source": None, "cost_quality": "unknown", "cost_usd": None, "cost_source": None}
@@ -30,13 +30,18 @@ def _stopped(a) -> bool:
 
 
 # ------------------------------------------------------------------------------------------ what is there
+def _gates(passed) -> dict:
+    """Only the checkpoint of a verification that passed speaks of one. The others are of something else, and nobody looked for them whether it still holds."""
+    return {**NOT_RUN, "verification": "pass"} if passed else NOT_RUN
+
+
 def _key(run, classification, fact) -> str:
     return journal.key(run["project_id"], run["run_id"], "checkpoint.written", f"{classification}-{fact}")
 
 
-def _facts(run, made) -> dict:
+def _facts(run, made, verified) -> dict:
     """{idempotency key: (classification, attempt)} of everything in the ledger that there can be a checkpoint of."""
-    return {**{_key(run, "IMPLEMENTED", a["number"]): ("IMPLEMENTED", a["number"]) for a in made if implements(a)},
+    return {**{_key(run, "VERIFIED", v["number"]): ("VERIFIED", v["manifest"]["attempt"]) for v in verified if v["end"] and v["end"]["status"] == "pass"}, **{_key(run, "IMPLEMENTED", a["number"]): ("IMPLEMENTED", a["number"]) for a in made if implements(a)},
             **{_key(run, "INTERRUPTED", f"attempt-{a['number']}"): ("INTERRUPTED", a["number"]) for a in made if _stopped(a)},
             **{_key(run, c, e["seq"]): (c, None) for c, status in _OF.items() for e in run["events"] if e["status"] == status}}
 
@@ -50,7 +55,9 @@ def of(store, run, made) -> list[dict]:
         found = store.db.execute(f"SELECT * FROM {table} WHERE run_id = ?{its} ORDER BY event_id", (run["run_id"],))
         names = [c[0] for c in found.description]
         into.update((r["event_id"], r) for r in (dict(zip(names, row)) for row in found))
-    facts, out, repo, before = _facts(run, made), [], store.get(run["project_id"])["repo"]["canonical_remote"], []
+    from . import verification
+    verified = verification.of(store.db, run["run_id"])
+    facts, out, repo, before = _facts(run, made, verified), [], store.get(run["project_id"])["repo"]["canonical_remote"], []
     if rows.keys() != events.keys():
         raise wrong("one of them has no event, or an event has no checkpoint")
     for n, row in rows.items():
@@ -64,21 +71,25 @@ def of(store, run, made) -> list[dict]:
         fact = facts.get(ck["idempotency_key"])
         its = {"checkpoint_id": row["checkpoint_id"], "previous_checkpoint_id": out[-1]["checkpoint_id"] if out else None, "event_id": n, "project_id": run["project_id"], "run_id": run["run_id"], "repo": repo,
                "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "classification": row["classification"], "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"],
-               "created_at": row["recorded_at"], "gates": NOT_RUN, "effects": [], "authorizes_transition": False}
+               "created_at": row["recorded_at"], "effects": [], "authorizes_transition": False}
         if fact is None or fact[0] != ck["classification"] or fact[1] not in (None, ck["attempt"]):
             raise wrong("one of them is about something that is not in the ledger")
         if its != {k: ck[k] for k in its} or row["previous_checkpoint_id"] != ck["previous_checkpoint_id"] \
                 or (ck["git"]["branch"], ck["git"]["worktree_id"], ck["git"]["base_sha"]) != (worktrees.branch(run), worktrees.path(store, run).name, run["base_commit"]) \
                 or (row["project_id"], row["project_approval"], row["ticket_approval"]) != tuple(run[k] for k in ("project_id", "project_approval", "ticket_approval")):
             raise wrong("one of them is not of this claim, or does not follow the one before it")
+        passed = fact[0] == "VERIFIED"
+        if ck["gates"] != _gates(passed) or passed == bool(ck["work"]["pending_criteria"]) \
+                or passed and (row["fingerprint"], ck["git"]["head_sha"], ck["idempotency_key"]) not in [(v["manifest"]["fingerprint"], v["manifest"]["head_sha"], _key(run, "VERIFIED", v["number"])) for v in verified]:
+            raise wrong("one of them says something else of its verification")
         least, before = len(before), made[:len(ck["work"]["done"])]  # the attempts that had ended then: all of them up to the one that it is about, and no fewer than the one before it says
         if ck["work"]["done"] != _done(before) or len(before) < least or len(before) != (fact[1] or len(before)) or ck["attempt"] != (len(before) or 1) or row["ledger_commit"] != (before[-1] if before else run)["ledger_commit"]:
             raise wrong("one of them says something else of the attempts before it, or of where the approvals were found")
         if event != _event(ck) or any(events[n][k] != event[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id", "recorded_at")):
             raise wrong("an event says something else than its checkpoint")
         out.append(ck)
-    if {k for k, (c, _) in facts.items() if c == "IMPLEMENTED"} - {ck["idempotency_key"] for ck in out}:
-        raise wrong("an attempt implemented the ticket, and has none")
+    if {k for k, (c, _) in facts.items() if c in ("IMPLEMENTED", "VERIFIED")} - {ck["idempotency_key"] for ck in out}:
+        raise wrong("an attempt implemented the ticket, or a verification passed, and has none")
     return out
 
 
@@ -95,8 +106,8 @@ def _done(made) -> list[str]:
     return [f"attempt {a['number']}: {a['end'] and a['end']['outcome']}" for a in made]
 
 
-def write(h, run, made, classification, fact, phase, proof):
-    """Add a checkpoint and its event, inside of the transaction of what it is about. Whoever calls it has the lock of the project, and looked at what is there with of()."""
+def write(h, run, made, classification, fact, phase, proof, ran=()):
+    """Add a checkpoint and its event, inside of the transaction of what it is about. Whoever calls it has the lock of the project, and looked at what is there with of(). `ran`: the commands besides the sessions."""
     db, now, rec = h.store.db, ids.now(), h.store.get(run["project_id"])
     last = db.execute("SELECT checkpoint_id FROM checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1", (run["run_id"],)).fetchone()
     number, criteria = made[-1]["number"] if made else 1, [c for (c,) in db.execute("SELECT criterion FROM claim_criteria WHERE run_id = ? ORDER BY seq", (run["run_id"],))]
@@ -105,9 +116,9 @@ def write(h, run, made, classification, fact, phase, proof):
     ck = {"schema_version": 1, "checkpoint_id": ids.new_checkpoint_id(), "previous_checkpoint_id": last and last[0], "event_id": journal.following(db),
           "idempotency_key": _key(run, classification, fact), "project_id": run["project_id"], "repo": rec["repo"]["canonical_remote"], "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"]},
           "phase": phase, "classification": classification, "attempt": number, "config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "created_at": now, "git": proof.git,
-          "work": {"done": _done(made), "pending_criteria": criteria,
-                   "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None]},
-          "gates": NOT_RUN, "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if phase == "BLOCKED" else [], "next_action": WRITTEN["BLOCKED" if phase == "BLOCKED" else classification].format(number),
+          "work": {"done": _done(made), "pending_criteria": [] if classification == "VERIFIED" else criteria,
+                   "commands": [{"command": a["provider"], "exit_code": a["end"]["exit"], "started_at": a["started_at"], "duration_ms": a["end"]["duration_ms"], "evidence_sha256": None} for a in made if a["end"]["exit"] is not None] + list(ran)},
+          "gates": _gates(classification == "VERIFIED"), "usage": made[-1]["end"]["usage"] if made else _NOTHING, "decisions": [], "blockers": [BLOCKER] if phase == "BLOCKED" else [], "next_action": WRITTEN["BLOCKED" if phase == "BLOCKED" else classification].format(number),
           "lease": {k: run["lease"] and run["lease"][its] for k, its in (("holder_pid", "pid"), ("expires_at", "expires_at"))}, "effects": [], "provenance": {"source": "core", "actor": "greenlight-core"}, "authorizes_transition": False}
     h.store.validator.check("checkpoint", ck)
     journal.append(h.store, "checkpoint.written", _told(ck), run["project_id"], f"{classification}-{fact}", run, phase, now)
@@ -153,6 +164,11 @@ def holds(h, run, made, proof) -> str | None:
     ck = next(c for c in of(h.store, run, made) if c["idempotency_key"] == _key(run, "IMPLEMENTED", made[-1]["number"]))
     then, = h.store.db.execute("SELECT fingerprint FROM checkpoints WHERE checkpoint_id = ?", (ck["checkpoint_id"],)).fetchone()
     return ck["checkpoint_id"] if (proof.git, proof.fingerprint) == (ck["git"], then) else None
+
+
+def verified(store, run, made, number) -> str:
+    """The checkpoint of a verification that passed."""
+    return next(c["checkpoint_id"] for c in of(store, run, made) if c["idempotency_key"] == _key(run, "VERIFIED", number))
 
 
 def stage(h, run, made, proof) -> tuple[str, str, int | None, str | None]:

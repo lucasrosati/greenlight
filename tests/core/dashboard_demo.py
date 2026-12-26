@@ -26,7 +26,7 @@ DAY, SITE, API, APP = 86400, "docs-site", "billing-api", "field-app"
 test_leases.ALIASES = test_worktrees.ALIASES = (SITE, APP, API)
 test_leases.START = int(time.time()) - 9 * DAY
 
-from greenlight_core import attempts, ids, providers  # noqa: E402
+from greenlight_core import attempts, ids, providers, verification  # noqa: E402
 from test_checkpoints import Runs  # noqa: E402
 from test_providers import TOKENS, claude, codex  # noqa: E402
 
@@ -44,7 +44,7 @@ def says_codex(tokens, out):
 
 class Demo(Runs):
     """The host of the tests, as a host that has a past."""
-    live = False
+    live, profile = False, "web-react"
 
     def runTest(self):
         """It is no test: only what a test has around it is used."""
@@ -60,6 +60,10 @@ class Demo(Runs):
     def record(self, alias):
         if alias == SITE:  # the first: the registry is there, and nothing is in it yet
             self.sql("INSERT INTO meta VALUES ('origin', 'synthetic')")
+        if alias == APP:  # the one before it has checks, and a host that can run them. No real host has that
+            with self.store() as s:
+                s.apply_config(SITE, self.shipped(), {"schema_version": 1, "project_id": s.get(SITE)["project_id"], "restrict": {"add_verification": [
+                    {"id": n, "adapter": "command", "argv": ["sh", "-c", f"test -s code/{f}.txt"], "cwd": ".", "timeout_s": 600} for n, f in (("site-builds", "a"), ("links-work", "new"))]}})
         if alias == API:  # the last, and with a newer policy: after that, no project of this host can be configured with the older one
             self.limit(APP, budget={"claude": {"attempt": {"tokens": 60000, "cents": 150}, "run": {"tokens": 120000, "cents": 300}, "ticket": {"tokens": 150000}}})
             self.implementer = "codex"
@@ -84,8 +88,8 @@ class Demo(Runs):
             real_supervise(h, run_id, job)
             if not self.live:
                 self.goes_on(h, run_id, self.minutes * 60)
-        for name, value in (("_told", told), ("_supervise", supervise)):
-            p = unittest.mock.patch.object(attempts, name, value)
+        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (verification, "shown_by", lambda *_: {"AC1": ["site-builds"], "AC2": ["links-work"]})):
+            p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
 
@@ -134,7 +138,12 @@ class Demo(Runs):
             self.next(h, run_id)
             self.clock += 50
             h.release(run_id, "finished")
-        self.well(2, 14, SITE, 36, 9, says_claude(12100, 1700, 0.1, "claude-sonnet-5-6"))
+        self.at_day(2, 14)  # what is there is verified, by the checks of its project
+        with self.working(SITE, 36) as (h, run_id, _):
+            self.session(h, run_id, 1, 9, says_claude(12100, 1700, 0.1, "claude-sonnet-5-6"), WORK, COMMIT)
+            self.minutes = 2
+            verification.verify(h, run_id, 1, self.env)
+            h.release(run_id, "finished")
         self.at_day(1, 9)  # and these two still wait for somebody
         with self.working(APP, 81) as (h, run_id, _):
             self.session(h, run_id, 1, 15, says_claude(33100, 5200, 0.31), after="exit 1")

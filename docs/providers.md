@@ -57,7 +57,7 @@ How Claude Code and Codex are started, what they are allowed, and what is known 
 - **A budget of something that the provider does not report is refused** before anything starts: cents with Codex.
 - A session can end above its budget: Claude Code only stops after the answer that crossed it, and tokens are counted at the end. Then it is not `done` but `over-budget`; one that failed for another reason stays that, and what was over is recorded with it. Nor is one `done` that had a budget and does not say what it used.
 - Money is counted to the next whole cent of what the provider says, which is itself an estimate.
-- `HEAVY_WRAPPER` is for the phase that validates.
+- `HEAVY_WRAPPER` is put before each check of a [verification](verification.md), and before no provider.
 
 ## What is recorded
 

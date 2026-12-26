@@ -143,7 +143,7 @@ eval "$(cat)"
 
 class Sessions(Repositories):
     """A project whose run has its worktree, and a provider that does what its prompt says."""
-    implementer, grace = "claude", 1
+    implementer, grace, profile = "claude", 1, "generic"
 
     def setUp(self):
         super().setUp()
@@ -173,7 +173,7 @@ class Sessions(Repositories):
         return left
 
     def shipped(self):
-        doc = policy.read(VALIDATOR, cli.POLICY, "generic", 1)
+        doc = policy.read(VALIDATOR, cli.POLICY, self.profile, 1)
         if self.implementer == "codex":
             doc["global"]["agents"] = {"implementer": "codex", "reviewer": "claude"}
         return doc

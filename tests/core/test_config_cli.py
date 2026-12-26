@@ -69,6 +69,18 @@ class Base(unittest.TestCase):
 
 
 class Apply(Base):
+    def test_whoever_configures_a_project_sees_its_checks(self):
+        """C2: what a person approves with the configuration can be started later, so it is shown as it is. Nothing of it runs now."""
+        unit = {"id": "unit", "adapter": "tests", "argv": ["sh", "-c", f"touch {self.w.tmp}/ran"], "cwd": "code", "timeout_s": 60}
+        self.overrides(self.a, add_verification=[unit])
+        p = self.w.run("config", "apply", "--project", "alpha", "--profile", "cli@1", "--plan", check=True)
+        self.assertIn(f"\ncheck unit (tests, in code, 60 s): sh -c 'touch {self.w.tmp}/ran'\n", p.stdout)
+        self.assertEqual((json.loads(self.apply(check=True).stdout)["verification"], self.show()["effective"]["verification"]), ([unit], [unit]))
+        self.refused(self.apply(profile="generic@1"), "'unit' needs verify-local")
+        self.overrides(self.a)
+        self.refused(self.apply(), "verification drops or changes 'unit'")
+        self.assertFalse((self.w.tmp / "ran").exists())
+
     def test_a_registered_project_starts_unconfigured(self):
         s = self.show()
         self.assertEqual((s["configured"], s["effective"], s["approved"]), (False, None, False))

@@ -19,7 +19,7 @@ import pathlib
 import re
 import stat
 
-from . import schema, skills, strictjson
+from . import checks, schema, skills, strictjson
 
 KINDS = ("global", "profile", "overrides")
 
@@ -78,6 +78,7 @@ def _formats(contracts: schema.Validator) -> schema.Validator:
     budget = closed(dict.fromkeys(project["agents"]["properties"]["implementer"]["enum"], scopes), optional=True)  # the project contract leaves its shape open
     restrict = closed({"capabilities": policy["capabilities"], "add_required_checks": policy["required_checks"],
                        "skills": {"type": "array", "uniqueItems": True, "items": {"type": "string", "pattern": f"^{skills._NAME}$"}},  # only names: which version is not for a layer to say
+                       "add_verification": {"type": "array", "uniqueItems": True, "maxItems": 32, "items": checks.form()},
                        "limits": closed({**lowerable, "budget": budget}, optional=True)}, optional=True)
     formats = {
         "global": closed({"schema_version": one, "version": version, "capabilities": policy["capabilities"],
@@ -107,7 +108,9 @@ def checked(contracts, kind, doc) -> dict:
         raise PolicyError(f"{kind}: " + "; ".join(errors[:5]))
     doc = copy.deepcopy(doc)
     body = doc if kind == "global" else doc["restrict"]
-    for key in ("capabilities", "required_checks", "add_required_checks", "skills"):
+    if kind != "global":
+        checks.valid(body.get("add_verification", ()), kind)
+    for key in ("capabilities", "required_checks", "add_required_checks", "skills", "add_verification"):
         if key in body:
             body[key].sort(key=_canonical)
     return doc
@@ -204,6 +207,9 @@ def relaxations(above: dict, below: dict) -> list[str]:
     lost = [repr(c["name"]) for c in above["required_checks"] if c not in below["required_checks"]]
     if lost:
         out.append(f"required_checks drops or changes {', '.join(lost)}")
+    lost = [repr(c["id"]) for c in above.get("verification", ()) if c not in below.get("verification", ())]
+    if lost:
+        out.append(f"verification drops or changes {', '.join(lost)}")
     for k, limit in above["limits"].items():
         if k != "budget" and below["limits"][k] > limit:
             out.append(f"limits.{k} grows from {limit} to {below['limits'][k]}")
@@ -221,6 +227,8 @@ def _restrict(above, layer, name):
     below = {**above, "capabilities": r.get("capabilities", above["capabilities"]),
              "limits": {**above["limits"], **r.get("limits", {})},
              "required_checks": above["required_checks"] + [c for c in r.get("add_required_checks", []) if c not in above["required_checks"]]}
+    if r.get("add_verification"):
+        below["verification"] = checks.added(above.get("verification", ()), r["add_verification"], name)
     if "skills" in r:
         below["skills"] = skills.narrowed(above.get("skills"), r["skills"], name)
     widened = relaxations(above, below)
@@ -257,6 +265,7 @@ def resolve(contracts, inputs, project_id, base_branch) -> Effective:
             raise PolicyError(f"overrides: project_id is {o['project_id']}, not {project_id}")
         body = _restrict(body, o, "overrides")
     body["required_checks"] = sorted(body["required_checks"], key=_canonical)
+    checks.allowed(body)
     policy_hash = digest({"kind": "policy", "schema_version": 1, "global": g, "profile": p, **pinned})
     doc = {"kind": "effective-config", "schema_version": 1, "project_id": project_id, "base_branch": base_branch,
                          "profile": {"name": p["name"], "version": p["version"]}, "policy_hash": policy_hash, **body}

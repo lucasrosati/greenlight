@@ -22,7 +22,7 @@ from support import ROOT
 from test_integrity import VALIDATOR
 from test_onboarding import APPLY, HALFWAY, Base, Faults, forked
 
-SPEC = {"version": 1, "revision": 6}
+SPEC = {"version": 1, "revision": 7}
 SPEC_TEXT = (ROOT / "docs/spec/v1.md").read_text(encoding="utf-8")
 ALICE, BOB, WORKER = 1001, 1002, 9001  # GitHub user ids, all made up
 PROTECTED = {"rules": ["pull_request", "non_fast_forward", "deletion"], "bypass": []}
@@ -435,8 +435,8 @@ class Ends(Case):
         repo = self.record()["repo"]
         self.assertAnswer("ended", "repository", h, project={"repo": {**repo, "node_id": "R_other"}})
         self.assertAnswer("ended", "base branch", h, project={"base_branch": "develop"})
-        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": 7}, "highest_spec": {**SPEC, "revision": 7}})
-        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": 7}})  # going back to 6 does not lower it
+        self.assertAnswer("ended", "spec", h, host={"spec": {**SPEC, "revision": SPEC["revision"] + 1}, "highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}})
+        self.assertAnswer("unusable", "newer revision", h, host={"highest_spec": {**SPEC, "revision": SPEC["revision"] + 1}})  # going back does not lower it
         self.w.git("commit", "-q", "--amend", "-m", "rewritten", cwd=self.repo)
         self.assertAnswer("ended", "not in the history", h)
 

@@ -52,7 +52,7 @@ All of them need the lock of the lease. Repeating one, also after a failure that
 | `reconcile()` | records that the holder is gone or was late, and frees the place on the host | nothing |
 | `confirm(run_id, reason)` | records that **a person** looked, and says that nothing is left of a session whose end could not be proved. Nothing in the core calls it | nothing |
 
-`release` and `reconcile` are refused until it is proved, or confirmed by a person, that nothing is left of what the run started ([providers.md](providers.md#what-is-still-alive)), and `release` while an attempt has no end in the ledger: `settle` it first.
+`release` and `reconcile` are refused until it is proved, or confirmed by a person, that nothing is left of what the run started ([providers.md](providers.md#what-is-still-alive)), and `release` while an attempt or a [verification](verification.md) has no end in the ledger: `settle` it first.
 
 - **Work that was finished is not taken again** under the same approval of the ticket. Doing it again needs a new signed approval. After `abandoned` the same approval serves, if it is still in force.
 - `finished` needs a run that is active and in time. `abandoned` is always possible, once the holder is this process or nobody and its attempts are settled.

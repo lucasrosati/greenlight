@@ -124,7 +124,7 @@ class Append(Events):
         with self.store() as s:
             self.add(s, "usage.observed", usage, fact=self.fact("fine"))
             for what, kind, payload in (
-                    ("a type that nobody writes yet", "gate.decision", {}), ("a type that is none", "x", {}), ("a key more", "registry.updated", {**good, "reason": "x"}), ("a key less", "registry.updated", {"revision": 9}),
+                    ("a type that nobody writes yet", "effect.intent", {}), ("a type that is none", "x", {}), ("a key more", "registry.updated", {**good, "reason": "x"}), ("a key less", "registry.updated", {"revision": 9}),
                     ("a secret", "registry.updated", {**good, "token": "sk-ant-x"}), ("a key with a control character", "registry.updated", {**good, "to\nken": 1}), ("a path", "registry.updated", {**good, "lifecycle": "/home/somebody"}), ("a line more", "registry.updated", {**good, "lifecycle": "REGISTERED\n"}),
                     ("a truth for a number", "registry.updated", {**good, "revision": True}), ("less than nothing", "registry.updated", {**good, "revision": -1}), ("a part of a number", "registry.updated", {**good, "revision": 1.5}), ("a list", "registry.updated", {**good, "onboarding": ["none"]}),
                     ("another model", "usage.observed", {**usage, "model": "canary-1"}), ("another source", "usage.observed", {**usage, "source": "somebody"}), ("a cost that is no number", "usage.observed", {**usage, "cost_usd": "1"}), ("less than no cost", "usage.observed", {**usage, "cost_usd": -1}),
@@ -140,7 +140,7 @@ class Append(Events):
     def test_what_the_contracts_say(self):
         """The words of the core are those of the contracts, and each type that is written has a payload of its own."""
         types = VALIDATOR.schemas["event"]["properties"]["type"]["enum"]
-        self.assertEqual(set(types) - set(journal.PAYLOADS), {"lease.renewed", "effect.intent", "effect.confirmed", "effect.failed", "resource.observed", "gate.decision", "runner.heartbeat"})  # docs/journal.md says why
+        self.assertEqual(set(types) - set(journal.PAYLOADS), {"lease.renewed", "effect.intent", "effect.confirmed", "effect.failed", "resource.observed", "runner.heartbeat"})  # docs/journal.md says why
         self.assertLessEqual(set(journal.PAYLOADS), set(types))
         common = VALIDATOR.schemas["common"]["$defs"]
         for words, theirs in ((journal.PHASES, common["ticket_state"]["enum"]), (journal.LIFECYCLES, common["project_lifecycle"]["enum"]), (journal.ONBOARDING, VALIDATOR.schemas["project"]["properties"]["onboarding"]["properties"]["state"]["enum"])):
@@ -432,7 +432,7 @@ class Phases(Story):
         self.assertEqual(sorted((a, b) for a, b, _ in rows), sorted(journal.TRANSITIONS))
         order = {p: n for n, p in enumerate(p for p in journal.PHASES if p not in ("BLOCKED", "FAILED"))}
         back = {(a, b) for a, b in journal.TRANSITIONS if a in order and b in order and order[b] < order[a]}
-        self.assertEqual(back, {("IMPLEMENTED", "IMPLEMENTING")})  # the only step back that is built
+        self.assertEqual(back, {("IMPLEMENTED", "IMPLEMENTING"), ("VERIFYING", "IMPLEMENTED"), ("VERIFYING", "IMPLEMENTING")})  # the only steps back that are built
         self.assertEqual({(a, b) for a, b, when in rows if "**back**" in when}, back)
         self.assertEqual({b for a, b in journal.TRANSITIONS if a == "FAILED"}, {"IMPLEMENTED", "BLOCKED"})
         for end in ("BLOCKED", "MERGED", "RETRO", "DONE"):
@@ -443,7 +443,9 @@ class Phases(Story):
         blocked, run_id = "an approval of the claim could not be used", ids.new_run_id()
         allowed = {("READY", "CLAIMED", "it was claimed"), ("CLAIMED", "IMPLEMENTING", "its worktree is ready"), ("IMPLEMENTING", "IMPLEMENTING", "attempt 1 began"), ("IMPLEMENTING", "IMPLEMENTED", "attempt 1 implemented it"),
                    ("IMPLEMENTING", "IMPLEMENTED", self.RESTORED), ("IMPLEMENTED", "IMPLEMENTING", self.CHANGED), ("IMPLEMENTING", "FAILED", self.LEFT), ("FAILED", "IMPLEMENTED", self.RESTORED),
-                   ("CLAIMED", "BLOCKED", blocked), ("IMPLEMENTING", "BLOCKED", blocked), ("IMPLEMENTED", "BLOCKED", blocked), ("FAILED", "BLOCKED", blocked)}
+                   ("CLAIMED", "BLOCKED", blocked), ("IMPLEMENTING", "BLOCKED", blocked), ("IMPLEMENTED", "BLOCKED", blocked), ("FAILED", "BLOCKED", blocked),
+                   ("IMPLEMENTED", "VERIFYING", "verification 1 began"), ("IMPLEMENTED", "VERIFYING", "there is a verification of exactly this"), ("VERIFYING", "VERIFYING", "verification 1 began"), ("VERIFYING", "IMPLEMENTED", "its verification does not count any more"),
+                   ("VERIFYING", "IMPLEMENTING", self.CHANGED), ("VERIFYING", "BLOCKED", blocked)}
         self.assertEqual({(a, b) for a, b, _ in allowed}, set(journal.TRANSITIONS))
         with self.at("web") as h:
             run = h.claim(run_id, 12)[1]
@@ -696,9 +698,9 @@ class Phases(Story):
 
     def test_only_who_has_proved_it_says_so(self):
         """moved() takes the word of whoever calls it. These do, and each has the proof in the same transaction."""
-        said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
+        said = {f.name: re.findall(r"journal\.(moved|CHANGED|RESTORED|OF_THIS|OVER)\b", f.read_text(encoding="utf-8")) for f in (ROOT / "core/greenlight_core").glob("*.py")}
         self.assertEqual({name: {w: words.count(w) for w in sorted(set(words))} for name, words in said.items() if words},
-                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 1, "RESTORED": 2, "moved": 1}, "worktrees.py": {"moved": 1}})
+                         {"attempts.py": {"CHANGED": 1, "moved": 4}, "leases.py": {"moved": 2}, "resume.py": {"CHANGED": 2, "OF_THIS": 1, "OVER": 1, "RESTORED": 2, "moved": 1}, "verification.py": {"moved": 1}, "worktrees.py": {"moved": 1}})
 
     def test_the_approvals_are_asked_for_again_on_the_way_out_of_failed_only(self):
         """Whoever asks can get no answer, and that blocks a run for good."""
@@ -855,7 +857,7 @@ class Decides(unittest.TestCase):
         code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(greenlight_core.__file__).parent.glob("*.py")}
         used = {n: set(re.findall(r"\bjournal\.(\w+)\(", text)) for n, text in code.items() if n not in ("journal", "views", "dashboard")}
         self.assertEqual({n: u for n, u in used.items() if u - {"append", "moved", "following", "event", "key", "name", "phase_of"}}, {})
-        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "worktrees"})
+        self.assertLessEqual({n for n, u in used.items() if u}, {"registry", "leases", "attempts", "checkpoints", "resume", "verification", "worktrees"})
 
 
 del Runs, Host  # what this is made of runs in its own module

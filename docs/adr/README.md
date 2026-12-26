@@ -12,6 +12,7 @@
 | [0008](0008-ticket-approval.md) | Approval of a ticket: its own signed record in the same ledger | Accepted 2026-12-23 (#35, #38) |
 | [0009](0009-controller-and-workers-are-separate-identities.md) | The controller and the workers are separate identities | Proposed 2026-12-24 (#46), built in #47 |
 | [0010](0010-history-phase-and-end-are-three-things.md) | History, the phase of a run and its end are three things | Accepted 2026-12-25 (#55) |
+| [0011](0011-verification-is-of-a-commit-and-by-approved-commands.md) | A verification is of a commit, by commands that a person approved, and holds only while nothing changed | Proposed 2026-12-25 (#65) |
 
 "Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
 when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.

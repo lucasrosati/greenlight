@@ -253,12 +253,13 @@ def cmd_config_apply(a, env, home, validator):
     fields, chosen = policy.record_fields(e), [skills.spell(s) for s in e.doc["skills"]]
     out = {"action": action, "project_id": rec["project_id"], "alias": rec["alias"], "lifecycle": rec["lifecycle"], "approved": False,
            "policy_hash": fields["policy"]["policy_hash"], "effective_config_hash": fields["config"]["effective_config_hash"],
-           **{k: fields["policy"][k] for k in ("capabilities", "required_checks")}, "limits": fields["limits"], "skills": chosen}
+           **{k: fields["policy"][k] for k in ("capabilities", "required_checks")}, "limits": fields["limits"], "skills": chosen, "verification": e.doc.get("verification", [])}
     if a.plan:
         out["writes"] = "none"
     _print(out, a.json) if a.json else print(
         f"{'plan: ' if a.plan else ''}{action}: '{rec['alias']}' {out['effective_config_hash']} "
-        f"({rec['lifecycle']}; {'nothing written; ' if a.plan else ''}a valid configuration is not an approval)\nskills: {', '.join(chosen) or 'none'}")
+        f"({rec['lifecycle']}; {'nothing written; ' if a.plan else ''}a valid configuration is not an approval)\nskills: {', '.join(chosen) or 'none'}"
+        + "".join(f"\ncheck {c['id']} ({c['adapter']}, in {c['cwd']}, {c['timeout_s']} s): {shlex.join(c['argv'])}" for c in out["verification"]))
     return 0
 
 

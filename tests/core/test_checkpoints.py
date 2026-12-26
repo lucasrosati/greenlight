@@ -71,6 +71,13 @@ class Runs(Sessions):
             for s in statements:
                 c.execute(*(s if isinstance(s, tuple) else (s,)))
 
+    def rewritten(self, change, table="checkpoints", classification="IMPLEMENTED"):
+        """The record of a checkpoint or of its event, as somebody would like it."""
+        key, text = self.sql(f"SELECT {'checkpoint_id' if table == 'checkpoints' else 'event_id'}, record_json FROM {table} WHERE record_json LIKE ?", f'%"classification": "{classification}"%')[0]
+        doc = json.loads(text)
+        change(doc)
+        return f"UPDATE {table} SET record_json = ? WHERE {'checkpoint_id' if table == 'checkpoints' else 'event_id'} = ?", (json.dumps(doc, sort_keys=True), key)
+
 
 class Written(Runs):
     def test_when_an_implementation_ends(self):
@@ -467,13 +474,6 @@ class Chain(Runs):
 
     def columns(self, table):
         return [c[1] for c in self.sql(f"PRAGMA table_info({table})")]
-
-    def rewritten(self, change, table="checkpoints", classification="IMPLEMENTED"):
-        """The record of a checkpoint or of its event, as somebody would like it."""
-        key, text = self.sql(f"SELECT {'checkpoint_id' if table == 'checkpoints' else 'event_id'}, record_json FROM {table} WHERE record_json LIKE ?", f'%"classification": "{classification}"%')[0]
-        doc = json.loads(text)
-        change(doc)
-        return f"UPDATE {table} SET record_json = ? WHERE {'checkpoint_id' if table == 'checkpoints' else 'event_id'} = ?", (json.dumps(doc, sort_keys=True), key)
 
     def test_what_does_not_add_up(self):
         """AC4, AC9: then none of them is used, and no older one in its place. Nothing is written either."""
@@ -875,11 +875,11 @@ class Apart(unittest.TestCase):
 
     def test_who_reads_them(self):
         """What decides on an approval, on who may work, or on a release does not even know them. The worktrees only ask that what happened is written down before one is made or deleted."""
-        self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume", "worktrees", "views"})
+        self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume", "verification", "worktrees", "views"})
         self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["views"])), {"of"})  # the dashboard shows them, and nobody asks it anything
         self.assertEqual({n for n in self.CODE if "views" in self.imports(n) or "dashboard" in self.imports(n)}, {"dashboard", "cli"})
         self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["worktrees"])), {"noted"})
-        self.assertEqual({n for n in self.CODE if "resume" in self.imports(n)}, set())  # no command uses it yet
+        self.assertEqual({n for n in self.CODE if "resume" in self.imports(n)}, {"verification"})  # no command uses it yet
         for table, whose in (("checkpoints", {"checkpoints"}), ("events", {"journal", "registry"})):  # the registry makes the tables, and the rules of the database about them
             self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, whose)
 
