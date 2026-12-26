@@ -219,11 +219,12 @@ const pages = {
     const runs = d.runs.state;
     page.push(d.at_work.map((r) => h("section", { class: "panel" }, h("h2", null, "At work now"), h("dl", { class: "facts" }, fact("Run", h("span", null, runLink(r), " of ", projectLink(r))), fact("State", lampOf(r)), fact("Phase", PHASES[r.phase] || r.phase), fact("Attempt", `${r.attempts} of ${r.max_attempts}`), fact("Provider", PROVIDERS[r.provider]), fact("Last sign", time(r.last_sign))))));
     if (!d.at_work.length) page.push(h("p", { class: "muted" }, "Nothing is at work now."));
+    const roles = (what) => h("span", null, "implementation ", amount(d.roles.implementation, what), ", review ", amount(d.roles.review, what));
     page.push(h("dl", { class: "figures" },
       figure("Runs", plain.format(d.runs.total), Object.keys(STATES).filter((k) => runs[k]).map((k) => `${runs[k]} ${STATES[k][1].toLowerCase()}`).join(", ") || "none in this period"),
       figure("Sessions of providers", plain.format(d.usage.sessions), `${d.roles.implementation.sessions} for implementation, ${d.roles.review.sessions} for review${d.usage.open ? `, ${d.usage.open} not ended` : ""}`),
-      figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), below(d.usage, d.usage.input_tokens === null ? "" : `${short.format(d.usage.input_tokens)} in, ${short.format(d.usage.output_tokens)} out`)),
-      figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no cost is known" : `an estimate, not a bill${missing(d.usage.cost_unknown)}`)));
+      figure("Tokens", amount({ ...d.usage, tokens_unknown: d.usage.input_tokens === null ? d.usage.tokens_unknown : 0 }, "tokens"), d.usage.input_tokens === null ? below(d.usage, "") : roles("tokens")),
+      figure("Cost", amount({ ...d.usage, cost_unknown: d.usage.cost_usd === null ? d.usage.cost_unknown : 0 }, "cost"), d.usage.cost_usd === null ? "no cost is known" : [roles("cost"), h("span", { class: "under" }, "an estimate, not a bill")])));
     page.push(damagedNote(d.uncounted, "records that these sums need"));
     page.push(h("div", { class: "pair" },
       panel("Waits for somebody", null, d.attention.length ? h("ul", { class: "list" }, d.attention.map((a) => {

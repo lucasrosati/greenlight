@@ -122,6 +122,9 @@ test("the implementation and the reviews are counted apart", async ({ page, requ
   await expect(page.locator(".figures")).toContainText("≈ $0.12");
   await go(page, `runs/${await runOf(request, 38)}`);
   await expect(page.getByRole("article", { name: "Review 2" })).toContainText("tokens 8,100, cost unknown");
+  await go(page, "overview?period=all");
+  await expect(page.locator(".figures")).toContainText("implementation 409K + 2 unknown, review 35.7K + 1 unknown");
+  await expect(page.locator(".figures")).toContainText("implementation ≈ $2.31 + 5 unknown, review ≈ $0.12 + 4 unknown");
   await go(page, "runs?period=all&ticket=209");
   await expect(rows(page, "Runs").first()).toContainText(/unknown.*review: ≈ \$0\.12 \+ 1 unknown/s);
 });
