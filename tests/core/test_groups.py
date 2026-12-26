@@ -9,6 +9,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 import unittest.mock
 
@@ -114,11 +116,20 @@ class Groups(unittest.TestCase):
                 ("the tests of another class", case + it + "class U(T): ...\n", "test_it_.U.test_it is there 0 times and ran 1 times"),
                 ("the tests of another file", case + it + "from test_lent_ import L\n", "test_lent_.L.test_it is there 0 times and ran 1 times"),
                 ("a hook", case + it + "def load_tests(loader, tests, pattern): return unittest.TestSuite()\n", "test_it_.T.test_it is there 1 times and ran 0 times"),
+                ("a test that is over is forgotten", "import weakref\nOVER = []\n" + case + "    def test_a(self): OVER.append(weakref.ref(self))\n    def test_b(self): self.assertIsNone(OVER[0]())\n", None),
+                ("a suite with a way of its own to run", case + it + "class S(unittest.TestSuite):\n    def run(self, result, debug=False): raise SystemExit(super().run(result, debug) and 'it is not good')\n"
+                 "def load_tests(loader, tests, pattern): return S(tests)\n", "S is a suite of its own"),
                 ("a filter", case + it + "    def test_that(self): ...\nunittest.defaultTestLoader.testNamePatterns = ['*that']\n", None),
                 ("a directory with the name of the file", None, "test_it_.T.test_it is there 1 times and ran 0 times"),
                 ("the file ends the program", case + it + "raise SystemExit(0)\n", "ended the program"),
                 ("the file ends it at once", case + it + "import os; os._exit(0)\n", "ended the program"),
                 ("the test ends it at once", case + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
+                ("one class of two ends it at once", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
+                ("the program ends in another way than it says", case + it.replace("...", "__import__('atexit').register(__import__('os')._exit, 3)"), "ended with 3"),
+                ("something ends it while it cleans up", case + it.replace("...", "__import__('atexit').register(lambda: __import__('os').kill(__import__('os').getpid(), 9))"), "ended with -9"),
+                ("the same in one class of two", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "__import__('atexit').register(__import__('os')._exit, 3)"), "ended with 3"),
+                ("one class of two fails", case + fails + "class U(unittest.TestCase):\n" + it, "FAILED"),
+                ("a test of one class of two is skipped", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "self.skipTest('')"), "test_it_.U.test_it was skipped"),
                 ("there is no test", case + "    pass\n", "there is no test in these files"),
                 ("an option", case + it, "-k")):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
@@ -131,6 +142,115 @@ class Groups(unittest.TestCase):
                 p = subprocess.run(["/bin/bash", "-e", "-c", run], cwd=ROOT, env={"PY": support.PYTHON, "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                 self.assertEqual(p.returncode, int(said is not None), p.stderr)
                 self.assertIn(said or "", p.stdout + p.stderr)
+
+    def test_the_classes_of_a_group_run_at_the_same_time(self):
+        """Each of the two waits for the other. Each is in a program of its own, and no fork of one that had begun (#58), and has the look at the disk, which the program that waits for them has not: it would end them before they can end what they started. What each says counts, and what was made in a process is deleted at its end."""
+        text = textwrap.dedent("""\
+            import atexit, os, pathlib, signal, sys, time, unittest
+            import support
+            HERE, BEGAN = pathlib.Path(__file__).parent, os.getpid()
+            if "--work" not in sys.argv:
+                signal.signal(signal.SIGALRM, lambda *_: (HERE / "T").exists() and (HERE / "looked").touch())
+                signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
+            def setUpModule():
+                for when in unittest.addModuleCleanup, atexit.register:
+                    made = HERE / f"{when.__name__}-{os.getpid()}"
+                    made.touch()
+                    when(made.unlink)
+            class Both:
+                def check(self):
+                    self.assertEqual(os.getpid(), BEGAN, "a fork")
+                    self.assertIn("error::ResourceWarning", sys.warnoptions)
+                    self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
+                    (HERE / type(self).__name__).touch()
+                    until = time.monotonic() + 20
+                    while not all((HERE / name).exists() for name in "TU"):
+                        self.assertLess(time.monotonic(), until, "the other one did not begin")
+                        time.sleep(0.02)
+            class T(Both, unittest.TestCase):
+                def test_it(self): self.check(); self.T
+            class U(Both, unittest.TestCase):
+                def test_it(self): self.check(); self.U
+            """)
+        for end, wrong in (("id()", []), ("skipTest('')", ["T", "U"])):
+            with self.subTest(end), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "test_it_.py").write_text(text.replace("self.T", f"self.{end}").replace("self.U", f"self.{end}"))
+                p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, int(bool(wrong)), p.stderr)
+                self.assertEqual(re.findall(r"^test_it_\.(\w)\.test_it was skipped", p.stdout, re.M), wrong)
+                self.assertEqual(sorted(f.name for f in pathlib.Path(d).iterdir() if f.is_file()), ["T", "U", "finished", "test_it_.py"])
+        for bad in "TU":  # whichever process has it
+            with self.subTest(fails=bad), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "test_it_.py").write_text(text.replace(f"self.{bad}", "self.fail()").replace(f"self.{'TU'.replace(bad, '')}", "self.id()"))
+                p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 1, p.stderr)
+
+    def test_no_other_test_begins(self):
+        """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them, also while a class is being prepared. Each comes to the end of its test. A lost disk has no room for a new file."""
+        text = textwrap.dedent("""\
+            import atexit, pathlib, sys, time, unittest
+            HERE = pathlib.Path(__file__).parent
+            class Both:
+                def until(self, *names):
+                    until = time.monotonic() + 20
+                    while not all((HERE / name).exists() for name in names):
+                        self.assertLess(time.monotonic(), until, names)
+                        time.sleep(0.02)
+                def begin(self):
+                    atexit.register((HERE / f"{type(self).__name__} ended").touch)
+                    (HERE / type(self).__name__).touch()
+                    self.until("T", "U")
+            class T(Both, unittest.TestCase):
+                def test_a(self):
+                    self.begin()
+                    END
+                def test_b(self): (HERE / "later").touch()
+            class U(Both, unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    if PREPARES:
+                        cls.addClassCleanup((HERE / "cleaned").touch)
+                        cls().begin()
+                        cls().until("killed")
+                def test_a(self):
+                    if PREPARES:
+                        (HERE / "later").touch()
+                    self.begin()
+                    self.until("WAITS")
+                def test_b(self): (HERE / "later").touch()
+            if LOADS and "--work" in sys.argv:
+                try:
+                    (HERE / "first").touch(exist_ok=False)
+                except FileExistsError:
+                    pass  # the other one has the tests
+                else:
+                    T().until("T")
+                    atexit.register((HERE / "U ended").touch)
+                    (HERE / "U").touch()
+                    raise KeyboardInterrupt
+            """)
+        for what, end, waits, prepares, loads in (
+                ("the disk is lost", "pathlib.Path.touch = None; raise KeyboardInterrupt", "T ended", False, False),
+                ("the same while the files are loaded", "self.until('U ended')", "T", False, True),
+                ("the program is gone", "self.until('killed')", "killed", False, False),
+                ("the same before the first test of a class", "self.until('killed')", "killed", True, False)):
+            with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                here = pathlib.Path(d)
+                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits).replace("PREPARES", str(prepares)).replace("LOADS", str(loads)))
+                p = subprocess.Popen([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "TMPDIR": d, "PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(p.kill)
+                until = time.monotonic() + 30
+                while not ((here / "T ended").exists() and (here / "U ended").exists()):
+                    self.assertLess(time.monotonic(), until, sorted(f.name for f in here.iterdir()))
+                    if waits == "killed" and (here / "T").exists() and (here / "U").exists() and p.poll() is None:
+                        p.kill()
+                        p.wait()
+                        (here / "killed").touch()
+                    time.sleep(0.02)
+                self.assertNotEqual(p.wait(), 0)
+                self.assertFalse((here / "later").exists())
+                self.assertEqual((here / "cleaned").exists(), prepares)
+                self.assertFalse((here / "finished").exists())
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):
         darwin, linux = run_core_group.SKIPPED["darwin"], run_core_group.SKIPPED["linux"]
