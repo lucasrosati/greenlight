@@ -22,7 +22,7 @@ LARGEST = 1 << 28  # bytes that a picture can have when it is unpacked: about 80
 RULES = 2  # of all that is judged here: whoever changes what something means gives it another number, and what was verified by the ones before is verified again
 REASONS = frozenset(("", "it ended with an error", "it was not started, or something ended it", "there is no report that can be read", "a test failed", "no test ran", "it ended with an error, and no test failed", "a test passed only when it was tried again",
                      "a test was skipped", "it did not end well", "there is no picture of before and of after"))  # nothing else is ever said of a result
-NAME, NONE = "[a-z0-9]+(-[a-z0-9]+)*", "none"  # of a check, and what a ticket says of a criterion that no check shows: no check can have that name
+NAME = "[a-z0-9]+(-[a-z0-9]+)*"  # of a check
 
 
 class Adapter(typing.NamedTuple):
@@ -61,17 +61,18 @@ def _counted(data) -> tuple[dict, set]:
         raise ValueError("it defines names of its own")
 
     def begins(tag, its):
+        tag = tag.rpartition(":")[2]  # whatever prefix it has, it is no other thing
         if not suites and tag not in _SUITES:
             raise ValueError("another document")
         if tag in _SUITES:
             suites.append([0, 0])  # how many tests it says that it has, and how many there are in it
             for k in ("tests", *_NUMBERS):
-                n = int(its.get(k, "0")) if re.fullmatch("[0-9]{1,9}", its.get(k, "0")) else None
-                if n is None:
+                n = re.fullmatch(r"\s*\+?([0-9]{1,9})\s*", its.get(k, "0"))
+                if not n:
                     said.add("unclear")
                 elif k == "tests":
-                    suites[-1][0] = n
-                elif n:
+                    suites[-1][0] = int(n[1])
+                elif int(n[1]):
                     said.add(_NUMBERS[k])
         elif tag == "testcase":
             tests.append({_WORDS.get(its[k].lower(), "unclear") for k in ("status", "result") if k in its})
@@ -79,9 +80,11 @@ def _counted(data) -> tuple[dict, set]:
             (tests[-1] if tests else said).add(_INSIDE[tag])
 
     def ends(tag):
+        tag = tag.rpartition(":")[2]
         if tag == "testcase":
             its = tests.pop()
-            of[next((k for k in ("failed", "skipped") if k in its), "passed")] += 1
+            if how := next((k for k in ("failed", "skipped") if k in its), None if its - {"passed"} else "passed"):
+                of[how] += 1
             said.update(its)
             suites[-1][1] += 1
         elif tag in _SUITES:
@@ -101,19 +104,21 @@ def _counted(data) -> tuple[dict, set]:
 
 def _tests(exit_, files):
     """A report as JUnit writes it, which nearly every program for tests can. Only counted: names and messages can have anything in them."""
+    if exit_ is None:  # Greenlight ended it, or nobody saw it end: that can be why something in its report failed
+        return UNKNOWN, {}, _ended(exit_)
     of, said = _counted(files.get("report.xml", b""))
-    if "failed" in said and exit_ is not None:  # first of all: nothing else that is wrong takes a failure away. But if Greenlight ended it, that can be why
+    if "failed" in said:  # first of all: nothing else that is wrong takes a failure away
         return FAIL, of, "a test failed"
     if why := _ended(exit_):
         return UNKNOWN, {}, why
     if "unclear" in said:
         return UNKNOWN, {}, "there is no report that can be read"
+    if "again" in said:
+        return UNKNOWN, of, "a test passed only when it was tried again"
     if not sum(of.values()):
         return UNKNOWN, of, "no test ran"
     if exit_:
         return UNKNOWN, of, "it ended with an error, and no test failed"
-    if "again" in said:
-        return UNKNOWN, of, "a test passed only when it was tried again"
     if "skipped" in said:
         return SKIPPED, of, "a test was skipped"
     return PASS, of, ""
@@ -176,8 +181,6 @@ def form() -> dict:
 def valid(of, layer):
     """What the schema of a check cannot say."""
     for c in of:
-        if c["id"] == NONE:
-            raise policy.PolicyError(f"{layer}: a verification cannot be called {NONE!r}: in a ticket that says that no check shows a criterion")
         program = c["argv"][0]
         if not all(a.isprintable() and not strictjson.invisible(a) for a in c["argv"]) or not program or program[0] in "-." or not all(x.isalnum() or x in "._+-" for x in program) or not program.isascii():
             raise policy.PolicyError(f"{layer}: verification {c['id']!r}: its program is named, without a path, and nothing in it is hidden")

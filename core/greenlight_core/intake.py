@@ -88,9 +88,9 @@ _LABEL = re.compile(rf"{_INSIDE}*(?:\[[ xX]\][ \t]+)?+\[(?:(?:\\.|[^\]\\])*$|.*\
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HTML = re.compile(r"<(?!https?://)[A-Za-z/!?]")
 _LINK = re.compile(r"<https?://")
-_CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]*) +(\S.*)")
+_CRITERION = re.compile(r"- (?:\[[ xX]\] )?(AC[1-9][0-9]{0,8}) +(\S.*)")
 _DEPENDS = re.compile(r"- (?:#([1-9][0-9]{0,8})|none)")
-_SHOWN = re.compile(rf"- (AC[1-9][0-9]*) +({checks.NAME}(?:, *{checks.NAME})*)")
+_SHOWN = re.compile(rf"- (AC[1-9][0-9]{{0,8}}) +({checks.NAME}(?:, *{checks.NAME})*)")
 def _name(heading) -> str:
     """The letters of a heading: markup, spaces and punctuation do not make it another one."""
     return "".join(re.findall(r"[^\W_]", heading)).casefold()
@@ -118,7 +118,7 @@ def _split(body, problems):
                     problems.append("it has a heading with a link or an escape")
                 here = []
                 sections.setdefault(_name(heading[2]), []).append(here)
-                if re.fullmatch(" {0,3}", heading[1]):
+                if not heading[1]:  # if not at the start of a line, it can be a part of a list, which ends where its text does
                     content = here
                     continue
         content.append(line)
@@ -155,14 +155,14 @@ def _verification(lines, criteria, problems) -> list[dict]:
     for line in filter(str.strip, lines):
         m = _SHOWN.fullmatch(line.rstrip())
         names = re.split(", *", m[2]) if m else []
-        if not m or checks.NONE in names and len(names) > 1:
+        if not m or "none" in names and len(names) > 1:
             problems.append("a line under Verification is not a criterion and its checks (- AC1 unit, types, or - AC1 none)")
             return []
         if m[1] in by:
             problems.append(f"under Verification {m[1]} is there twice")
         if len(set(names)) < len(names):
             problems.append(f"{m[1]} names a check twice")
-        by[m[1]] = sorted(set(names) - {checks.NONE})
+        by[m[1]] = sorted(set(names) - {"none"})
     if criteria:  # if not, that is the problem
         problems += [f"under Verification there is {c}, which is no criterion" for c in by if c not in criteria]
         if missing := [c for c in criteria if c not in by]:

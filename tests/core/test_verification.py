@@ -88,7 +88,7 @@ class Named(unittest.TestCase):
 
     def test_what_a_check_can_be(self):
         """Closed, and nothing in it is given to a shell, is a path to a program, or leads out of the project."""
-        for key, value in (("id", "Unit"), ("id", "a/b"), ("id", ""), ("id", "a b"), ("id", "none"), ("adapter", "llm"), ("adapter", "eval"), ("adapter", None), ("argv", []), ("argv", "true"), ("argv", ["/bin/sh"]), ("argv", ["./run.sh"]), ("argv", ["../x"]),
+        for key, value in (("id", "Unit"), ("id", "a/b"), ("id", ""), ("id", "a b"), ("adapter", "llm"), ("adapter", "eval"), ("adapter", None), ("argv", []), ("argv", "true"), ("argv", ["/bin/sh"]), ("argv", ["./run.sh"]), ("argv", ["../x"]),
                            ("argv", ["sh", 1]), ("argv", ["sh", "a\0b"]), ("argv", ["sh", "a\nb"]), ("argv", ["sh", "a\u3164b"]), ("argv", ["sh", "a\u202eb"]), ("argv", ["-x"]), ("argv", ["sh"] * 65), ("cwd", "/"), ("cwd", ".."), ("cwd", "a/../b"), ("cwd", "a/"), ("cwd", ".git"), ("cwd", "a/.git"), ("cwd", ""),
                            ("timeout_s", 0), ("timeout_s", 1.5), ("timeout_s", None), ("env", {"TOKEN": SECRET}), ("shell", True), ("optional", True)):
             with self.subTest(key, value=value):
@@ -172,6 +172,8 @@ class Read(unittest.TestCase):
                     (("run", "completed", "passed", "Passed", "pass", "success", "ok"), PASS), (("fail", "failed", "Failed", "failure", "error"), FAIL), (("notrun", "NotRun", "disabled", "suppressed", "skipped", "skip", "ignored", "pending"), SKIPPED), (("timedout", "", "0"), UNKNOWN)) for word in words),
                 ("it was run, and has a failure", junit(3, inside="<testcase status='run'><failure/></testcase>"), FAIL), ("it is said to be good, and was skipped", junit(3, inside="<testcase status='run' result='skipped'/>"), SKIPPED), ("it says something unknown, and was skipped", junit(3, inside="<testcase status='x'><skipped/></testcase>"), UNKNOWN),
                 *((f"only a number says it: {k}", said(k, 1), result) for k, result in (("skip", SKIPPED), ("skipped", SKIPPED), ("disabled", SKIPPED), ("flakes", UNKNOWN), ("errors", FAIL), ("failures", FAIL))),
+                *((f"a number written in another way: {n}", said("failures", n), FAIL) for n in ("+1", " 1 ", "007")), ("the same, and none", said("failures", "+0"), PASS), ("a number that nobody can read", said("tests", "9" * 5000), UNKNOWN),
+                *((f"the same names, with a prefix: {tag}", f"<testsuite xmlns='u' xmlns:p='u'><testcase/><testcase><p:{tag}/></testcase></testsuite>", result) for tag, result in (("failure", FAIL), ("skipped", SKIPPED), ("flakyError", UNKNOWN), ("system-out", PASS))), ("all of them have one", "<p:testsuites xmlns:p='u'><p:testsuite tests='1'><p:testcase/></p:testsuite></p:testsuites>", PASS),
                 *((f"less than none: {k}", said(k, -1), UNKNOWN) for k in ("tests", "failures", "errors", "skipped")), ("numbers of all suites", "<testsuites failures='1'><testsuite><testcase/></testsuite></testsuites>", FAIL),
                 ("words that are none of these", junit(3, inside="<properties><property name='failure' value='error'/></properties><system-out>&lt;failure/&gt;<![CDATA[<failure/>]]></system-out>"), PASS)):
             with self.subTest(what):
@@ -221,6 +223,11 @@ class Read(unittest.TestCase):
         """The names of tests and the messages can have anything in them."""
         _, facts, _ = checks.ADAPTERS["tests"].judge(1, {"report.xml": junit(2, 1, 1, inside=f"<testcase name='{SECRET}'><failure message='{SECRET}'>{SECRET}</failure><system-out>{SECRET}</system-out></testcase>").encode()})
         self.assertEqual(facts, {"passed": 2, "failed": 2, "skipped": 1})
+        for inside in ("<testcase><flakyFailure/></testcase>", "<testcase status='?'/>", "<testcase status='run'><rerunError/></testcase>"):  # nor is one said to have passed that did not just pass
+            self.assertEqual(checks.ADAPTERS["tests"].judge(1, {"report.xml": junit(2, 1, inside=inside).encode()})[1], {"passed": 2, "failed": 1, "skipped": 0})
+        self.assertEqual(checks.ADAPTERS["tests"].judge(0, {"report.xml": junit(0, inside="<testcase><flakyFailure/></testcase>").encode()})[1:], ({"passed": 0, "failed": 0, "skipped": 0}, "a test passed only when it was tried again"))
+        with unittest.mock.patch.object(checks, "_counted", side_effect=AssertionError("it was read")):  # what Greenlight ended left it in any state
+            self.assertEqual(self.of("tests", None, report_xml=junit(3)), UNKNOWN)
 
     def test_pictures(self):
         good = png()
@@ -268,7 +275,7 @@ class Apart(unittest.TestCase):
         def users(module):
             return {n for n, text in self.CODE.items() for node in ast.walk(ast.parse(text)) if isinstance(node, (ast.Import, ast.ImportFrom)) for a in node.names if a.name == module}
         self.assertEqual(users("verification"), {"attempts", "checkpoints", "resume", "views"})  # and nothing that decides on an approval, a claim or a release
-        self.assertEqual(users("checks"), {"policy", "verification", "views"})
+        self.assertEqual(users("checks"), {"intake", "policy", "verification", "views"})
         self.assertEqual({w: re.findall(r"\bverification\.(\w+)\(", self.CODE[w]) for w in ("attempts", "resume", "views")}, {"attempts": ["settle"], "resume": ["settle", "stage"], "views": ["of"]})
         for table in ("verifications", "verification_ends"):
             self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, {"verification", "leases"})  # a run is not closed while one has no end

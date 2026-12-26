@@ -15,13 +15,13 @@ ADR-0011 decided that a criterion which nothing shows is `UNKNOWN`, and left ope
 3. **It names checks and brings none.** A check that the configuration of the project does not have is refused before work is taken. What a check runs is approved with the project, and only there.
 4. **The claim records it**, in its own transaction, and a verification reads it there. The manifest names it, and the approval that it came from.
 5. **`none` is allowed, and it is not a success.** Such a criterion is `UNKNOWN`, and a verification of that ticket does not pass.
-6. **No check can be called `none`.**
 
 ## Consequences
 
 - This is a new revision of the spec, and a new field in format 1 of the record. ADR-0008 allows that for as long as there are no approvals: there are none. After the first one, another field needs another format.
 - An Issue that was written for revision 7 is not a ticket any more, until it has the section. No Issue was approved.
 - A ticket for a project with no checks says `none` for every criterion, and can be worked on. It cannot be `VERIFIED`.
+- A check called `none` cannot be named by a ticket: the criterion is then `UNKNOWN`.
 - A name in a ticket keeps its meaning: a configuration can add checks, and dropping, renaming or changing one is refused as a loosening ([policy.md](../policy.md#unauthorized-changes)).
 - Whoever approves a ticket has to know the checks of the project. `config show` has them.
 - A run that was claimed before this has no mapping, and its criteria stay `UNKNOWN`. There is none outside of tests.

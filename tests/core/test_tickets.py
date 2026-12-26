@@ -114,7 +114,10 @@ class Text(unittest.TestCase):
         for text in (body(shown="- AC1 x\n\n### Verification\n- AC1 y"), body(after="\n> ## Verification:\n")):
             self.refused("more than one section Verification", body=text)
         self.refused("no section Verification", body=body().replace("## Verification", "Verification"))
-        for text in (f"- AC1 {'a-' * 30000}", f"- AC1 {'a, ' * 20000}", f"- AC1 a{' ' * 60000}b"):  # not quoted, and refused at once
+        for before in ("", "- something\n", "1. something\n"):  # in a list, what is under it on the page is not what follows it in the text
+            for spaces in (" ", "  ", "   "):
+                self.refused("does not say what shows AC1", body=f"{before}{spaces}## Verification\n- AC1 none\n\n## Acceptance criteria\n- AC1 One.\n\n## Depends on\n- none\n")
+        for text in (f"- AC1 none\n- AC{'9' * 60000} none", f"- AC1 {'a-' * 30000}", f"- AC1 {'a, ' * 20000}", f"- AC1 a{' ' * 60000}b"):  # not quoted, and refused at once
             began = time.monotonic()
             _, problems = self.facts(body=body(shown=text))
             self.assertLess((len("".join(problems)), time.monotonic() - began), (200, 2))
@@ -513,6 +516,16 @@ class Eligible(Case):
         self.say(body=BODY.replace("AC2 none", "AC2 more, less"))
         _, out = self.check()
         self.assertEqual([r["reasons"] for r in out["requirements"] if r["requirement"] == "issue"], [["AC2 names a check that the configuration of the project does not have"]])
+
+    def test_a_project_without_a_configuration(self):
+        """It has no checks. That is one of the answers, and no reason to give none."""
+        self.register("b", "beta")
+        for shown, state in (("none", "met"), ("unit", "failed")):
+            self.github["R_synthb"] = {"id": "R_synthb", "ref": {"target": {"__typename": "Commit", "oid": self.head()}}, "issues": {"12": issue(body=body(shown=f"- AC1 {shown}"), repository={"id": "R_synthb"})}}
+            self.say()
+            _, out = self.check(ref="beta")
+            found = {r["requirement"]: r["state"] for r in out["requirements"]}
+            self.assertEqual((found["identity"], found["configuration"], found["issue"]), ("met", "failed", state), out)
 
     def test_the_real_command_never_says_so(self):
         given = self.everything_approved()

@@ -18,7 +18,7 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 | Field | What it is |
 |---|---|
-| `id` | small letters, digits and `-`, and not `none`. The same one with another content in another layer is a conflict. Tickets name it ([below](#which-check-shows-which-criterion)) |
+| `id` | small letters, digits and `-`. The same one with another content in another layer is a conflict. Tickets name it ([below](#which-check-shows-which-criterion)), but for one called `none` |
 | `adapter` | how its end is read ([below](#how-a-check-is-read)) |
 | `argv` | the program, by a **name** that the host knows and never by a path, and its arguments, as they are. No shell reads them, unless that is the program. `{evidence}` stands for the directory where it can leave its report. It can have spaces: inside of a shell, put it in quotes |
 | `cwd` | a directory of the project. No link is followed to it |
@@ -40,7 +40,7 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 For all of them: what Greenlight ended is `UNKNOWN`, because that can be why something failed. Its time was over, it printed more than 8 MiB, or the disk was getting full. So is what could not be started, what something else ended, and what nobody saw end. Only a report that shows a failure counts also when something else ended the program.
 
-**What a report says.** It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
+**What a report says.** It is read only if the program ended without Greenlight. It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
 
 | Says it | Of a test, or of a suite |
 |---|---|
@@ -79,7 +79,7 @@ The ticket says it, in its section `Verification`, with one line for each criter
 
 1. **Read:** Greenlight reads it as strictly as the rest of a ticket. A criterion without a line, a line without a criterion and a check that the configuration of the project does not have are refused before work is taken, and nothing is guessed.
 2. **Approved:** the signed [approval of the ticket](spec/v1.md#approval-of-a-ticket) names the mapping as Greenlight read it. Another one ends that approval, also if it is changed back.
-3. **Recorded:** the claim writes it down in its own transaction, next to the criteria (`claim_checks`), where nothing changes or deletes it. `shown_by()` reads it there, and asks nobody.
+3. **Recorded:** right after that was compared with the approval, the claim writes it down in its own transaction, next to the criteria (`claim_checks`), where the core changes and deletes nothing. `shown_by()` reads it there.
 4. **Used:** it is in the manifest, with the hash of the approval. A verification asks for the approvals of the claim again right before it.
 
 - **An Issue names checks and brings none.** What `unit` runs is in the configuration, which is approved with the project.
