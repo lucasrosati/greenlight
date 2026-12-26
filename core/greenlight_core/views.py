@@ -139,17 +139,14 @@ class _Project:
                 "attempts": len(r["made"]), "max_attempts": r["rec"]["limits"]["max_attempts"], "last_sign": lease and lease["heartbeat_at"], "expires_at": lease["expires_at"] if held else None, "late": held and lease["expires_at"] <= ids.now(), "usage": _total(r["made"]), "review_usage": None if (its := self.reviews[r["run_id"]]) is None else _total(_asked_somebody(its))}
 
 
-_ASKED_OF = ({"sha256": str, "bytes": int}, type(None))
-
-
 def _reviews_of(store, run_id) -> list | None:
     """The reviews of a run, or None if they do not add up, or have something in them that the core would not have written."""
     try:
         made = review.of(store.db, run_id)
-        good = all(strictjson.fits(r["asked"], {"change": _ASKED_OF, "text": _ASKED_OF}) for r in made) and all(journal.TIME.fullmatch(t) for r in made for t in (r["started_at"], r["end"] and r["end"]["recorded_at"]) if t is not None) and all(strictjson.fits(n, int) for r in made for n in (r["tokens"], r["cents"]) if n is not None) \
+        good = all(r["asked"].keys() == {"change", "text"} and all(x is None or strictjson.fits(x, {"sha256": str, "bytes": int}) for x in r["asked"].values()) for r in made) and all(journal.TIME.fullmatch(t) for r in made for t in (r["started_at"], r["end"] and r["end"]["recorded_at"]) if t is not None) and all(strictjson.fits(n, int) for r in made for n in (r["tokens"], r["cents"]) if n is not None) \
             and all(_proven(r) and not (r["end"] and journal._wrong("usage.observed", "usage.observed.review/1", {**r["end"]["usage"], "review": r["number"], "status": r["end"]["status"], "duration_ms": r["end"]["duration_ms"]})) for r in made)
         return made if good else None
-    except (registry.RegistryError, LookupError, TypeError, ValueError):
+    except (registry.RegistryError, LookupError, TypeError, ValueError, AttributeError):
         return None
 
 
@@ -221,7 +218,7 @@ def head(store) -> dict:
     if store is None:
         return {"origin": "real", "journal": None, "last_event_id": 0, "now": ids.now(), "version": VERSION}
     mark = store.db.execute("SELECT value FROM meta WHERE key = 'origin'").fetchone()
-    return {"origin": "real" if mark is None else "synthetic", "journal": journal.name(store.db), "last_event_id": journal.following(store.db) - 1, "now": ids.now(), "version": VERSION}
+    return {"origin": "synthetic" if mark == ("synthetic",) else "real", "journal": journal.name(store.db), "last_event_id": journal.following(store.db) - 1, "now": ids.now(), "version": VERSION}
 
 
 def _attention(projects) -> list[dict]:
@@ -272,32 +269,28 @@ def runs(store, q) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ whether evidence counts
-def _went(store, run_id) -> tuple:
-    """(the phase that a run was in last, apart from an end or a halt, and why), as the Journal has it. (None, None) if it does not say."""
+def _went(store, run_id) -> str | None:
+    """The phase that a run was in last, apart from an end or a halt, as the Journal has it. None if it does not say."""
     for e in journal.read(store.db, store.validator, limit=500, newest=True, run_id=run_id, kinds=["phase.transition"]):
         if e["event"] is None:
             break  # what is damaged could be what matters
         if e["event"]["payload"]["to"] not in ("BLOCKED", "FAILED"):
-            return e["event"]["payload"]["to"], e["event"]["payload"]["reason"]
-    return None, None
+            return e["event"]["payload"]["to"]
+    return None
 
 
 def _counting(store, run_id, verifications, reviews) -> tuple:
     """(the number of the verification that counted when the core looked last, that of the review). 0: none did. None: the records do not say which."""
-    phase, why = _went(store, run_id)
+    phase = _went(store, run_id)
     if phase is None:
         return None, None
     if phase not in ("VERIFYING", "REVIEWING"):
         return 0, 0
-    began = int(why.split()[1]) if re.fullmatch(r"(verification|review) \d+ began", why) else None
-    if phase == "REVIEWING":
-        if not reviews:
-            return None, None  # they do not add up
-        r = reviews[(began or len(reviews)) - 1]  # when there is one of exactly this, it is the last one (review._following)
-        return r["manifest"]["verification"]["number"], r["number"]
-    last = verifications[-1:] if verifications else []
-    alike = {v["manifest_hash"] for v in verifications or () if v["manifest"]["head_sha"] == last[0]["manifest"]["head_sha"]}
-    return began or (last[0]["number"] if len(alike) == 1 else None), 0
+    if phase == "REVIEWING":  # only the last one can be of exactly this (review._following), and it names its verification
+        return (reviews[-1]["manifest"]["verification"]["number"], reviews[-1]["number"]) if reviews else (None, None)
+    # of two that looked at the same commit with other inputs, the first can count again when they are back, and no event tells of that
+    alike = {v["manifest_hash"] for v in verifications or () if v["manifest"]["head_sha"] == verifications[-1]["manifest"]["head_sha"]}
+    return verifications[-1]["number"] if len(alike) == 1 else None, 0
 
 
 def _kept(look) -> str:

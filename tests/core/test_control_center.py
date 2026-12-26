@@ -90,10 +90,10 @@ class Reviews(Center):
         with self.verified() as (h, run_id, _, _):
             self.answers("x")
             self.review(h, run_id)
-            self.clock += 3600
+            self.clock += 60
             self.answers(answer())
             self.review(h, run_id, 2)
-        for q, expected in (({}, [2, 1]), ({"verdict": "pass"}, [2]), ({"verdict": "inconclusive"}, [1]), ({"verdict": "fail"}, []), ({"verdict": "open"}, []), ({"provider": "codex"}, [2, 1]), ({"provider": "claude"}, []), ({"ticket": 12}, [2, 1]), ({"ticket": 13}, []), ({"until": stamp(START + 60)}, [1]), ({"since": stamp(START + 60)}, [2]),
+        for q, expected in (({}, [2, 1]), ({"verdict": "pass"}, [2]), ({"verdict": "inconclusive"}, [1]), ({"verdict": "fail"}, []), ({"verdict": "open"}, []), ({"provider": "codex"}, [2, 1]), ({"provider": "claude"}, []), ({"ticket": 12}, [2, 1]), ({"ticket": 13}, []), ({"until": stamp(START + 30)}, [1]), ({"since": stamp(START + 30)}, [2]),
                             ({"project": self.ids["web"]}, [2, 1]), ({"project": self.ids["api"]}, []), ({"limit": 1}, [2])):
             with self.subTest(q):
                 self.assertEqual([r["number"] for r in self.ask("/api/reviews", **q)["reviews"]], expected)
@@ -178,29 +178,19 @@ class Counts(Center):
             self.next(h, run_id)
             self.assertEqual(self.both(run_id), ([False], [False]))
             self.verify(h, run_id, 2)
-            self.assertEqual(self.both(run_id), ([False, True], [False]))
+            self.assertEqual(self.both(run_id), ([None, None], [False]))  # both are of this commit, with other inputs
+            self.review(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([False, True], [False, True]))  # the review names it
             self.host = before
             self.next(h, run_id)
-            self.assertEqual(self.both(run_id), ([True, False], [True]))  # the first of two counts again: the review names it
+            self.assertEqual(self.both(run_id), ([None, None], [False, False]))  # the first verification counts again, and no event tells of it
 
-    def test_when_the_records_do_not_say_which(self):
-        with self.verified() as (h, run_id, _, _):
-            before = self.host
-            self.host = before._replace(env={**before.env, "X": "1"})
-            self.next(h, run_id)
-            self.verify(h, run_id, 2)
-            self.host = before
-            self.next(h, run_id)
-            self.assertEqual(self.both(run_id), ([None, None], []))  # one of them does, and only the core that looked knew which
-
-    def test_a_run_that_is_blocked_or_failed(self):
+    def test_a_run_that_is_blocked(self):
         with self.verified() as (h, run_id, _, _):
             self.review(h, run_id)
             self.wrong = {"web": {"ticket": ("failed", None)}}
             self.next(h, run_id)
             self.assertEqual((self.of(run_id)["phase"], self.both(run_id)), ("BLOCKED", ([True], [True])))
-        with self.verified(max_attempts=1) if False else contextlib.nullcontext():
-            pass
 
     def test_evidence_that_is_gone_or_cannot_be_read(self):
         with self.verified() as (h, run_id, _, _):
@@ -234,8 +224,7 @@ class Used(Center):
     """AC4."""
 
     def test_implementation_and_review_apart(self):
-        self.limit(budget={"claude": {"run": {"tokens": 9000}}, "codex": {"run": {"tokens": 5000}}})
-        with self.verified() as (h, run_id, _, _):
+        with self.verified(budget={"claude": {"run": {"tokens": 9000}}, "codex": {"run": {"tokens": 5000}}}) as (h, run_id, _, _):
             self.review(h, run_id)
             used, r = self.ask("/api/usage"), self.of(run_id)
             roles = {x["role"]: x for x in used["roles"]}
@@ -322,11 +311,12 @@ class Tickets(Center):
     def test_what_was_seen_does_not_add_up(self):
         with self.verified() as (h, run_id, _, _):
             self.seen()
+        self.clock += 1
         self.seen("api", state="completed")
         self.sql("DROP TRIGGER sightings_no_update")
         self.sql("UPDATE sightings SET state = 'canary' WHERE project_id = ?", self.ids["web"])
         said = self.ask("/api/tickets")
-        self.assertEqual((said["damaged"], [(t["alias"], t["seen"] and t["seen"]["state"], t["pulls"]) for t in said["tickets"]]), (1, [("web", None, None), ("api", "completed", [])]))
+        self.assertEqual((said["damaged"], [(t["alias"], t["seen"] and t["seen"]["state"], t["pulls"]) for t in said["tickets"]]), (1, [("api", "completed", []), ("web", None, None)]))
         self.assertNotIn("canary", self.everything(run_id))
 
     def test_a_registry_from_before(self):
