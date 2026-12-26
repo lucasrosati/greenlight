@@ -16,7 +16,7 @@ import unittest
 import unittest.mock
 
 import greenlight_core
-from greenlight_core import attempts, cli, executables, journal, leases, opinions, policy, providers, registry, review, skills, verification, worktrees
+from greenlight_core import attempts, checkpoints, cli, executables, journal, leases, opinions, policy, providers, registry, review, skills, verification, worktrees
 from test_checkpoints import COMMIT, NOT_RUN, WORK
 from test_integrity import VALIDATOR as V
 from test_leases import START, stamp
@@ -714,6 +714,10 @@ class Again(Reviewing):
                                    ("the same change", made("2", "inconclusive", worktrees.UNSEEN, False), "person")):
             with self.subTest(what), unittest.mock.patch.object(review, "_same", lambda *_: [r]), unittest.mock.patch.object(review, "_left"):
                 self.assertEqual(review._following(h, {}, [], plan("2"), found)[1], following)
+        passed, failed = made("2", "pass", "", False), made("1", "fail", "", True)
+        for what, every, ck in (("a pass", [passed], "ckr"), ("a pass, and a failure from another base before the first one is back", [passed, failed], "ckp")):
+            with self.subTest(what), unittest.mock.patch.object(review, "_same", lambda *_: every), unittest.mock.patch.object(review, "_left"), unittest.mock.patch.object(review, "_record"), unittest.mock.patch.object(checkpoints, "passed", lambda *_: "ckr"):
+                self.assertEqual(review._following(h, {}, [], plan("2"), found), ("REVIEWING", "person", None, ck))
 
     def test_other_work_is_another_question(self):
         with self.verified() as (h, run_id, where, head):
@@ -914,6 +918,18 @@ class Stale(Reviewing):
             self.assertEqual(review.of(h.store.db, run_id), [])
             self.nothing_left(run_id)
 
+    def test_a_lease_that_ends_right_before_it(self):
+        """The last look at the approvals took place, and nobody was asked yet."""
+        with self.verified() as (h, run_id, _, _):
+            self.next(h, run_id)
+
+            def space(*_):
+                self.clock += 3 * leases.SECONDS
+            with unittest.mock.patch.object(attempts, "_space", space), self.assertRaisesRegex(leases.Stale, "expired"):
+                self.review(h, run_id)
+            self.assertEqual(review.of(h.store.db, run_id), [])
+            self.nothing_left(run_id)
+
     def test_what_changes_in_the_last_moment(self):
         """Between the last look and the record of a pass: then none is recorded."""
         def another_configuration(h):
@@ -975,7 +991,7 @@ class Stale(Reviewing):
         for what, statements in {
                 "a pass that failed": [("UPDATE review_ends SET status = 'fail'",)], "a pass with something to settle": [put(found={**end["found"], "high": 1})], "a pass with an alarm": [put(alarm=True)], "a pass that has a reason": [put(reason="it says that it cannot tell")], "a reason that nobody knows": [("UPDATE review_ends SET status = 'inconclusive'",), put(reason=SECRET)],
                 "another verdict": [put(said="FAIL")], "fewer than none": [put(found={**end["found"], "low": -1})], "a key more": [put(note=1)], "evidence of another commit": [put(evidence={**end["evidence"], "commit": "b" * 40})], "evidence of another kind": [put(evidence={**end["evidence"], "kind": "result"})], "a digest that is none": [put(evidence={**end["evidence"], "sha256": "x"})],
-                "a usage that nobody can have": [put(usage={**end["usage"], "model": SECRET})], "another manifest": [("UPDATE reviews SET manifest_json = replace(manifest_json, '\"rules\": 1', '\"rules\": 2')",)], "another provider": [("UPDATE reviews SET provider = 'claude'",)], "another number": [("PRAGMA foreign_keys = OFF",), ("UPDATE reviews SET number = 2",), ("UPDATE review_ends SET number = 2",)],
+                "a usage that nobody can have": [put(usage={**end["usage"], "model": SECRET})], "another manifest": [("UPDATE reviews SET manifest_json = replace(manifest_json, '\"rules\": 1', '\"rules\": 2')",)], "another provider": [("UPDATE reviews SET provider = 'claude'",)], "another provider, and no end": [("DELETE FROM review_ends",), ("UPDATE reviews SET provider = 'claude'",)], "another number": [("PRAGMA foreign_keys = OFF",), ("UPDATE reviews SET number = 2",), ("UPDATE review_ends SET number = 2",)],
                 "no end, and a checkpoint": [("DELETE FROM review_ends",)], "a pass without its checkpoint": [("DROP TRIGGER checkpoints_no_delete",), ("DROP TRIGGER events_no_delete",), ("DELETE FROM checkpoints WHERE classification = 'REVIEWED'",), ("DELETE FROM events WHERE record_json LIKE '%\"REVIEWED\"%'",)], "no JSON": [("UPDATE reviews SET asked_json = '{'",)]}.items():
             with self.subTest(what):
                 for s in statements:
