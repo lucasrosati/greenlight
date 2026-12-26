@@ -48,7 +48,7 @@ class GitUnavailable(GitError):
 
 
 class TooMuch(GitUnavailable):
-    """It was ended because it would have written more than it may."""
+    """It was ended because it would have written more than it may, or worked longer."""
 
 
 def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spool=None):
@@ -63,7 +63,7 @@ def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spoo
         try:
             p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, input=input, pass_fds=keep, **limited, **text)
         except subprocess.TimeoutExpired as e:
-            raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
+            raise TooMuch(f"git {args[0]} could not run ({type(e).__name__})") from None
         if p.returncode == -signal.SIGXFSZ:
             raise TooMuch(f"git {args[0]} would have written more than {most} bytes")
         if p.returncode < 0:

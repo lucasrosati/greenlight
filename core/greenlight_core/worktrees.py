@@ -69,9 +69,9 @@ def branch(run) -> str:
     return f"greenlight/{run['issue']}-{run['run_id']}"
 
 
-def _git(h, where, args, env, most=None, spool=None, tree=None, **extra) -> bytes:
+def _git(h, where, args, env, most=None, spool=None, tree=None, patience=None, **extra) -> bytes:
     """It keeps the lease of the project while it runs, also if whoever started it is gone. `tree`: other files than those of the worktree."""
-    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={tree or where}", *args], tree or where, env, PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
+    rc, out = gitio.run([f"--git-dir={where}/.git", f"--work-tree={tree or where}", *args], tree or where, env, patience or PATIENCE, b"", {**_ALONE, **extra}, (h.lock,), most, spool)
     if rc != 0:
         raise gitio.GitError(f"git {args[0]} failed (exit {rc})")
     return out
@@ -403,7 +403,7 @@ def _fetched(h, where, new, commits, env):
     return own
 
 
-LOOKED = 32 << 20  # bytes of the files that are different, before and after, that git is let to compare: it has all of a file in memory for that
+LOOKED, WORK = 8 << 20, 60  # bytes of the files that are different, before and after, that git is let to compare, and for how many seconds: less than a lease lasts
 LARGE, UNSEEN = "the change is larger than what a reviewer can be given", "a part of the change cannot be shown as a text"
 
 
@@ -424,11 +424,11 @@ def change(h, run, base, head, env, most) -> tuple[bytes | None, list[str], str]
         _room(new, ((name, size or 0) for t in trees for name, (_, size) in t.items()))
         own = _fetched(h, where, new, list(dict.fromkeys((base, head))), env)
         # no name, attribute or setting of the repository changes how it is shown: there is no worktree and no index that git could read them from
-        if any(line.startswith(b"-\t-\t") for line in _git(h, own, ["diff-tree", "-r", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base, head], env, LISTING, new).split(b"\0")):
-            return None, names, UNSEEN  # git takes it for no text, and would only say that it is another one
-        shown = ["-c", "core.quotePath=false", "diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--full-index", "-U20", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, head]
+        if any(b"\0" in data for data in gitio.objects([its.decode() for (_, its), _ in differ], own, env)):  # git takes it for no text, and would only say that it is another one
+            return None, names, UNSEEN
+        shown = ["-c", "core.quotePath=false", "diff-tree", "-r", "-p", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--full-index", "-U20", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, head]
         try:
-            return _git(h, own, shown, env, most, new), names, ""
+            return _git(h, own, shown, env, most, new, patience=WORK), names, ""
         except gitio.TooMuch:
             return None, names, LARGE
     except WorktreeError:

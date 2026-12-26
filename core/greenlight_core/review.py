@@ -43,8 +43,8 @@ def _skills(h, run) -> skills.Given:
 
 
 def _subject(plan) -> tuple:
-    """Which work it is about, whoever looks at it and with what: what was found in this is found, also if another reviewer would not find it."""
-    return plan["ticket"], plan["base_sha"], plan["head_sha"]
+    """Which work it is about, whoever looks at it, with what and from where: what was found in this commit is found, also if another reviewer would not find it."""
+    return plan["ticket"], plan["head_sha"]
 
 
 def manifest(h, run, proof, reviewer, v) -> dict:
@@ -71,7 +71,7 @@ def of(conn, run_id) -> list[dict]:
         plan, asked, status, result, at = (r.pop(k) for k in ("manifest_json", "asked_json", "status", "result_json", "ended_at"))
         try:
             r |= {"manifest": (plan := strictjson.loads(plan)), "asked": strictjson.loads(asked), "end": None}
-            good = r["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == r["manifest_hash"] and (plan["run_id"], plan["project_id"], plan["reviewer"]["provider"]) == (run_id, r["project_id"], r["provider"]) and _subject(plan)[2] is not None
+            good = r["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == r["manifest_hash"] and (plan["run_id"], plan["project_id"], plan["reviewer"]["provider"]) == (run_id, r["project_id"], r["provider"]) and plan["head_sha"] is not None
             if status is not None:
                 end = strictjson.loads(result)
                 good = good and strictjson.fits(end, _END) and end["reason"] in REASONS and end["said"] in (None, *opinions.STATUS) and status == _status(end) and min(end["found"].values()) >= 0 and set(end["over"]) <= set(attempts._MEASURES) \
@@ -131,7 +131,7 @@ def stage(h, run, made, proof, env) -> tuple[str, str, int | None, str | None]:
         if v := verification.holding(h, run, proof, env):
             plan = manifest(h, run, proof, _reviewer(h, made), v)
     if plan is None:  # nobody could be asked now. What was found is found all the same
-        subject = _subject({"ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "base_sha": run["base_commit"], "head_sha": proof.git["head_sha"]})
+        subject = _subject({"ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "head_sha": proof.git["head_sha"]})
         return (found[0], "person", *found[2:]) if any(map(_wrong, _same(h, run, subject))) else found
     return _following(h, run, made, plan, found)
 
@@ -171,7 +171,7 @@ def _following(h, run, made, plan, found) -> tuple[str, str, int | None, str | N
 
 def _left(h, run, provider) -> dict:
     """What the next review may use: the budget of its provider is for all that it does under this approval of the ticket."""
-    return attempts.left(h.store.get(h.project_id)["limits"], provider, run["run_id"], [s for its in _runs(h, run) for s in (*attempts.of(h.store.db, its), *of(h.store.db, its))])
+    return attempts.left(h.store.get(h.project_id)["limits"], provider, run["run_id"], [s for its in _runs(h, run) for s in (*attempts.of(h.store.db, its), *(r for r in of(h.store.db, its) if r["asked"]["text"]))])  # where nobody was asked, nothing was used
 
 
 # ------------------------------------------------------------------------------------------ a review
@@ -205,14 +205,15 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
     attempts._space(h, its)
     attempts._room(h, run_id, env)
     head = checkpoints.observed(h, run, env).git["head_sha"]
-    v = verification.holding(h, run, checkpoints.observed(h, run, env), env)
+    proof = checkpoints.observed(h, run, env)
+    v = verification.holding(h, run, proof, env)
     if head is None or v is None:
         raise worktrees.Unavailable("its work or its verification was changed while it was looked at: ask again")
     change, names, unshown = worktrees.change(h, run, run["base_commit"], head, env, opinions.ASKED)
     h.beat(run_id)  # that took its time
     text = receipt = None
     if change is not None:
-        text, receipt = opinions.asked(_skills(h, run).data, ticket, run["issue"], run["base_commit"], head, v["end"]["matrix"], change.decode("utf-8", "backslashreplace"))
+        text, receipt = opinions.asked(_skills(h, run).data, policy.digest(first := manifest(h, run, proof, reviewer, v)), ticket, run["issue"], run["base_commit"], head, v["end"]["matrix"], change.decode("utf-8", "backslashreplace"))
         if len(text.encode()) > opinions.ASKED:
             text, unshown = None, worktrees.LARGE
     asked = {what: None if data is None else {"sha256": verification._named(data), "bytes": len(data)} for what, data in (("change", change), ("text", None if text is None else text.encode()))}
@@ -232,6 +233,8 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
         if proof.git["head_sha"] != head or now is None or now["number"] != v["number"]:
             raise worktrees.Unavailable("its work or its verification was changed while it was looked at: ask again")
         plan = manifest(h, run, proof, reviewer, v)
+        if text and plan != first:
+            raise worktrees.Unavailable("something that a review depends on was changed while it was made: ask again")
         refuse(_following(h, run, before, plan, found)[1])
         attempts._space(h, its)
         mark = attempts._mark(run_id, files.name)

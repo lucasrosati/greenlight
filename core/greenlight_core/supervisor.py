@@ -415,8 +415,10 @@ def supervise(job):
                     del prints[fd]
                 elif len(part) > room:
                     over = news = True
-                    if "review" not in job:  # what a reviewer said is wrong is heard also in a part of it
+                    if "review" not in job:
                         answer.clear()
+                    elif fd == out:  # what a reviewer said is wrong is heard also in a part of it
+                        answer += part[:room]
                     break
                 elif fd == out:
                     answer += part

@@ -206,5 +206,5 @@ def reviewed(provider, data, about) -> dict:
     said, answer, clean = None, None, True
     with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
         said, answer, clean = REVIEWERS[provider].read(data.decode())
-    wrong = any(map(opinions.says_wrong, REVIEWERS[provider].heard(data.decode("utf-8", "replace"))))
-    return {**(said._asdict() if said else {}), "opinion": opinions.judge(answer, about["receipt"], frozenset(about["names"]), clean, wrong)}
+    heard = REVIEWERS[provider].heard(data.decode("utf-8", "replace"))
+    return {**(said._asdict() if said else {}), "opinion": opinions.judge(answer, about["receipt"], frozenset(about["names"]), clean, heard)}

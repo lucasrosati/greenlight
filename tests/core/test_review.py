@@ -137,15 +137,15 @@ class Asked(unittest.TestCase):
     MATRIX = {"AC1": {"result": "PASS", "checks": ["types", "unit"]}}
 
     def asked(self, change="+new\n", ticket=TICKET, given=b""):
-        text, receipt = opinions.asked(given, ticket, 12, "b" * 40, HEAD, self.MATRIX, change)
-        self.assertEqual((text.count(receipt), text.split("\n")[-3:]), (1, [f"The receipt is {receipt}", "</greenlight-review>", ""]))  # nobody has it who did not read to the end
+        text, receipt = opinions.asked(given, "sha256:" + "1" * 64, ticket, 12, "b" * 40, HEAD, self.MATRIX, change)
+        self.assertEqual((text.count(receipt), text.split("\n")[-3:]), (1, ["</greenlight-review>", f"The receipt is {receipt}", ""]))  # nobody has it who did not read to the end
         self.assertEqual(receipt, hashlib.sha256(text[:text.rindex("The receipt is ")].encode()).hexdigest()[:16])
         return text
 
     def test_what_is_in_it(self):
         text = self.asked(given=b"<greenlight-skills>\nx\n</greenlight-skills>\n")
-        self.assertTrue(text.startswith("<greenlight-skills>\nx\n</greenlight-skills>\n<greenlight-review head="))
-        for part in (HEAD, "b" * 40, "| Lists every project\n| ## Acceptance criteria\n| - AC1 It lists.\n", "- AC1: PASS, by types, unit\n", "| +new\n", "#12", *answer(), *finding(), *opinions.SEVERITIES):
+        self.assertTrue(text.startswith("<greenlight-skills>\nx\n</greenlight-skills>\n<greenlight-review manifest=") )
+        for part in (HEAD, "b" * 40, "sha256:" + "1" * 64, "| Lists every project\n| ## Acceptance criteria\n| - AC1 It lists.\n", "- AC1: PASS, by types, unit\n", "| +new\n", "#12", *answer(), *finding(), *opinions.SEVERITIES):
             self.assertIn(part, text)
         self.assertEqual(text, self.asked(given=b"<greenlight-skills>\nx\n</greenlight-skills>\n"))
 
@@ -214,7 +214,7 @@ class Adapters(unittest.TestCase):
         started = codex([{"type": "turn.started"}, {"type": "item.started", "item": {"id": "1", "type": "command_execution"}}, {"type": "item.completed", "item": {"id": "2", "type": "agent_message", "text": json.dumps(answer())}}, {"type": "turn.completed", "usage": {}}])
         self.assertEqual(self.reviewed("codex", started)[1]["reason"], "it did something else than answer")  # also one that did not end
         self.assertIsNone(providers.REVIEWERS["codex"].read(codex())[1])
-        self.assertEqual(self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(answer(FAIL, finding("high")))}))[1], {"verdict": UNKNOWN, "reason": "it contradicts itself", "alarm": True, "findings": []})  # nor is an earlier one forgotten
+        self.assertEqual(self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(answer(FAIL, finding("high")))}))[1], {"verdict": UNKNOWN, "reason": "it contradicts itself", "alarm": True, "findings": [finding("high")]})  # nor is an earlier one forgotten
 
     def test_what_is_wrong_is_heard_also_in_what_is_no_answer(self):
         """The rest cannot be read, or says that it failed."""
@@ -223,7 +223,10 @@ class Adapters(unittest.TestCase):
                                      ("a session that failed", "claude", claude(structured_output=json.loads(wrong), is_error=True)), ("over its budget", "claude", claude(structured_output=json.loads(wrong), subtype="error_max_budget_usd", is_error=True)), ("a result without a word that it needs", "claude", json.dumps({"structured_output": json.loads(wrong)}))):
             with self.subTest(what):
                 opinion = opinions.told(providers.reviewed(provider, text.encode("utf-8", "surrogateescape"), {"receipt": RECEIPT, "names": NAMES})["opinion"])
-                self.assertEqual((opinion["verdict"], opinion["alarm"]), (UNKNOWN, True))
+                self.assertEqual((opinion["verdict"], opinion["alarm"], opinion["findings"]), (UNKNOWN, True, [finding("high")]))  # and a person can read what
+        for bad in (answer(FAIL, finding("high"), receipt="0" * 16), answer(FAIL, finding("high", "code/none.txt")), {**answer(FAIL, finding("high")), "note": SECRET}):  # of another question, or not in the form: known, and not kept
+            opinion = self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(bad)}))[1]
+            self.assertEqual((opinion["verdict"], opinion["alarm"], opinion["findings"]), (UNKNOWN, True, []))
         for provider in providers.REVIEWERS:
             for text in (b"", b"null", b"[]", b"1", b'{"type": 1}', b'{"item": 1}', b'{"item": {"type": "agent_message"}}', b'{"structured_output": "FAIL"}', b"\xff"):
                 self.assertEqual(providers.reviewed(provider, text, {"receipt": RECEIPT, "names": NAMES})["opinion"]["alarm"], False, text)
@@ -342,7 +345,7 @@ class Whole(Reviewing):
             # AC1, AC5: what it was given, and where it was
             text = (self.reviewer_home / "stdin").read_text()
             self.assertEqual(r["asked"]["text"], {"sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text.encode())})
-            self.assertTrue(text.startswith(given.data.decode() + f'<greenlight-review head="{head}" base="{self.bases["web"]}">'))
+            self.assertTrue(text.startswith(given.data.decode() + f'<greenlight-review manifest="{r["manifest_hash"]}" head="{head}" base="{self.bases["web"]}">'))
             for part in ("\n| Lists every project\n", "\n- AC1: PASS, by unit\n- AC2: PASS, by unit\n", "\n| +++ b/code/new.txt\n", "\n| +new\n", "\n| +changed\n"):
                 self.assertIn(part, text)
             cwd = pathlib.Path((self.reviewer_home / "cwd").read_text().strip())
@@ -556,6 +559,10 @@ class Given(Reviewing):
                 h.release(run_id, "abandoned")
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
+    def test_a_change_that_takes_git_too_long(self):
+        with self.verified() as (h, run_id, _, _), unittest.mock.patch.object(worktrees, "WORK", 1e-6):
+            self.assertEqual(self.ended(self.review(h, run_id))[:2], ("inconclusive", worktrees.LARGE))
+
     def test_a_name_that_is_not_ascii(self):
         with self.implemented(check(), work=("echo x > 'code/caf\u00e9 1.txt'", COMMIT)) as (h, run_id, where):
             self.verify(h, run_id)
@@ -618,7 +625,7 @@ class Results(Reviewing):
             self.enterContext(unittest.mock.patch.object(attempts, "left", lambda *_: {"timeout_s": 2, "tokens": None, "cents": None}))
         self.enterContext(unittest.mock.patch.object(attempts, "BYTES", 100_000))
         for what, (prepare, reason, alarm) in {"it prints too much": (lambda head: self.answers(answer(), "head -c 200000 /dev/zero"), "it printed too much", False), "it says that something is wrong, and prints too much": (lambda head: self.answers(answer(FAIL, finding("high")), after="head -c 200000 /dev/zero"), "it printed too much", True),
-                                               "it does not read to the end": (lambda head: (self.prints(said_by_codex(answer())), (self.tmp / "bin" / "reviewer").write_text(REVIEWER.replace('cat > "$HOME/stdin"', 'head -c 300 > "$HOME/stdin"'))), "something else", False), "it leaves a file": (lambda head: self.answers(answer(), "echo x > left"), "something else than answer", False),
+                                               "the last part of it ends beyond the limit": (lambda head: self.answers(answer(FAIL, finding("high")), after="head -c 200000 /dev/zero | tr '\\0' '\\n'"), "it printed too much", True), "it does not read to the end": (lambda head: (self.prints(said_by_codex(answer())), (self.tmp / "bin" / "reviewer").write_text(REVIEWER.replace('cat > "$HOME/stdin"', 'head -c 300 > "$HOME/stdin"'))), "something else", False), "it leaves a file": (lambda head: self.answers(answer(), "echo x > left"), "something else than answer", False),
                                                "a failure, and it does not end": (slow, "its time was over", True)}.items():
             with self.subTest(what), self.verified() as (h, run_id, _, head):
                 prepare(head)
@@ -745,6 +752,12 @@ class Budget(Reviewing):
             self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "person"})
             with self.assertRaises(attempts.Exhausted):
                 self.review(h, run_id, 2)
+
+    def test_where_nobody_was_asked_nothing_was_used(self):
+        with self.verified(run={"tokens": 1000}) as (h, run_id, _, _):
+            with unittest.mock.patch.object(worktrees, "LOOKED", 1):
+                self.review(h, run_id)
+            self.assertEqual(review._left(h, h.run(run_id), "codex")["tokens"], 1000)
 
     def test_what_the_provider_does_not_report(self):
         with self.verified(attempt={"cents": 10}) as (h, run_id, _, _):
