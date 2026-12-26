@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import unittest.mock
 
@@ -119,6 +120,9 @@ class Groups(unittest.TestCase):
                 ("the file ends the program", case + it + "raise SystemExit(0)\n", "ended the program"),
                 ("the file ends it at once", case + it + "import os; os._exit(0)\n", "ended the program"),
                 ("the test ends it at once", case + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
+                ("one class of two ends it at once", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
+                ("one class of two fails", case + fails + "class U(unittest.TestCase):\n" + it, "FAILED"),
+                ("a test of one class of two is skipped", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "self.skipTest('')"), "test_it_.U.test_it was skipped"),
                 ("there is no test", case + "    pass\n", "there is no test in these files"),
                 ("an option", case + it, "-k")):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
@@ -131,6 +135,43 @@ class Groups(unittest.TestCase):
                 p = subprocess.run(["/bin/bash", "-e", "-c", run], cwd=ROOT, env={"PY": support.PYTHON, "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                 self.assertEqual(p.returncode, int(said is not None), p.stderr)
                 self.assertIn(said or "", p.stdout + p.stderr)
+
+    def test_the_classes_of_a_group_run_at_the_same_time(self):
+        """Each of the two waits for the other. Both have the look at the disk, which a process does not inherit, what each says counts, and what was made in a process is deleted at its end."""
+        text = textwrap.dedent("""\
+            import atexit, os, pathlib, signal, time, unittest
+            import support
+            HERE = pathlib.Path(__file__).parent
+            def setUpModule():
+                for when in unittest.addModuleCleanup, atexit.register:
+                    made = HERE / f"{when.__name__}-{os.getpid()}"
+                    made.touch()
+                    when(made.unlink)
+            class Both:
+                def check(self):
+                    self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
+                    (HERE / type(self).__name__).touch()
+                    until = time.monotonic() + 20
+                    while not all((HERE / name).exists() for name in "TU"):
+                        self.assertLess(time.monotonic(), until, "the other one did not begin")
+                        time.sleep(0.02)
+            class T(Both, unittest.TestCase):
+                def test_it(self): self.check(); self.T
+            class U(Both, unittest.TestCase):
+                def test_it(self): self.check(); self.U
+            """)
+        for end, wrong in (("id()", []), ("skipTest('')", ["T", "U"])):
+            with self.subTest(end), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "test_it_.py").write_text(text.replace("self.T", f"self.{end}").replace("self.U", f"self.{end}"))
+                p = subprocess.run([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, int(bool(wrong)), p.stderr)
+                self.assertEqual(re.findall(r"^test_it_\.(\w)\.test_it was skipped", p.stdout, re.M), wrong)
+                self.assertEqual(sorted(f.name for f in pathlib.Path(d).iterdir() if f.is_file()), ["T", "U", "finished", "test_it_.py"])
+        for bad in "TU":  # whichever process has it
+            with self.subTest(fails=bad), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                (pathlib.Path(d) / "test_it_.py").write_text(text.replace(f"self.{bad}", "self.fail()").replace(f"self.{'TU'.replace(bad, '')}", "self.id()"))
+                p = subprocess.run([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 1, p.stderr)
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):
         darwin, linux = run_core_group.SKIPPED["darwin"], run_core_group.SKIPPED["linux"]
