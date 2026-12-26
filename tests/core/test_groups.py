@@ -183,7 +183,7 @@ class Groups(unittest.TestCase):
                 self.assertEqual(p.returncode, 1, p.stderr)
 
     def test_no_other_test_begins(self):
-        """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them. Each comes to the end of its test."""
+        """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them, also while a class is being prepared. Each comes to the end of its test. A lost disk has no room for a new file."""
         text = textwrap.dedent("""\
             import atexit, os, pathlib, time, unittest
             HERE = pathlib.Path(__file__).parent
@@ -203,15 +203,25 @@ class Groups(unittest.TestCase):
                     END
                 def test_b(self): (HERE / "later").touch()
             class U(Both, unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    if PREPARES:
+                        cls().begin()
+                        cls().until("killed")
                 def test_a(self):
+                    if PREPARES:
+                        (HERE / "later").touch()
                     self.begin()
                     self.until("WAITS")
                 def test_b(self): (HERE / "later").touch()
             """)
-        for what, end, waits in (("the disk is lost", "raise KeyboardInterrupt", "T ended"), ("the program is gone", "self.until('killed')", "killed")):
+        for what, end, waits, prepares in (
+                ("the disk is lost", "pathlib.Path.touch = None; raise KeyboardInterrupt", "T ended", False),
+                ("the program is gone", "self.until('killed')", "killed", False),
+                ("the same before the first test of a class", "self.until('killed')", "killed", True)):
             with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 here = pathlib.Path(d)
-                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits))
+                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits).replace("PREPARES", str(prepares)))
                 p = subprocess.Popen([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "TMPDIR": d, "PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.addCleanup(p.kill)
                 until = time.monotonic() + 30

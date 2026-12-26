@@ -46,17 +46,21 @@ SKIPPED = {
     },
 }
 WORK = "--work"  # what `run` says to the processes that it starts
+GO = "go"  # the file that is there as long as tests may begin
 MOST = 4  # processes at once, also on a computer that has more cores and other work to do
 
 
 class Result(unittest.TextTestResult):
     """It also knows which tests began, and says so at once."""
+    over = staticmethod(lambda: False)  # whether no other test may begin
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.ran = collections.Counter()
 
     def startTest(self, test):
+        if self.over():  # since the class was prepared
+            raise KeyboardInterrupt
         super().startTest(test)
         self.ran[test.id()] += 1
         os.write(2, f"began {test.id()}\n".encode())  # one write, so that two processes do not mix their lines
@@ -66,14 +70,14 @@ class Drawn(unittest.TestSuite):
     """The classes that this process gets: the next one is in the pipe that all of them read. One suite, so that a module keeps what it made for its next class."""
     _cleanup = False  # it has no list of tests to forget
 
-    def __init__(self, classes, queue, over):
+    def __init__(self, classes, queue):
         super().__init__()
-        self.classes, self.queue, self.over = classes, queue, over
+        self.classes, self.queue = classes, queue
 
     def __iter__(self):
         while one := os.read(self.queue, 4):
             for test in self.classes[int.from_bytes(one)]:
-                if self.over():
+                if Result.over():
                     return
                 yield test
 
@@ -85,13 +89,14 @@ def flat(suite):
 
 def work(classes, queue, parent, report):
     """One of the processes: its tests, and then what it has to say. No other test begins when one of them lost the disk (support.DiskLost), or the program that waits for them is gone."""
-    stop = report.with_name("stop")
+    go = report.with_name(GO)
+    Result.over = staticmethod(lambda: not go.exists() or os.getppid() != parent)
     os.set_inheritable(queue, False)  # it is for no program that a test starts
     with report.with_suffix(".txt").open("w", encoding="utf-8", errors="backslashreplace") as said:
         try:
-            result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue, lambda: stop.exists() or os.getppid() != parent))
+            result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
         except KeyboardInterrupt:
-            stop.touch()
+            go.unlink(missing_ok=True)  # and not a new file: there may be no room for one
             raise
     report.write_text(json.dumps({"ran": result.ran, "skipped": [t.id() for t, _ in result.skipped], "good": result.wasSuccessful() and not result.expectedFailures}))
 
@@ -101,6 +106,7 @@ def run(names, classes, out):
 
     Each is this program once more, and no fork: on macOS a fork cannot do everything that a program can (#58)."""
     signal.setitimer(signal.ITIMER_REAL, 0)  # each of them looks at the disk (support.contain), and ends what it started. This one would only end them
+    (out / GO).touch()
     queue, last = os.pipe()
     reports = [out / f"{n}.json" for n in range(min(max(os.cpu_count() or 1, 2), MOST, len(classes)))]
     workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(os.getpid()), str(report), *names], pass_fds=[queue]) for report in reports]
