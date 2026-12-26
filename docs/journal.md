@@ -28,7 +28,7 @@ A payload has exactly the keys of its contract, and each value is a number, a ti
 | `usage.observed` | a session of a provider ended | `attempt`, `provider`, `outcome`, `duration_ms`, `model`, tokens and cost with their quality and source; what is not known is `null`. For a [review](review.md) (`usage.observed.review/1`) `review` and `status` in the place of `attempt` and `outcome` |
 | `checkpoint.written` | [checkpoints.md](checkpoints.md) | `checkpoint_id`, `classification` |
 | `gate.decision` | a [verification](verification.md) ended. It authorizes nothing | `gate` (`verification`), `mode` (`shadow` or `diagnosis`), `number`, `status`, `manifest` (its hash), and how many criteria `passed`, `failed`, are `unknown` and were `skipped`. For a [review](review.md) (`gate.decision.review/1`) `gate` is `review`, `mode` is `shadow`, and it has how many findings are `critical`, `high`, `medium` and `low` |
-| `github.observed` | an approval was found to have ended, for good | `found`, `approval` (its hash) |
+| `github.observed` | an approval was found to have ended, for good; or somebody wrote down what they saw of an Issue or of a pull request, which no command does yet | `found`, `approval` (its hash). For what was seen of an Issue (`github.observed.issue/1`) `number` and `state`, and of a pull request (`github.observed.pull/1`) `number`, `issue`, `state`, `checks` and `commit`: only when it is not as it was seen before ([dashboard.md](dashboard.md#what-is-said-of-github)) |
 
 An attempt that begins is a `phase.transition` to `IMPLEMENTING`, also from `IMPLEMENTING`: the phase begins anew.
 

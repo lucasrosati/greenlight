@@ -57,7 +57,7 @@ test("a table of reviews, with what each depends on", async ({ page }) => {
   await go(page, "reviews?period=all");
   const all = rows(page, "Reviews");
   await expect(all.nth(1)).toContainText(/#38.*docs-site.*1.*Codex.*Failed.*1 high.*1 low.*2 min 53 s.*Outdated: something newer took its place.*Evidence is there/s);
-  await expect(all.nth(0)).toContainText(/#38.*2.*Passed.*1 medium.*1 low.*Counts: nothing newer/s);
+  await expect(all.nth(0)).toContainText(/#38.*2.*Passed.*1 medium.*1 low.*Nothing newer/s);
   await expect(all.nth(2)).toContainText(/#35.*No answer.*the change is larger than what a reviewer can be given.*nobody was asked/s);
   await expect(all.nth(3)).toContainText(/#209.*3.*Claude Code.*Passed.*Evidence is gone/s);
   await expect(all.nth(5)).toContainText(/#209.*1.*Claude Code.*No answer.*nobody saw it end.*unknown/s);
@@ -83,7 +83,7 @@ test("the timeline has the implementation, the verifications, the reviews and th
   await expect(page.locator(".track .mark")).toHaveCount(6);
   const verified = page.getByRole("table", { name: "Verifications of the run" }).locator("tbody tr");
   await expect(verified.nth(0)).toContainText("Outdated");
-  await expect(verified.nth(1)).toContainText("Counts: nothing newer");
+  await expect(verified.nth(1)).toContainText("Nothing newer");
 });
 
 test("a finding is a text, whatever is in it", async ({ page, request }) => {

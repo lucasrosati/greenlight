@@ -1,6 +1,6 @@
-# The dashboard (Control Center, B5)
+# The dashboard (Control Center, B5 and C4)
 
-A page on this computer that shows projects, runs, events and usage while they happen. It can change none of it. Decided in [ADR-0004](adr/0004-control-center-local-read-only.md).
+A page on this computer that shows tickets, runs, reviews, events and usage of all projects while they happen. It can change none of it. Decided in [ADR-0004](adr/0004-control-center-local-read-only.md) and [ADR-0014](adr/0014-what-the-dashboard-may-show-of-github-of-evidence-and-of-a-model.md).
 
 ![Overview of three synthetic projects: one run interrupted, one blocked, tokens by day](images/dashboard-overview-light.png)
 
@@ -21,7 +21,8 @@ It shows the registry in `$GREENLIGHT_HOME` ([registry.md](registry.md#setup)). 
 python3 tests/core/dashboard_demo.py      # http://127.0.0.1:4781/ ; ctrl-C ends it and deletes all of it
 ```
 
-It makes three synthetic projects in a `GREENLIGHT_HOME` of its own, with nine days of runs that ended well, were interrupted and were blocked, and then lets four more runs happen while you look. The core does all of it with the synthetic provider and approvals of its tests: no provider is started and GitHub is not asked. It needs Python 3.11 and git, and takes some 15 seconds to begin.
+It makes three synthetic projects in a `GREENLIGHT_HOME` of its own, with nine days of work: runs that ended well, failed, were interrupted and were blocked, a check that fails, reviews that pass, that find something, that nobody could answer and that nobody ended, evidence that somebody deleted, and Issues and pull requests in every state. Then it lets four more runs happen while you look.
+The core does all of it with the synthetic provider, reviewers and approvals of its tests: no provider is started and GitHub is not asked. It needs Python 3.11 and git, and takes half a minute or so to begin.
 
 ## Keep it at one version, and update it
 
@@ -48,17 +49,20 @@ A page that is open goes on with the new server, from the last event that it had
 | Page | What is there |
 |---|---|
 | Overview | what is at work now, what waits for somebody (blocked, interrupted, no sign, no attempt left, a project that is blocked or damaged), the sums of the period, the last events |
+| Tickets | each Issue that there was work for, or that was seen on GitHub: its state, its pull requests, its last run, and what the last verification and the last review of that run said |
+| Runs | all runs. One of them has its timeline: when somebody was at work, the implementation, the verifications, the reviews and the checkpoints; then its budgets, its verifications criterion by criterion, its reviews, and every event |
+| Reviews | all reviews: who, the verdict, how many findings of each severity, how long it took, whether it still counts, and what it depends on |
 | Projects | each project: its state, its open run, who implements and reviews, its limits and budget, its last check |
-| Runs | all runs. One of them has its timeline: when somebody was at work, each session and how it ended, what was written down; then its budget, its checkpoints, its verifications criterion by criterion, and every event |
 | Event Journal | every event as it was written, the newest first |
-| Usage | tokens and cost by day, project, provider and model, and each session |
+| Usage | tokens and cost for the implementation and for the reviews, by day, project, provider and model, and each session |
 
-Filters for the project, the state, the provider and the period are in the address, so a view can be kept or sent to somebody at the same computer. The project and the period go along to the other pages.
+Filters for the project, the ticket, the state, the provider and the period are in the address, so a view can be kept or sent to somebody at the same computer. The project and the period go along to the other pages.
 
 | | |
 |---|---|
 | ![A run that is blocked, in dark](images/dashboard-run-blocked-dark.png) | ![Usage, in dark](images/dashboard-usage-dark.png) |
-| ![A run that was verified](images/dashboard-run-verified-light.png) | |
+| ![Tickets with their pull requests](images/dashboard-tickets-light.png) | ![Reviews, in dark](images/dashboard-reviews-dark.png) |
+| ![A run that failed its review, and passed the next one](images/dashboard-run-reviewed-light.png) | |
 | ![The Event Journal](images/dashboard-journal-light.png) | ![Projects](images/dashboard-projects-light.png) |
 
 ## What is real, and what is known
@@ -66,9 +70,32 @@ Filters for the project, the state, the provider and the period are in the addre
 - **Synthetic data says so on every page,** in the title, and in every answer of the API (`"origin": "synthetic"`). The mark is in the database and is written before anything else. A registry without it is real. The two are never in one place, and if another registry takes the place of the one that a page shows, the page starts anew.
 - **Unknown is not 0.** A session that did not say what it used is counted as unknown, and each sum says how many of them are missing in it. In a budget it counts for all that it was allowed, as the core counts it.
 - **An estimate is marked** (`≈`, `estimated`). The cost is what Claude Code works out from API prices. It is no bill, and says nothing of a subscription. Codex says no cost.
-- **A [review](review.md) shows in the phase, the events and the checkpoints of a run.** There is no table of reviews yet, its findings are not shown, and the page of usage counts attempts only.
+- **A ticket is an Issue of one project.** #12 of one is not #12 of another, and a filter for a number shows the project with each.
 - **“Implemented” is not “verified”.** A run has a table of its [verifications](verification.md), with what each says of every criterion. They are in shadow mode, and on a real host there are none yet. That a run is in the phase “verifying” does not say with what result.
 - **A project whose records do not add up** is shown as damaged, and nothing else is said of it. The others are not affected.
+
+### What is said of GitHub
+
+The page asks nobody. It shows what was **seen** of an Issue or of a pull request, and when. "Nobody looked" is not "open". If something happened in the run of the ticket after that, it says so, because then it can be old. Of a pull request it also says whether the commit that it asks to merge is the one that was reviewed, or verified, or another one.
+
+`sightings.seen()` in the core writes that down: numbers, known words and a commit, and no title, text or name. **No command does that yet,** so a real computer has nothing of it, and nothing is decided by it.
+
+### Reviews
+
+A [review](review.md) is the opinion of a model, and its table says what it is of: the commits, the verification that it goes by, and the digests of the configuration, the skills, the reviewer and all else that it depends on. "No answer" is none: also when nobody was asked because the change could not be shown whole, and then nothing was used.
+
+**What it found is not shown of a real project,** by the page or by its API: only the verdict and how many of each severity. That needs #57 and an authorization of the owner for that project. Of a synthetic project it is shown, as text and never as markup.
+
+### What still counts
+
+| It says | That is |
+|---|---|
+| Nothing newer | the core went by it when it recorded something of the run last. The work can have been changed since: the page does not look at it, and the core does before it goes on |
+| Outdated | the work, something that it depends on, or a later one of its kind took its place. It is history |
+| Not recorded whether it counts | there are two for the same commit with other inputs, and no event says which of them the core goes by |
+| Evidence is there | the files that were kept of it are there and are what they were. Only their digests are looked at |
+| Evidence is gone, or is not what it was | one of them is missing or was changed. The core makes such a result again before it goes on |
+| Evidence cannot be read now | this computer could not say |
 
 ## What it cannot do, and for whom it is
 
@@ -86,10 +113,12 @@ Filters for the project, the state, the provider and the period are in the addre
 |---|---|
 | `/api/summary` | `project`, `since`, `until`, `tz` |
 | `/api/projects` | `project`, `lifecycle`, `provider` |
-| `/api/runs` | `project`, `state`, `provider`, `since`, `until`, `before`, `limit` |
-| `/api/runs/<run_id>` | none. It has up to 500 events of the run, the last ones |
-| `/api/events` | `project`, `run`, `type` (can be there many times), `since`, `until`, `after`, `before`, `limit` |
-| `/api/usage` | `project`, `provider`, `since`, `until`, `tz`, `limit` |
+| `/api/tickets` | `project`, `ticket`, `state` (of the last run, or `none`), `provider` (who implements or reviews), `since`, `until`, `skip`, `limit` |
+| `/api/runs` | `project`, `ticket`, `state`, `provider`, `since`, `until`, `before`, `limit` |
+| `/api/runs/<run_id>` | none. It has up to 500 events of the run, the last ones. `findings` of a review is `null` unless the project is synthetic, and `findings_shown` says which it is |
+| `/api/reviews` | `project`, `ticket`, `provider`, `verdict` (`pass`, `fail`, `inconclusive`, `open`), `since`, `until`, `before`, `limit` |
+| `/api/events` | `project`, `ticket`, `run`, `type` (can be there many times), `since`, `until`, `after`, `before`, `limit` |
+| `/api/usage` | `project`, `ticket`, `state`, `provider`, `role` (`implementation`, `review`), `since`, `until`, `tz`, `limit` |
 | `/api/stream` | `after`, `journal`, `project` |
 
 `/api/stream` gives Server-Sent Events. The first message is `hello`; then each event of the Journal is a message `journal`, whose `id` is its `event_id`.
@@ -98,8 +127,8 @@ Filters for the project, the state, the provider and the period are in the addre
 - A cursor needs `journal`, the name of the journal that it is of, as every answer gives it. **Put it in the address of the first connection,** because a browser that comes back asks the same address again. Without it, with another one, or for an event that is not there, `hello` has `"reset": true` and what follows begins now: what the client has does not belong to it, and it has to start anew. (`after=0` alone is for whoever reads the Journal once, from the beginning, and does not come back.)
 - At most 16 clients can listen. A page that nobody sees lets go of its stream, and goes on from its cursor. If there is no stream, the page still asks every 15 seconds.
 
-The API has no version of its own yet, and can change with the page. ADR-0004 also names `evidence` and `resources`: nothing writes those yet.
+The API has no version of its own yet, and can change with the page. ADR-0004 also names `evidence` and `resources`. There is no way to a file of the evidence, only whether it is there. Nothing writes resources yet.
 
 ## Tests
 
-`tests/core/test_dashboard.py` has the server, the answers and the stream, and runs in CI. The pages are tested in Chromium with [Playwright](testing.md#the-dashboard-in-a-browser), on the synthetic demo, and that runs in CI too.
+`tests/core/test_dashboard.py` has the server, the answers and the stream, `test_control_center.py` the tickets, the reviews and what counts of them, and both run in CI. The pages are tested in Chromium with [Playwright](testing.md#the-dashboard-in-a-browser), on the synthetic demo, and that runs in CI too.

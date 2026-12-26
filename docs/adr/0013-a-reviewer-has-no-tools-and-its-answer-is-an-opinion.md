@@ -1,6 +1,6 @@
 # ADR-0013: A reviewer has no tools, and its answer is an opinion that can stop and never prove
 
-- Status: Proposed 2026-12-26 (#81). It is accepted when its PR is merged by the owner
+- Status: Accepted 2026-12-26 (#82)
 - Spec: [§7](../spec/v1.md#history-phase-and-end), [§11](../spec/v1.md#11-resources-cost-and-providers), [§12.2](../spec/v1.md#122-review), revision 9
 - Builds on [ADR-0009](0009-controller-and-workers-are-separate-identities.md) (who may do what), [ADR-0011](0011-verification-is-of-a-commit-and-by-approved-commands.md) and [ADR-0012](0012-the-ticket-says-what-shows-each-criterion.md) (verification)
 
