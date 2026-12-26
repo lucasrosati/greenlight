@@ -241,5 +241,11 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     return out
 
 
+def last_at(db, run_id) -> str:
+    """When something was told of a run last. Empty if nothing was, or if it does not say when."""
+    at, = db.execute("SELECT recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or ("",)
+    return at if a_time(at) else ""
+
+
 def there_is(db, event_id) -> bool:
     return db.execute("SELECT 1 FROM events WHERE event_id = ?", (event_id,)).fetchone() is not None

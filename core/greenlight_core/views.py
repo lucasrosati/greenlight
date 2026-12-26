@@ -410,11 +410,6 @@ def _pull(x, last, run, made, its, v, n) -> dict:
     return {"number": x["number"], "state": x["state"], "checks": x["checks"], "head_sha": x["commit"], **_seen(x, last), "commit_is": None if run is None else next((what for what, those in heads.items() if x["commit"] in those), "another")}
 
 
-def _last_event(store, run_id) -> str:
-    at, = store.db.execute("SELECT recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or ("",)
-    return at if journal.TIME.fullmatch(at) else ""
-
-
 def tickets(store, q) -> dict:
     """Every ticket that there was a run for, or that was seen on GitHub: an Issue of one project, with its pull requests and its last run. What was touched last comes first."""
     every, found = _projects(store, q.get("project")) if store else [], []
@@ -428,7 +423,7 @@ def tickets(store, q) -> dict:
         for issue in sorted(by.keys() | seen.keys()):
             its, last = seen[issue], (by[issue] or [None])[-1]
             shown = last and p.run(last)
-            changed = max([x["since"] for x in its] + ([shown["changed_at"], _last_event(store, last["run_id"])] if last else []))
+            changed = max([x["since"] for x in its] + ([shown["changed_at"], journal.last_at(store.db, last["run_id"])] if last else []))
             who = {r["rec"]["agents"]["implementer"] for r in by[issue]} | {x["provider"] for r in by[issue] for x in p.reviews[r["run_id"]] or ()}
             there = issue in looked or any(_open_then(r, q) for r in by[issue])
             if q.get("ticket") in (None, issue) and q.get("state") in (None, last["state"] if last else "none") and (q.get("provider") is None or q["provider"] in who) and there:
@@ -438,7 +433,7 @@ def tickets(store, q) -> dict:
     for changed, p, issue, its, its_runs, shown in found[start:start + limit]:
         last = its_runs[-1] if its_runs else None
         made, judged, v, n = _looked_at(p, last) if last else ([], [], None, None)
-        known, then = next((x for x in its if x["kind"] == "issue"), None), _last_event(store, last["run_id"]) if last else ""
+        known, then = next((x for x in its if x["kind"] == "issue"), None), journal.last_at(store.db, last["run_id"]) if last else ""
         out.append({**p.whose(), "issue": issue, "changed_at": changed, "seen": known and {"state": known["state"], **_seen(known, then)},
                     "pulls": None if p.seen is None else [_pull(x, then, last, made, judged, v, n) for x in sorted(its, key=lambda x: -x["number"]) if x["kind"] == "pull"], "runs": len(its_runs), "run": shown,
                     "verification": None if not made else {"number": made[-1]["number"], "status": made[-1]["end"] and made[-1]["end"]["status"], **_proof(store, last, made[-1], v, _of_verification)}, "verification_damaged": made is None,
