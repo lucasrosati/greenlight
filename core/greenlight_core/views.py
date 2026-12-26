@@ -73,7 +73,7 @@ def _total(made) -> dict:
 
 
 def _of_ticket(p, run, provider) -> list | None:
-    """What a provider did under this approval of the ticket, in any run: its attempts, and the reviews that it was asked for. So review._left() counts it. None if a part of it does not add up."""
+    """What a provider did under this approval of the ticket, in any run: its attempts, and the reviews that it was asked for, as the core counts them before the next one. None if a part of it does not add up."""
     runs = [r for r in p.runs if r["ticket_approval"] == run["ticket_approval"]]
     if any(p.reviews[r["run_id"]] is None for r in runs):
         return None
