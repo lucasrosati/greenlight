@@ -228,6 +228,9 @@ class Adapters(unittest.TestCase):
         texts = [{"type": "agent_message", "text": json.dumps(a)} for a in (answer(FAIL, finding("high")), answer(FAIL), answer(FAIL, finding("critical", None, None), finding("high")))]
         opinion = self.reviewed("codex", said_by_codex(answer(PASS, *many), *texts))[1]
         self.assertEqual((len(opinion["findings"]), opinion["findings"][:3]), (50, [finding("critical", None, None), finding("high"), many[0]]))  # none of them pushes out what has to be settled
+        first = {"type": "agent_message", "text": json.dumps(answer(FAIL, *[finding("high", title=f"earlier {n}") for n in range(50)]))}
+        opinion = self.reviewed("codex", said_by_codex(answer(FAIL, finding("high")), first))[1]
+        self.assertEqual((opinion["verdict"], len(opinion["findings"]), opinion["findings"][0]), (FAIL, 50, finding("high")))  # nor what the answer itself says
         for bad in (answer(FAIL, finding("high"), receipt="0" * 16), answer(FAIL, finding("high", "code/none.txt")), {**answer(FAIL, finding("high")), "note": SECRET}):  # of another question, or not in the form: known, and not kept
             opinion = self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(bad)}))[1]
             self.assertEqual((opinion["verdict"], opinion["alarm"], opinion["findings"]), (UNKNOWN, True, []))

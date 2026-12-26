@@ -114,8 +114,8 @@ def judge(answer, its, names, clean=True, heard=()) -> dict:
     others = [f for a in wrong if _formed(a) and a["receipt"] == its and _there(a, names) for f in a["findings"]]
 
     def said(reason, findings=()):
-        if others:  # each once, and the worst first: no small one takes the place of one that has to be settled
-            findings = sorted({strictjson.dumps(f): f for f in (*others, *findings)}.values(), key=lambda f: SEVERITIES.index(f["severity"]))[:FINDINGS]
+        if others:  # each once, the worst first, and among those the ones of the answer itself: no small one takes the place of one that has to be settled
+            findings = sorted({strictjson.dumps(f): f for f in (*findings, *others)}.values(), key=lambda f: SEVERITIES.index(f["severity"]))[:FINDINGS]
         return {"verdict": UNKNOWN if reason else answer["verdict"], "reason": reason, "alarm": bool(wrong) or says_wrong(answer), "findings": list(findings)}
     if answer is None:
         return said("it gave no answer that can be read")
