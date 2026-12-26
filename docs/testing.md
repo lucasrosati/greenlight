@@ -158,7 +158,7 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 
 ## What CI runs
 
-`.github/workflows/ci.yml` gives thirteen checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub can start none, for example for a pull request with conflicts or because of `[skip ci]` in a commit message; a required check is missing then, and that is no success.
+`.github/workflows/ci.yml` gives fifteen checks when a pull request is opened or reopened, and on a push to it or to `main`. GitHub can start none, for example for a pull request with conflicts or because of `[skip ci]` in a commit message; a required check is missing then, and that is no success.
 
 | Check | Machine | What it proves | Limit |
 |---|---|---|---|
@@ -166,17 +166,17 @@ check-then-write race of F6 with a shared `STATE_DIR`, and F4's pagination past 
 | `lint` | Ubuntu | the scripts parse and pass shellcheck, the credential check works, the release notes can be extracted, and **every core test is in exactly one group, and the workflow is the one that was looked at** | 10 min |
 | `harness-ubuntu` | Ubuntu, bash 5 | `lib/checks.sh`, the legacy runner end to end, the findings F2–F6 | 10 min |
 | `harness-macos` | macOS, bash 3.2 | the legacy runner end to end, the findings F2–F6 | 15 min |
-| `core-ubuntu (1)` to `(4)` | Ubuntu | one group of the core suite each | 15 min each |
-| `core-macos (1)` to `(4)` | macOS, launcher under bash 3.2 | the same groups | 15 min each |
+| `core-ubuntu (1)` to `(5)` | Ubuntu | one group of the core suite each | 15 min each |
+| `core-macos (1)` to `(5)` | macOS, launcher under bash 3.2 | the same groups | 15 min each |
 | `dashboard` | Ubuntu, Chromium | the pages of the dashboard on the synthetic demo, **every browser test once and in its first try** | 10 min |
 
-The jobs are independent: each has its own machine, none waits for another to finish, and one that fails does not stop the others.
+The jobs are independent: each has its own machine, none needs another one, and one that fails does not stop the others. Only a machine can be missing, on macOS ([The groups](#the-groups)).
 
 A push to a pull request cancels the run of the commit before it, whose checks then end as `cancelled`, which is no success. Only the checks of the last commit count. A run on `main` is never cancelled by another one.
 
 ### Checks to require
 
-`main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all thirteen, as GitHub shows them:
+`main` is not protected yet, and nothing here changes that. Whoever protects it, or names checks in `REQUIRED_CHECKS`, has to name all fifteen, as GitHub shows them:
 
 ```text
 contracts
@@ -187,30 +187,33 @@ core-ubuntu (1)
 core-ubuntu (2)
 core-ubuntu (3)
 core-ubuntu (4)
+core-ubuntu (5)
 core-macos (1)
 core-macos (2)
 core-macos (3)
 core-macos (4)
+core-macos (5)
 dashboard
 ```
 
-- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. Whoever required the ten of #48 also has to add `core-ubuntu (4)` and `core-macos (4)`: 384 of the 1243 core tests run only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
+- **None of them stands for another one.** Whoever required the twelve of #52 has to add `dashboard`: no other one opens the page. The core suite is divided among the groups, so whoever required the four groups of #52 or the three of #48 has to add `core-ubuntu (5)`, `core-macos (5)` and the ones before them: a part of the tests runs only there. `lint` ran the whole core suite and the harness until #48, and `harness-macos` ran the core suite until #37. Whoever required only those has to add the others.
 - `lint` has to be one of them: only there the guard runs whatever the groups are.
 - A check that is required and does not come keeps a pull request from being merged. So the names change in the ruleset and in the workflow together. `test_groups.py` compares this list with the workflow.
 - GitHub also has to require them from the GitHub Actions app, and the branch to be up to date ([ADR-0005](adr/0005-separation-of-powers-and-autonomy-gate.md)). That is a decision of the owner, and is made on GitHub.
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs, of #62 to #64. The groups were made anew from them in #65, because `test_verification` is an eighth of the whole.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs of 25 and 26 December: two of #66, one of #67 and one of `main` after #66. There are five groups since #69: with four, a group passed two thirds of its limit on a slow machine, and they were even, so that moving files did not help any more.
 
-| Group | Files in `tests/core/` | Tests | macOS |
-|---|---|---|---|
-| 1 | `test_providers` (323 s), `test_dashboard` (71), `test_integrity` (59), `test_executables` (40), `test_registry_cli` (31) | 296 | about 524 s |
-| 2 | `test_checkpoints` (265 s), `test_verification` (245 in one run, before some more tests) | 128 | about 525 s |
-| 3 | `test_onboarding` (189 s), `test_journal` (109), `test_approval_model` (108), `test_doctor` (60), `test_skills` (17), `test_groups` (14), `test_canon`, `test_discover` (2 together) | 435 | about 499 s |
-| 4 | `test_isolation` (101 s), `test_policy_verification` (85), `test_tickets` (81), `test_config_cli` (68), `test_leases` (64), `test_worktrees` (53), `test_bootstrap_cli` (36), `test_lifecycle` (7), `test_paths` (3), `test_policy`, `test_schema` (2 together) | 384 | about 500 s |
+| Group | Files in `tests/core/` | macOS |
+|---|---|---|
+| 1 | `test_providers` (338 s), `test_worktrees` (53), `test_executables` (45), `test_lifecycle` (8), `test_paths` (1) | about 445 s |
+| 2 | `test_checkpoints` (250 s), `test_dashboard` (78), `test_integrity` (65), `test_registry_cli` (34), `test_groups` (16), `test_schema` (1) | about 445 s |
+| 3 | `test_verification` (327 s), `test_isolation` (94), `test_skills` (22) | about 442 s |
+| 4 | `test_onboarding` (224 s), `test_policy_verification` (87), `test_leases` (64), `test_config_cli` (64) | about 440 s |
+| 5 | `test_journal` (125 s), `test_approval_model` (118), `test_tickets` (89), `test_doctor` (63), `test_bootstrap_cli` (42), `test_canon`, `test_discover`, `test_policy` (5 together) | about 442 s |
 
-The same tree can take a third longer from one run to the next, because the machines differ: in those four runs a group of the ones before took between 319 and 585 s, of 900 for the whole job.
+The same tree can take a third longer from one run to the next, because the machines differ: in those four runs a group of the four before took between 425 and 634 s of tests, of 900 for the whole job.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),
@@ -220,7 +223,7 @@ The same tree can take a third longer from one run to the next, because the mach
   A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it.
 - **A skipped test fails its group,** because unittest counts it as passed. A few have nothing to test on one of the systems. Those are named in `run_core_group.py`, and none is there for both systems. The same for a test that is expected to fail, or that ends the program, also with 0.
 - When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes more than two thirds of its group. A new group is two new checks, and has to be required too.
-- GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has five. When more than five are ready, each one that gets no machine waits until another ends. That happens with two runs at once, and would happen within one run if there were a fifth group. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
+- GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has six since there are five groups. When all five machines are taken, the next job waits until one is free. With one run that is one job, and with two runs at once it is more. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 
 ### What comes from outside
