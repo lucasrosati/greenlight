@@ -162,6 +162,7 @@ class Groups(unittest.TestCase):
                     self.assertEqual(os.getpid(), BEGAN, "a fork")
                     self.assertIn("error::ResourceWarning", sys.warnoptions)
                     self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
+                    self.mine = pathlib.Path(sys.argv[4]).name  # what this process has to say comes there
                     (HERE / type(self).__name__).touch()
                     until = time.monotonic() + 20
                     while not all((HERE / name).exists() for name in "TU"):
@@ -179,11 +180,34 @@ class Groups(unittest.TestCase):
                 self.assertEqual(p.returncode, int(bool(wrong)), p.stderr)
                 self.assertEqual(re.findall(r"^test_it_\.(\w)\.test_it was skipped", p.stdout, re.M), wrong)
                 self.assertEqual(sorted(f.name for f in pathlib.Path(d).iterdir() if f.is_file()), ["T", "U", "finished", "test_it_.py"])
-        for bad in "TU":  # whichever process has it
-            with self.subTest(fails=bad), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
-                (pathlib.Path(d) / "test_it_.py").write_text(text.replace(f"self.{bad}", "self.fail()").replace(f"self.{'TU'.replace(bad, '')}", "self.id()"))
-                p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
-                self.assertEqual(p.returncode, 1, p.stderr)
+        for what, end, said in (("fails", "self.assertNotEqual(self.mine, BAD)", "FAILED (failures=1)"), ("ends in another way than it says", "self.mine == BAD and atexit.register(os._exit, 3)", "ended with 3")):
+            for bad in "0.json", "1.json":  # each process has one of the two classes, and it does not matter which
+                with self.subTest(what, process=bad), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                    (pathlib.Path(d) / "test_it_.py").write_text(re.sub(r"self\.[TU]$", end.replace("BAD", repr(bad)), text, flags=re.M))
+                    p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertEqual(p.stderr.count(said), 1, p.stderr)
+
+    def test_a_test_that_began_is_named_at_once(self):
+        """What the tests say comes when all have ended. When a job is stopped by its limit, this line is all that says where it stood. So this one only ends when somebody has read it."""
+        with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+            seen = pathlib.Path(d) / "seen"
+            (pathlib.Path(d) / "test_it_.py").write_text(textwrap.dedent(f"""\
+                import pathlib, time, unittest
+                class T(unittest.TestCase):
+                    def test_it(self):
+                        until = time.monotonic() + 20
+                        while not pathlib.Path({str(seen)!r}).exists():
+                            self.assertLess(time.monotonic(), until, "nobody was told")
+                            time.sleep(0.02)
+                """))
+            with subprocess.Popen([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as p:
+                said = []
+                for line in p.stderr:
+                    said.append(line)
+                    if line == "began test_it_.T.test_it\n":
+                        seen.touch()
+            self.assertEqual(p.returncode, 0, "".join(said))
 
     def test_no_other_test_begins(self):
         """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them, also while a class is being prepared. Each comes to the end of its test. A lost disk has no room for a new file."""
@@ -407,7 +431,8 @@ class Harmless(unittest.TestCase):
             gone = subprocess.Popen(["/bin/sleep", "60"])  # it ends before its turn, and that keeps nobody else from being asked
             self.addCleanup(gone.wait)
             self.addCleanup(gone.kill)
-            writes = subprocess.Popen(["/bin/sh", "-c", f"i=0; while [ $i -lt 3000 ]; do head -c 1000 /dev/zero > {d}/$i; i=$((i + 1)); done"])
+            # one program that starts no other: that one could still make its file when this one is gone and the directory is deleted (#87)
+            writes = subprocess.Popen([support.PYTHON, "-I", "-c", "import pathlib, sys, time\nfor i in range(3000):\n    pathlib.Path(sys.argv[1], str(i)).write_bytes(bytes(1000))\n    time.sleep(0.01)", d])
             try:
                 while not os.path.exists(f"{d}/20"):
                     self.assertIsNone(writes.poll())
