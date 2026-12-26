@@ -40,7 +40,7 @@ Only what the [configuration](policy.md) of the project names, in a profile or i
 
 For all of them: what Greenlight ended is `UNKNOWN`, because that can be why something failed. Its time was over, it printed more than 8 MiB, or the disk was getting full. So is what could not be started, what something else ended, and what nobody saw end. Only a report that shows a failure counts also when something else ended the program.
 
-**What a report says.** It is read only if the program ended without Greenlight. It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
+**What a report says** counts only if the program ended without Greenlight. It is only counted, and one of more than 8 MiB, one that is a link and one that defines names of its own (a `<!DOCTYPE`, but not one that a test printed) is none. A test passed only if nothing in it or about it says otherwise:
 
 | Says it | Of a test, or of a suite |
 |---|---|
@@ -128,7 +128,7 @@ In `$GREENLIGHT_HOME/artifacts/<project_id>/<run_id>/evidence/`, each file under
 
 | Kind | What is in it |
 |---|---|
-| `result`, one for each check | whose it is (project, run, verification, manifest, check), the result, counts, how each start of it ended and how long it took, how much it printed, the digest and the size of its report, and its pictures by their digests |
+| `result`, one for each check | whose it is (project, run, verification, manifest, check), the result, counts (of the tests by what each says of itself), how each start of it ended and how long it took, how much it printed, the digest and the size of its report, and its pictures by their digests |
 | `before`, `after` | a picture, only if it is one as said above, and not larger than about 8000 by 8000 points |
 
 **Not kept:** what a check printed, the text of its report with the names of its tests and their messages, the environment. Each of them can have a secret in it. So the reason for a failure is found by running the check, not in the evidence. In the Journal there are only numbers and known words.

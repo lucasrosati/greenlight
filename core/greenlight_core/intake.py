@@ -118,9 +118,11 @@ def _split(body, problems):
                     problems.append("it has a heading with a link or an escape")
                 here = []
                 sections.setdefault(_name(heading[2]), []).append(here)
-                if not heading[1]:  # if not at the start of a line, it can be a part of a list, which ends where its text does
+                if not heading[1]:
                     content = here
                     continue
+                if re.fullmatch(" {1,3}", heading[1]):  # after an item of a list it is a part of that, or ends it
+                    problems.append("it has a heading that does not begin at the start of a line")
         content.append(line)
     return text, sections
 

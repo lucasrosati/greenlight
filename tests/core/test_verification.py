@@ -157,7 +157,7 @@ class Read(unittest.TestCase):
                 ("one was skipped", junit(3, 0, 1), 0, SKIPPED), ("all were skipped", junit(0, 0, 2), 0, SKIPPED), ("one failed and one was skipped", junit(1, 1, 1), 1, FAIL),
                 ("no test", junit(), 0, UNKNOWN), ("it ends with 1, and no test failed", junit(3), 1, UNKNOWN), ("it was ended", junit(3), -9, UNKNOWN), ("only the suite says that one failed", junit(3, failures=1), 0, FAIL),
                 ("only the suite says that one had an error", junit(3, errors="2"), 0, FAIL), ("only the suite says that one was skipped", junit(3, skipped=0, disabled="1"), 0, SKIPPED), ("the suite says that none did", junit(3, failures="0", errors="0", tests="3"), 0, PASS), ("it says that there were more than it shows", junit(3, tests="4"), 0, UNKNOWN), ("all of it does", "<testsuites tests='2'><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one does, and another one says less", "<testsuites><testsuite tests='2'><testcase/></testsuite><testsuite><testcase/></testsuite></testsuites>", 0, UNKNOWN), ("one of its suites does", f"<testsuites tests='1'><testsuite tests='2'><testcase/></testsuite></testsuites>", 0, UNKNOWN),
-                ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), ("one passed only when it was tried again", junit(2, inside="<testcase><flakyFailure/></testcase>"), 0, UNKNOWN), ("the same", junit(2, inside="<testcase><rerunError/></testcase>"), 0, UNKNOWN),
+                ("a number that is none", junit(3, failures="x"), 0, UNKNOWN), *(("one passed only when it was tried again", junit(2, inside=f"<testcase><{how}/></testcase>"), 0, UNKNOWN) for how in ("flakyFailure", "flakyError", "rerunFailure", "rerunError")),
                 ("one suite", "<testsuite><testcase/></testsuite>", 0, PASS), ("suites in suites", "<testsuites><testsuite><testsuite><testcase><failure/></testcase></testsuite></testsuite></testsuites>", 0, FAIL)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", exit_, report_xml=text), result)
@@ -173,7 +173,7 @@ class Read(unittest.TestCase):
                 ("it was run, and has a failure", junit(3, inside="<testcase status='run'><failure/></testcase>"), FAIL), ("it is said to be good, and was skipped", junit(3, inside="<testcase status='run' result='skipped'/>"), SKIPPED), ("it says something unknown, and was skipped", junit(3, inside="<testcase status='x'><skipped/></testcase>"), UNKNOWN),
                 *((f"only a number says it: {k}", said(k, 1), result) for k, result in (("skip", SKIPPED), ("skipped", SKIPPED), ("disabled", SKIPPED), ("flakes", UNKNOWN), ("errors", FAIL), ("failures", FAIL))),
                 *((f"a number written in another way: {n}", said("failures", n), FAIL) for n in ("+1", " 1 ", "007")), ("the same, and none", said("failures", "+0"), PASS), ("a number that nobody can read", said("tests", "9" * 5000), UNKNOWN),
-                *((f"the same names, with a prefix: {tag}", f"<testsuite xmlns='u' xmlns:p='u'><testcase/><testcase><p:{tag}/></testcase></testsuite>", result) for tag, result in (("failure", FAIL), ("skipped", SKIPPED), ("flakyError", UNKNOWN), ("system-out", PASS))), ("all of them have one", "<p:testsuites xmlns:p='u'><p:testsuite tests='1'><p:testcase/></p:testsuite></p:testsuites>", PASS),
+                *((f"the same names, with a prefix: {tag}", f"<testsuite xmlns='u' xmlns:p='u'><testcase/><testcase><p:{tag}/></testcase></testsuite>", result) for tag, result in (("failure", FAIL), ("skipped", SKIPPED), ("flakyError", UNKNOWN), ("system-out", PASS))), ("a prefix that nobody explains", "<p:testsuite><p:testcase/></p:testsuite>", UNKNOWN), ("all of them have one", "<p:testsuites xmlns:p='u'><p:testsuite tests='1'><p:testcase/></p:testsuite></p:testsuites>", PASS),
                 *((f"less than none: {k}", said(k, -1), UNKNOWN) for k in ("tests", "failures", "errors", "skipped")), ("numbers of all suites", "<testsuites failures='1'><testsuite><testcase/></testsuite></testsuites>", FAIL),
                 ("words that are none of these", junit(3, inside="<properties><property name='failure' value='error'/></properties><system-out>&lt;failure/&gt;<![CDATA[<failure/>]]></system-out>"), PASS)):
             with self.subTest(what):
@@ -182,14 +182,14 @@ class Read(unittest.TestCase):
     def test_a_failure_that_was_seen_is_not_lost(self):
         """What gives no answer can be asked again. So a failure that is taken for that could pass at the next try."""
         torn = "<testsuites><testsuite><testcase/><testcase><failure>\x1b[31m</failure></testcase></testsuite></testsuites>"
-        for what, text in (("there were more tests than it shows", junit(2, 1, tests="4")), ("a number that is none, before it", junit(2, 1, errors="")), ("one after it", f"<testsuites>{junit(1, 1)[12:-13]}<testsuite tests='x'/></testsuites>"), ("a letter that XML does not have", torn), ("cut off after it", junit(1, 1)[:-20]),
+        for what, text in (("there were more tests than it shows", junit(2, 1, tests="4")), ("a number that is none, before it", junit(2, 1, errors="")), ("one that nobody can read, before it", junit(2, 1, errors="9" * 5000)), ("one after it", f"<testsuites>{junit(1, 1)[12:-13]}<testsuite tests='x'/></testsuites>"), ("a letter that XML does not have", torn), ("cut off after it", junit(1, 1)[:-20]),
                            ("another one was tried again", junit(1, 1, inside="<testcase><flakyFailure/></testcase>")), ("a word that nobody knows", junit(1, 1, inside="<testcase status='?'/>"))):
             for exit_ in (0, 1, 125, 126, 200, 255, -6):  # some programs end with the number of the tests that failed
                 with self.subTest(what, exit=exit_):
                     self.assertEqual(self.of("tests", exit_, report_xml=text), FAIL)
             self.assertEqual(self.of("tests", None, report_xml=text), UNKNOWN)  # Greenlight ended it, or nobody saw it end: that can be why it failed
         for exit_ in (126, 200, 255, -6):
-            self.assertEqual(self.of("tests", exit_, report_xml=junit(3)), UNKNOWN)
+            self.assertEqual(checks.ADAPTERS["tests"].judge(exit_, {"report.xml": junit(3).encode()}), (UNKNOWN, {}, "it was not started, or something ended it"))
 
     def test_what_a_test_printed_does_not_make_a_report_unreadable(self):
         page = "<!DOCTYPE html><!ENTITY x><p>"
@@ -213,7 +213,7 @@ class Read(unittest.TestCase):
 
     def test_what_is_no_report(self):
         bomb = "<!DOCTYPE x [<!ENTITY a 'aaaa'><!ENTITY b '&a;&a;'>]><testsuite><testcase name='&b;'/></testsuite>"
-        for what, data in (("empty", ""), ("cut off", junit(3)[:-5]), ("no XML", "ok 1"), ("another document", "<html><testcase/></html>"), ("entities", bomb), ("two of them", junit(3) * 2), ("a list of names after nothing", "<!DOCTYPE testsuite><testsuite><testcase/></testsuite>"), ("the same, as something else", '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase name="&a;"/></testsuite>'.encode("utf-16")),
+        for what, data in (("empty", ""), ("cut off", junit(3)[:-5]), ("no XML", "ok 1"), ("another document", "<html><testcase/></html>"), ("another one, with a word that a report has", "<html><error/></html>"), ("entities", bomb), ("two of them", junit(3) * 2), ("a list of names after nothing", "<!DOCTYPE testsuite><testsuite><testcase/></testsuite>"), ("the same, as something else", '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase name="&a;"/></testsuite>'.encode("utf-16")),
                            ("no UTF-8", b"<testsuite><testcase name='\xff'/></testsuite>"), ("a name of an entity that is not there", "<testsuite><testcase name='&x;'/></testsuite>"), ("very deep, and not closed", "<testsuite>" * 200000), ("very deep", "<testsuite tests='1'>" * 100000 + "</testsuite>" * 100000)):
             with self.subTest(what):
                 self.assertEqual(self.of("tests", 0, report_xml=data), UNKNOWN)
@@ -226,6 +226,7 @@ class Read(unittest.TestCase):
         for inside in ("<testcase><flakyFailure/></testcase>", "<testcase status='?'/>", "<testcase status='run'><rerunError/></testcase>"):  # nor is one said to have passed that did not just pass
             self.assertEqual(checks.ADAPTERS["tests"].judge(1, {"report.xml": junit(2, 1, inside=inside).encode()})[1], {"passed": 2, "failed": 1, "skipped": 0})
         self.assertEqual(checks.ADAPTERS["tests"].judge(0, {"report.xml": junit(0, inside="<testcase><flakyFailure/></testcase>").encode()})[1:], ({"passed": 0, "failed": 0, "skipped": 0}, "a test passed only when it was tried again"))
+        self.assertEqual(checks.ADAPTERS["tests"].judge(1, {"report.xml": junit(1, inside="<testcase><skipped/><failure/></testcase>").encode()})[1], {"passed": 1, "failed": 1, "skipped": 0})
         with unittest.mock.patch.object(checks, "_counted", side_effect=AssertionError("it was read")):  # what Greenlight ended left it in any state
             self.assertEqual(self.of("tests", None, report_xml=junit(3)), UNKNOWN)
 
@@ -403,7 +404,7 @@ class Whole(Verifying):
             self.assertEqual(v["manifest"], {
                 "kind": "verification-manifest", "schema_version": 2, "project_id": self.ids["web"], "run_id": run_id, "ticket": {"issue": 12, "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "attempt": 1, "base_sha": self.bases["web"], "head_sha": head,
                 "checkpoint_id": first["checkpoint_id"], "fingerprint": self.sql("SELECT fingerprint FROM checkpoints")[0][0], "configuration": {"revision": rev, "effective_config_hash": run["effective_config_hash"], "policy_hash": run["policy_hash"], "skills_hash": policy.digest(doc["skills"])},
-                "criteria": ["AC1", "AC2"], "shown_by": self.shows, "checks": doc["verification"], "programs": {"sh": sha}, "environment": policy.digest(self.host.env), "wrapper": None, "rules": checks.RULES})
+                "criteria": ["AC1", "AC2"], "shown_by": self.shows, "checks": doc["verification"], "programs": {"sh": sha}, "environment": policy.digest(self.host.env), "wrapper": None, "rules": 2})
             self.assertEqual((v["manifest_hash"], v["number"], v["ledger_commit"], v["started_at"]), (policy.digest(v["manifest"]), 1, self.heads[0], stamp(START)))
             self.assertEqual(self.said(v), ("pass", {"lint": PASS, "unit": PASS}, {"AC1": PASS, "AC2": PASS}))
 

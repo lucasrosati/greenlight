@@ -116,11 +116,14 @@ class Text(unittest.TestCase):
         self.refused("no section Verification", body=body().replace("## Verification", "Verification"))
         for before in ("", "- something\n", "1. something\n"):  # in a list, what is under it on the page is not what follows it in the text
             for spaces in (" ", "  ", "   "):
-                self.refused("does not say what shows AC1", body=f"{before}{spaces}## Verification\n- AC1 none\n\n## Acceptance criteria\n- AC1 One.\n\n## Depends on\n- none\n")
+                self.refused("a heading that does not begin at the start of a line", body=f"{before}{spaces}## Verification\n- AC1 none\n\n## Acceptance criteria\n- AC1 One.\n\n## Depends on\n- none\n")
+                self.refused("a heading that does not begin at the start of a line", body=body(f"- AC1 One.\n{spaces}## Notes\n- AC2 Two.", shown="- AC1 none\n- AC2 none"))  # and what ends a section: AC2 is under Notes
         for text in (f"- AC1 none\n- AC{'9' * 60000} none", f"- AC1 {'a-' * 30000}", f"- AC1 {'a, ' * 20000}", f"- AC1 a{' ' * 60000}b"):  # not quoted, and refused at once
             began = time.monotonic()
             _, problems = self.facts(body=body(shown=text))
-            self.assertLess((len("".join(problems)), time.monotonic() - began), (200, 2))
+            self.assertLess(time.monotonic() - began, 2)
+            self.assertTrue(problems)
+            self.assertLess(len("".join(problems)), 200)
 
     def test_each_section_exists_once_and_as_a_heading(self):
         self.refused("no section", body="AC1 One.")
