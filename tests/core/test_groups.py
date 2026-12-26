@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import unittest.mock
 
@@ -180,6 +181,50 @@ class Groups(unittest.TestCase):
                 (pathlib.Path(d) / "test_it_.py").write_text(text.replace(f"self.{bad}", "self.fail()").replace(f"self.{'TU'.replace(bad, '')}", "self.id()"))
                 p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                 self.assertEqual(p.returncode, 1, p.stderr)
+
+    def test_no_other_test_begins(self):
+        """When the disk is lost in one of the processes, which is a KeyboardInterrupt (support.DiskLost), or when somebody ends the program that waits for them. Each comes to the end of its test."""
+        text = textwrap.dedent("""\
+            import atexit, os, pathlib, time, unittest
+            HERE = pathlib.Path(__file__).parent
+            class Both:
+                def until(self, *names):
+                    until = time.monotonic() + 20
+                    while not all((HERE / name).exists() for name in names):
+                        self.assertLess(time.monotonic(), until, names)
+                        time.sleep(0.02)
+                def begin(self):
+                    atexit.register((HERE / f"{type(self).__name__} ended").touch)
+                    (HERE / type(self).__name__).touch()
+                    self.until("T", "U")
+            class T(Both, unittest.TestCase):
+                def test_a(self):
+                    self.begin()
+                    END
+                def test_b(self): (HERE / "later").touch()
+            class U(Both, unittest.TestCase):
+                def test_a(self):
+                    self.begin()
+                    self.until("WAITS")
+                def test_b(self): (HERE / "later").touch()
+            """)
+        for what, end, waits in (("the disk is lost", "raise KeyboardInterrupt", "T ended"), ("the program is gone", "self.until('killed')", "killed")):
+            with self.subTest(what), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
+                here = pathlib.Path(d)
+                (here / "test_it_.py").write_text(text.replace("END", end).replace("WAITS", waits))
+                p = subprocess.Popen([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "TMPDIR": d, "PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(p.kill)
+                until = time.monotonic() + 30
+                while not ((here / "T ended").exists() and (here / "U ended").exists()):
+                    self.assertLess(time.monotonic(), until, sorted(f.name for f in here.iterdir()))
+                    if waits == "killed" and (here / "T").exists() and (here / "U").exists() and p.poll() is None:
+                        p.kill()
+                        p.wait()
+                        (here / "killed").touch()
+                    time.sleep(0.02)
+                self.assertNotEqual(p.wait(), 0)
+                self.assertFalse((here / "later").exists())
+                self.assertFalse((here / "finished").exists())
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):
         darwin, linux = run_core_group.SKIPPED["darwin"], run_core_group.SKIPPED["linux"]

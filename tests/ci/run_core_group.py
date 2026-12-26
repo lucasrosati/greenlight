@@ -66,13 +66,16 @@ class Drawn(unittest.TestSuite):
     """The classes that this process gets: the next one is in the pipe that all of them read. One suite, so that a module keeps what it made for its next class."""
     _cleanup = False  # it has no list of tests to forget
 
-    def __init__(self, classes, queue):
+    def __init__(self, classes, queue, over):
         super().__init__()
-        self.classes, self.queue = classes, queue
+        self.classes, self.queue, self.over = classes, queue, over
 
     def __iter__(self):
         while one := os.read(self.queue, 4):
-            yield from self.classes[int.from_bytes(one)]
+            for test in self.classes[int.from_bytes(one)]:
+                if self.over():
+                    return
+                yield test
 
 
 def flat(suite):
@@ -80,11 +83,16 @@ def flat(suite):
         yield from flat(t) if isinstance(t, unittest.TestSuite) else (t,)
 
 
-def work(classes, queue, report):
-    """One of the processes: its tests, and then what it has to say."""
+def work(classes, queue, parent, report):
+    """One of the processes: its tests, and then what it has to say. No other test begins when one of them lost the disk (support.DiskLost), or the program that waits for them is gone."""
+    stop = report.with_name("stop")
     os.set_inheritable(queue, False)  # it is for no program that a test starts
     with report.with_suffix(".txt").open("w", encoding="utf-8", errors="backslashreplace") as said:
-        result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
+        try:
+            result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue, lambda: stop.exists() or os.getppid() != parent))
+        except KeyboardInterrupt:
+            stop.touch()
+            raise
     report.write_text(json.dumps({"ran": result.ran, "skipped": [t.id() for t, _ in result.skipped], "good": result.wasSuccessful() and not result.expectedFailures}))
 
 
@@ -95,7 +103,7 @@ def run(names, classes, out):
     signal.setitimer(signal.ITIMER_REAL, 0)  # each of them looks at the disk (support.contain), and ends what it started. This one would only end them
     queue, last = os.pipe()
     reports = [out / f"{n}.json" for n in range(min(max(os.cpu_count() or 1, 2), MOST, len(classes)))]
-    workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(report), *names], pass_fds=[queue]) for report in reports]
+    workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(os.getpid()), str(report), *names], pass_fds=[queue]) for report in reports]
     os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))  # they read already, so it does not matter how much a pipe holds
     os.close(last)
     os.close(queue)
@@ -108,8 +116,8 @@ def run(names, classes, out):
 
 if __name__ == "__main__":
     names, temp = sys.argv[1:], os.environ.get("RUNNER_TEMP")
-    mine = names[1:3] if names[:1] == [WORK] else None
-    names = names[3:] if mine else names
+    mine = names[1:4] if names[:1] == [WORK] else None
+    names = names[4:] if mine else names
     files = {name: [f for d in sys.path if (f := pathlib.Path(d, f"{name}.py")).is_file()] for name in names}
     if gone := [name for name, found in files.items() if not found]:
         sys.exit(f"no such file of tests: {' '.join(gone)}")
@@ -117,7 +125,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
     classes = [list(tests) for _, tests in itertools.groupby(flat(unittest.TestLoader().loadTestsFromNames(names)), type)]
     if mine:
-        sys.exit(work(classes, int(mine[0]), pathlib.Path(mine[1])))
+        sys.exit(work(classes, int(mine[0]), int(mine[1]), pathlib.Path(mine[2])))
     with tempfile.TemporaryDirectory(prefix="greenlight-core-") as out:
         results = run(names, classes, pathlib.Path(out))
     if lost := [r for r in results if isinstance(r, str)]:
