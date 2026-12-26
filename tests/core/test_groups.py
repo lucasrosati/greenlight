@@ -165,7 +165,7 @@ class Groups(unittest.TestCase):
                     self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
                     report = pathlib.Path(sys.argv[4])  # what this process has to say comes there
                     self.mine = report.name
-                    fcntl.flock(os.open(report.with_suffix(".txt"), os.O_RDONLY), fcntl.LOCK_EX)  # until it is gone
+                    fcntl.flock(os.open(report.with_suffix(".txt"), os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)  # until it is gone. It fails at once if this process gets both classes
                     (HERE / type(self).__name__).touch()
                     until = time.monotonic() + 20
                     while not all((HERE / name).exists() for name in "TU"):
@@ -197,8 +197,11 @@ class Groups(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
             seen, over = pathlib.Path(d) / "seen", pathlib.Path(d) / "over"
             (pathlib.Path(d) / "test_it_.py").write_text(textwrap.dedent(f"""\
-                import pathlib, time, unittest
+                import os, pathlib, time, unittest
                 class T(unittest.TestCase):
+                    @classmethod
+                    def setUpClass(cls):
+                        os.write(2, b"ready\\n")
                     def test_it(self):
                         until = time.monotonic() + 20
                         while not pathlib.Path({str(seen)!r}).exists():
@@ -210,7 +213,7 @@ class Groups(unittest.TestCase):
                 said = []
                 for line in p.stderr:
                     said.append(line)
-                    if line == "began test_it_.T.test_it\n":
+                    if line == "began test_it_.T.test_it\n" and "ready\n" in said:  # and not when the files were loaded
                         seen.touch()
             self.assertEqual((p.returncode, over.exists()), (0, True), "".join(said))
 
