@@ -45,10 +45,12 @@ PAYLOADS = {
                                           **dict.fromkeys(("passed", "failed", "unknown", "skipped"), _COUNT)}),  # how many of the criteria. It authorizes nothing: `shadow`
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
-# the same types, told of a review (C3). It has severities, and no criteria: those are the verification's
-OF_REVIEWS = {"gate.decision": ("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)}),
-              "usage.observed": ("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})}
-_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
+# the same types, told of something else: a review (C3), which has severities and no criteria, and what was seen of an Issue or of a pull request (C4). Which one it is, its keys say
+OTHERS = {"gate.decision": [("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)})],
+          "usage.observed": [("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})],
+          "github.observed": [("github.observed.issue/1", {"number": _COUNT, "state": _words("open", "completed", "not planned")}),
+                              ("github.observed.pull/1", {"number": _COUNT, "issue": _COUNT, "state": _words("draft", "open", "merged", "closed"), "checks": (_words("pass", "fail", "pending"), None), "commit": COMMIT})]}
+_FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|sighting|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
 CHANGED, RESTORED = "its work was changed after it was written down", "its work is as it was written down"
 OF_THIS, OVER = "there is a verification of exactly this", "its verification does not count any more"  # whatever it said
 REVIEW_OF_THIS, REVIEW_OVER = "there is a review of exactly this", "its review does not count any more"
@@ -74,7 +76,7 @@ def _fits(value, rule) -> bool:
 
 def _contract(kind, payload) -> tuple | None:
     """(the name of the payload contract, its keys) for an event of this type that says this."""
-    return OF_REVIEWS[kind] if kind in OF_REVIEWS and isinstance(payload, dict) and payload.keys() == OF_REVIEWS[kind][1].keys() else PAYLOADS.get(kind)
+    return next((c for c in OTHERS.get(kind, ()) if isinstance(payload, dict) and payload.keys() == c[1].keys()), PAYLOADS.get(kind))
 
 
 def _wrong(kind, schema, payload) -> str | None:
@@ -107,7 +109,7 @@ def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=N
     bad = kind == "registry.lifecycle" and payload.get("lifecycle") == "BLOCKED" or kind == "phase.transition" and payload.get("to") in ("BLOCKED", "FAILED")
     run_id = run and run["run_id"]
     return {"schema_version": 1, "event_id": event_id, "idempotency_key": key(project_id, run_id, kind, fact), "type": kind, "occurred_at": at, "recorded_at": at, "project_id": project_id, "repo": repo, "run_id": run_id,
-            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else _SEVERITY.get(kind, "info"),
+            "ticket": run and {"issue": run["issue"], "spec_hash": run["spec_hash"]}, "phase": phase, "source": {"source": "core", "actor": "greenlight-core"}, "severity": "error" if bad else "warning" if kind == "gate.decision" and payload.get("status") != "pass" else "info" if kind == "github.observed" and "found" not in payload else _SEVERITY.get(kind, "info"),
             "payload_schema": _contract(kind, payload)[0] if kind in PAYLOADS else "none/1", "payload": payload, "sanitized": True}
 
 
@@ -206,7 +208,7 @@ def _as_written(db, row, known) -> dict | None:
         return None
 
 
-def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None) -> list[dict]:
+def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None, about=None) -> list[dict]:
     """[{event_id, project_id, event}] in the order of their ids, or the newest first. One that is not exactly what the core would write is damaged: only its number is told, and it hides none of the others."""
     where, args = ["event_id > ?"], [after]
     for condition, value in (("event_id < ?", before), ("project_id = ?", project_id), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
@@ -216,6 +218,9 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' * len(kinds))})")
         args += kinds
+    if about is not None:  # (runs, idempotency keys): of any of them
+        where.append("({} OR {})".format(*(f"{column} IN ({', '.join('?' * len(those))})" for column, those in zip(("run_id", "idempotency_key"), about))))
+        args += [x for those in about for x in those]
     out, known = [], {}
     for row in db.execute(f"SELECT {_ROW} FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
         e = _as_written(db, row, known)

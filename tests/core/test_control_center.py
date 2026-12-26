@@ -1,0 +1,355 @@
+"""C4: tickets with their pull requests, reviews, what was used for which of the two, and evidence that says when it does not count (#89; docs/dashboard.md).
+
+The views are asked directly. What they show comes from real operations of the core on synthetic projects, with the simulated reviewer of test_review.
+"""
+import contextlib
+import json
+import os
+import unittest.mock
+
+from greenlight_core import attempts, journal, opinions, policy, registry, review, sightings, supervisor, verification, views, worktrees
+from test_checkpoints import COMMIT, WORK
+from test_dashboard import Looks
+from test_integrity import VALIDATOR
+from test_leases import START, stamp
+from test_review import FAIL, PASS, SECRET, Reviewing, answer, finding, said_by_codex
+
+ISSUE = {"kind": "issue", "number": 12, "issue": 12, "state": "open", "checks": None, "commit": None}
+WHERE = ("/api/summary", "/api/projects", "/api/tickets", "/api/runs", "/api/reviews", "/api/events", "/api/usage")
+NOBODY = {"sessions": 0, "open": 0, "tokens_unknown": 0, "cost_unknown": 0, "input_tokens": None, "output_tokens": None, "cost_usd": None, "cost_quality": "unknown"}
+
+
+class Center(Reviewing, Looks):
+    def seen(self, alias="web", **what):
+        with self.store() as s:
+            sightings.seen(s, alias, {**ISSUE, **what})
+
+    def pull(self, commit, alias="web", number=40, **what):
+        self.seen(alias, **{"kind": "pull", "number": number, "state": "open", "checks": "pass", "commit": commit, **what})
+
+    def of(self, run_id):
+        return self.ask(f"/api/runs/{run_id}")
+
+    def ticket(self, **q):
+        out, = self.ask("/api/tickets", **q)["tickets"]
+        return out
+
+    def everything(self, *runs, **q):
+        return json.dumps([self.ask(w, **q) for w in WHERE] + [self.of(r) for r in runs])
+
+
+class Reviews(Center):
+    """AC3, AC10."""
+
+    def test_a_review_and_what_it_depends_on(self):
+        with self.verified() as (h, run_id, _, head):
+            self.answers(answer(PASS, finding("medium"), finding("low", None, None)))
+            r = self.review(h, run_id)
+            its, = self.ask("/api/reviews")["reviews"]
+            m = r["manifest"]
+            self.assertEqual(its, {"project_id": self.ids["web"], "alias": "web", "run_id": run_id, "issue": 12, "seq": 1, "number": 1, "provider": "codex", "started_at": stamp(START), "asked": True, "status": "pass", "said": PASS, "reason": "", "alarm": False,
+                                   "found": {"critical": 0, "high": 0, "medium": 1, "low": 1}, "duration_ms": r["end"]["duration_ms"], "recorded_at": stamp(START), "usage": r["end"]["usage"], "counts": True, "evidence": "there",
+                                   "provenance": {"base": m["base_sha"], "head": head, "manifest": r["manifest_hash"], "verification_manifest": m["verification"]["manifest"], "ticket": policy.digest(TICKET_), "ticket_approval": m["ticket"]["approval"], "project_approval": m["project_approval"],
+                                                  "configuration": m["configuration"]["effective_config_hash"], "policy": m["configuration"]["policy_hash"], "skills": m["skills"]["manifest"], "program": m["reviewer"]["program"], "environment": m["reviewer"]["environment"], "arguments": m["reviewer"]["arguments"],
+                                                  "verification": 1, "attempt": 1, "rules": opinions.RULES}})
+            shown, = self.of(run_id)["reviews"]
+            self.assertEqual({k: v for k, v in shown.items() if k != "findings"}, its)
+
+    def test_no_finding_of_a_real_project(self):
+        """Whoever asks, and whatever for. The counts are there, and the text is where it was."""
+        with self.verified() as (h, run_id, _, _):
+            self.answers(answer(FAIL, finding("high", title=f"{SECRET} title", scenario=f"{SECRET} scenario", recommendation=f"{SECRET} do"), finding("low", title="<img src=x>")))
+            r = self.review(h, run_id)
+            self.assertEqual(len(review.findings(h.store, h.run(run_id), r)), 2)
+            said = self.of(run_id)
+            self.assertEqual((said["origin"], said["findings_shown"], said["reviews"][0]["findings"], said["reviews"][0]["found"]), ("real", False, None, {"critical": 0, "high": 1, "medium": 0, "low": 1}))
+            for word in (SECRET, "<img", "Somebody reads it", "Give it another one", "code/a.txt"):
+                self.assertNotIn(word, self.everything(run_id))
+            for mark in ("real", "Synthetic", "synthetic "):  # nothing but the mark that the demo makes
+                self.sql("INSERT OR REPLACE INTO meta VALUES ('origin', ?)", mark)
+                self.assertNotIn(SECRET, self.everything(run_id), mark)
+            self.sql("INSERT OR REPLACE INTO meta VALUES ('origin', 'synthetic')")
+            said = self.of(run_id)
+            self.assertEqual((said["findings_shown"], [f["title"] for f in said["reviews"][0]["findings"]]), (True, [f"{SECRET} title", "<img src=x>"]))
+            self.assertNotIn(SECRET, self.everything())  # and only with the run that it is of
+            kept, = [p for p in self.evidence(run_id).iterdir() if b"review-result" in p.read_bytes()]
+            kept.write_bytes(kept.read_bytes().replace(b"title", b"TITLE"))
+            its, = self.of(run_id)["reviews"]
+            self.assertEqual((its["findings"], its["evidence"], its["status"]), (None, "gone", "fail"))
+
+    def test_nobody_was_asked(self):
+        """That is known: no session, and nothing used."""
+        with self.verified() as (h, run_id, _, _), unittest.mock.patch.object(worktrees, "LOOKED", 1):
+            self.review(h, run_id)
+            its, = self.ask("/api/reviews")["reviews"]
+            self.assertEqual((its["asked"], its["status"], its["reason"]), (False, "inconclusive", worktrees.LARGE))
+            used = self.ask("/api/usage")
+            self.assertEqual(({k: used["roles"][1][k] for k in NOBODY}, used["total"]["sessions"], self.of(run_id)["review_usage"]), (NOBODY, 1, NOBODY))
+
+    def test_filters(self):
+        with self.verified() as (h, run_id, _, _):
+            self.answers("x")
+            self.review(h, run_id)
+            self.clock += 3600
+            self.answers(answer())
+            self.review(h, run_id, 2)
+        for q, expected in (({}, [2, 1]), ({"verdict": "pass"}, [2]), ({"verdict": "inconclusive"}, [1]), ({"verdict": "fail"}, []), ({"verdict": "open"}, []), ({"provider": "codex"}, [2, 1]), ({"provider": "claude"}, []), ({"ticket": 12}, [2, 1]), ({"ticket": 13}, []), ({"until": stamp(START + 60)}, [1]), ({"since": stamp(START + 60)}, [2]),
+                            ({"project": self.ids["web"]}, [2, 1]), ({"project": self.ids["api"]}, []), ({"limit": 1}, [2])):
+            with self.subTest(q):
+                self.assertEqual([r["number"] for r in self.ask("/api/reviews", **q)["reviews"]], expected)
+        first = self.ask("/api/reviews", limit=1)
+        rest = self.ask("/api/reviews", limit=1, before=first["next"])
+        self.assertEqual((first["total"], [r["number"] for r in rest["reviews"]], rest["next"]), (2, [1], None))
+
+    def test_one_that_does_not_add_up(self):
+        """It is said, its numbers are in no sum, and everything else is there."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        whole = self.saved()
+        for what, statement in {"its verdict": "UPDATE review_ends SET status = 'fail'", "its time": "UPDATE reviews SET started_at = 'canary'", "the end of it": "UPDATE review_ends SET recorded_at = 'canary'", "a budget": "UPDATE reviews SET tokens = 'canary'", "what was asked": "UPDATE reviews SET asked_json = '[\"canary\"]'",
+                                "what it used": "UPDATE review_ends SET result_json = json_set(result_json, '$.usage.model', 'canary')", "how long": "UPDATE review_ends SET result_json = json_set(result_json, '$.duration_ms', -1)", "a manifest": "UPDATE reviews SET manifest_json = '{}'", "no text": "UPDATE review_ends SET result_json = CAST(X'FF' AS TEXT)"}.items():
+            with self.subTest(what):
+                self.restore(whole)
+                for t in ("reviews", "review_ends"):
+                    self.sql(f"DROP TRIGGER {t}_no_update")
+                self.sql(statement)
+                said, used = self.of(run_id), self.ask("/api/usage")
+                self.assertEqual((said["damaged"], said["reviews"], said["review_usage"], said["review_budgets"], len(said["sessions"]), said["verifications"][0]["status"]), (False, None, None, None, 1, "pass"))
+                self.assertEqual((used["damaged"], used["total"]["sessions"], self.ask()["uncounted"], self.ask("/api/reviews")["damaged"], self.ask("/api/reviews")["reviews"]), (1, 1, 1, 1, []))
+                t = self.ticket()
+                self.assertEqual((t["review"], t["review_damaged"], t["run"]["run_id"]), (None, True, run_id))
+                self.assertNotIn("canary", self.everything(run_id))
+
+    def test_a_manifest_with_a_text_in_it(self):
+        """Its digest is right, so the ledger adds up. What is shown is still only what the core writes."""
+        with self.verified() as (h, run_id, _, _):
+            r = self.review(h, run_id)
+        for t in ("reviews", "review_ends"):
+            self.sql(f"DROP TRIGGER {t}_no_update")
+        for key in ("configuration.effective_config_hash", "skills.manifest", "reviewer.program", "verification.manifest", "project_approval", "base_sha"):
+            m = json.loads(json.dumps(r["manifest"]))
+            first, _, second = key.partition(".")
+            (m[first] if second else m).__setitem__(second or first, "/home/canary")
+            self.sql("UPDATE reviews SET manifest_json = ?, manifest_hash = ?", json.dumps(m), policy.digest(m))
+            with self.subTest(key):
+                self.assertIsNone(self.of(run_id)["reviews"])
+                self.assertNotIn("canary", self.everything(run_id))
+
+
+class Counts(Center):
+    """AC6: what the core recorded last, and whether the files are there."""
+
+    def both(self, run_id):
+        r = self.of(run_id)
+        return [v["counts"] for v in r["verifications"]], [x["counts"] for x in r["reviews"]]
+
+    def test_until_the_work_is_another_one(self):
+        with self.verified() as (h, run_id, where, _):
+            self.assertEqual(self.both(run_id), ([True], []))
+            self.review(h, run_id)
+            self.assertEqual(self.both(run_id), ([True], [True]))
+            (where / "code/a.txt").write_text("by hand\n")
+            self.assertEqual(self.both(run_id), ([True], [True]))  # nobody looked yet, and this does not either
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([False], [False]))
+            t = self.ticket()
+            self.assertEqual((t["verification"], t["review"]["status"], t["review"]["counts"]), ({"number": 1, "status": "pass", "counts": False, "evidence": "there"}, "pass", False))
+            self.git("checkout", "-q", "code/a.txt", cwd=where)
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([True], [True]))
+            self.implement_again(h, run_id, where)
+            self.assertEqual(self.both(run_id), ([False], [False]))
+            self.verify(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([False, True], [False]))
+            self.review(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([False, True], [False, True]))
+            h.release(run_id, "finished")
+            self.assertEqual(self.both(run_id), ([False, True], [False, True]))
+
+    def implement_again(self, h, run_id, where):
+        (where / "code/a.txt").write_text("by hand\n")
+        self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
+
+    def test_until_an_input_is_another_one(self):
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+            before = self.host
+            self.host = before._replace(env={**before.env, "X": "1"})
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([False], [False]))
+            self.verify(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([False, True], [False]))
+            self.host = before
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([True, False], [True]))  # the first of two counts again: the review names it
+
+    def test_when_the_records_do_not_say_which(self):
+        with self.verified() as (h, run_id, _, _):
+            before = self.host
+            self.host = before._replace(env={**before.env, "X": "1"})
+            self.next(h, run_id)
+            self.verify(h, run_id, 2)
+            self.host = before
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([None, None], []))  # one of them does, and only the core that looked knew which
+
+    def test_a_run_that_is_blocked_or_failed(self):
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            self.next(h, run_id)
+            self.assertEqual((self.of(run_id)["phase"], self.both(run_id)), ("BLOCKED", ([True], [True])))
+        with self.verified(max_attempts=1) if False else contextlib.nullcontext():
+            pass
+
+    def test_evidence_that_is_gone_or_cannot_be_read(self):
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        look = lambda: ([v["evidence"] for v in self.of(run_id)["verifications"]], [r["evidence"] for r in self.of(run_id)["reviews"]], self.ticket()["verification"]["evidence"], self.ticket()["review"]["evidence"], self.ask("/api/reviews")["reviews"][0]["evidence"])
+        self.assertEqual(look(), (["there"], ["there"], "there", "there", "there"))
+        with unittest.mock.patch.object(verification, "_there", side_effect=worktrees.Unavailable("x")):
+            self.assertEqual(look(), (["unread"], ["unread"], "unread", "unread", "unread"))
+        files = {b"review-result" in p.read_bytes(): p for p in self.evidence(run_id).iterdir()}
+        files[True].unlink()
+        self.assertEqual(look(), (["there"], ["gone"], "there", "gone", "gone"))
+        files[False].write_text("{}")
+        self.assertEqual(look(), (["gone"], ["gone"], "gone", "gone", "gone"))
+        self.assertEqual(self.of(run_id)["verifications"][0]["counts"], True)  # two things that are not the same: nobody looked since
+
+    def test_a_review_that_nobody_ended(self):
+        with self.verified() as (h, run_id, _, _):
+            with unittest.mock.patch.object(attempts, "_supervise", side_effect=KeyboardInterrupt), unittest.mock.patch.object(review, "settle"), contextlib.suppress(KeyboardInterrupt):
+                self.review(h, run_id)
+            its, = self.ask("/api/reviews", verdict="open")["reviews"]
+            self.assertEqual({k: its[k] for k in ("status", "recorded_at", "usage", "found", "counts", "evidence")}, {"status": None, "recorded_at": None, "usage": None, "found": None, "counts": True, "evidence": None})
+            role = self.ask("/api/usage")["roles"][1]
+            self.assertEqual((role["sessions"], role["open"], role["tokens_unknown"], role["input_tokens"]), (1, 1, 0, None))
+            review.settle(h, run_id)
+            role = self.ask("/api/usage")["roles"][1]
+            self.assertEqual((role["sessions"], role["open"], role["tokens_unknown"], role["input_tokens"]), (1, 0, 1, None))  # and not 0
+            self.assertEqual(self.ask("/api/reviews")["reviews"][0]["status"], "inconclusive")
+
+
+class Used(Center):
+    """AC4."""
+
+    def test_implementation_and_review_apart(self):
+        self.limit(budget={"claude": {"run": {"tokens": 9000}}, "codex": {"run": {"tokens": 5000}}})
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+            used, r = self.ask("/api/usage"), self.of(run_id)
+            roles = {x["role"]: x for x in used["roles"]}
+            self.assertEqual([(roles[n]["sessions"], roles[n]["input_tokens"], roles[n]["output_tokens"], roles[n]["cost_usd"], roles[n]["cost_unknown"]) for n in views.ROLES], [(1, 2220, 21, 0.254, 0), (1, 500, 60, None, 1)])
+            self.assertEqual((used["total"]["sessions"], used["total"]["input_tokens"], used["total"]["cost_usd"], used["total"]["cost_unknown"]), (2, 2720, 0.254, 1))
+            self.assertEqual([(x["provider"], x["role"], x["sessions"]) for x in used["providers"]], [("claude", "implementation", 1), ("codex", "review", 1)])
+            self.assertEqual({(x["role"], x["number"], x["outcome"]) for x in used["sessions"]}, {("implementation", 1, "done"), ("review", 1, "pass")})
+            for role, n in (("implementation", 2220), ("review", 500)):
+                only = self.ask("/api/usage", role=role)
+                self.assertEqual((only["total"]["input_tokens"], [x["role"] for x in only["roles"]]), (n, [role]))
+            self.assertEqual((r["usage"]["input_tokens"], r["review_usage"]["input_tokens"]), (2220, 500))
+            self.assertEqual(([tuple(b.values()) for b in r["budgets"]], [tuple(b.values()) for b in r["review_budgets"]]), ([("run", "tokens", 9000, 2241, 0, 0)], [("run", "tokens", 5000, 560, 0, 0)]))
+            said = self.ask()
+            self.assertEqual((said["roles"]["review"]["input_tokens"], said["usage"]["input_tokens"], said["days"][0]["sessions"], said["uncounted"]), (500, 2720, 2, 0))
+            web, = self.ask("/api/projects", project=self.ids["web"])["projects"]
+            self.assertEqual((web["usage"]["input_tokens"], web["review_usage"]["input_tokens"]), (2220, 500))
+            for q, n in (({"ticket": 12}, 2), ({"ticket": 13}, 0), ({"state": "active"}, 2), ({"state": "blocked"}, 0), ({"provider": "codex"}, 1)):
+                self.assertEqual(self.ask("/api/usage", **q)["total"]["sessions"], n, q)
+
+
+class Tickets(Center):
+    """AC1, AC5, AC9."""
+
+    def test_an_issue_its_pull_request_and_its_run(self):
+        self.assertEqual(self.ask("/api/tickets")["tickets"], [])
+        with self.verified() as (h, run_id, where, head):
+            t = self.ticket()
+            self.assertEqual((t["alias"], t["issue"], t["seen"], t["pulls"], t["runs"], t["run"]["run_id"], t["review"]), ("web", 12, None, [], 1, run_id, None))  # nobody looked at GitHub: that is not "open"
+            self.seen()
+            self.pull("b" * 40, state="draft", checks=None)
+            t = self.ticket()
+            self.assertEqual((t["seen"], t["pulls"], t["seen_before"]), ({"state": "open", "seen_at": stamp(START)}, [{"number": 40, "state": "draft", "checks": None, "head_sha": "b" * 40, "seen_at": stamp(START), "commit_is": "another"}], False))
+            self.pull(head)
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "verified")
+            self.clock += 60
+            self.review(h, run_id)
+            t = self.ticket()
+            self.assertEqual((t["pulls"][0]["commit_is"], t["seen_before"]), ("reviewed", True))  # something happened since somebody looked
+            self.pull(head, number=41, state="closed", checks="fail")
+            self.assertEqual([p["number"] for p in self.ticket()["pulls"]], [41, 40])
+            (where / "code/a.txt").write_text("by hand\n")
+            self.next(h, run_id)
+            self.assertEqual(self.ticket()["pulls"][1]["commit_is"], "implemented")  # what was said of it does not count any more
+
+    def test_an_issue_without_a_run(self):
+        self.seen(number=77, issue=77)
+        self.assertEqual({k: self.ticket()[k] for k in ("issue", "runs", "run", "verification", "review", "pulls")}, {"issue": 77, "runs": 0, "run": None, "verification": None, "review": None, "pulls": []})
+        self.assertEqual(([t["issue"] for t in self.ask("/api/tickets", state="none")["tickets"]], self.ask("/api/tickets", state="active")["tickets"], self.ask("/api/tickets", provider="claude")["tickets"]), ([77], [], []))
+
+    def test_filters_and_pages(self):
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+            h.release(run_id, "finished")
+        self.clock += 86400
+        for n in (20, 21, 22):
+            self.clock += 60
+            self.seen("api", number=n, issue=n)
+        for q, expected in (({}, [22, 21, 20, 12]), ({"project": self.ids["web"]}, [12]), ({"ticket": 21}, [21]), ({"state": "finished"}, [12]), ({"provider": "codex"}, [12]), ({"provider": "claude"}, [12]), ({"since": stamp(START + 3600)}, [22, 21, 20]), ({"until": stamp(START + 3600)}, [12]), ({"limit": 2}, [22, 21]), ({"limit": 2, "skip": 2}, [20, 12]), ({"skip": 9}, [])):
+            with self.subTest(q):
+                self.assertEqual([t["issue"] for t in self.ask("/api/tickets", **q)["tickets"]], expected)
+        said = self.ask("/api/tickets", limit=2)
+        self.assertEqual((said["total"], said["next"], self.ask("/api/tickets", limit=2, skip=2)["next"]), (4, 2, None))
+
+    def test_one_number_in_two_projects(self):
+        """#12 of one is not #12 of the other, whatever is asked."""
+        runs = {}
+        for alias in ("web", "api"):
+            with self.working(alias, 12) as (h, runs[alias], _):
+                self.implement(h, runs[alias], WORK, COMMIT)
+                h.release(runs[alias], "finished")
+            self.pull("c" * 40 if alias == "web" else "d" * 40, alias)
+        self.assertEqual({(t["alias"], t["run"]["run_id"], t["pulls"][0]["head_sha"][0]) for t in self.ask("/api/tickets", ticket=12)["tickets"]}, {("web", runs["web"], "c"), ("api", runs["api"], "d")})
+        for alias, other in (("web", "api"), ("api", "web")):
+            text = self.everything(runs[alias], project=self.ids[alias])
+            for q in ({"project": self.ids[alias], "ticket": 12},):
+                text += json.dumps([self.ask(w, **q) for w in WHERE if "ticket" in views.ANSWERS[w][1]])
+            self.assertIn(runs[alias], text)
+            for word in (self.ids[other], runs[other], ("d" if alias == "web" else "c") * 40, f'"alias": "{other}"'):
+                self.assertNotIn(word, text)
+        told = self.ask("/api/events", ticket=12, project=self.ids["web"])["events"]
+        self.assertEqual(({e["event"]["run_id"] for e in told}, {e["project_id"] for e in told}, told[0]["event"]["type"]), ({runs["web"], None}, {self.ids["web"]}, "github.observed"))
+        self.assertEqual((self.ask("/api/events", ticket=13)["events"], len(self.ask("/api/runs", ticket=12)["runs"])), ([], 2))
+
+    def test_what_was_seen_does_not_add_up(self):
+        with self.verified() as (h, run_id, _, _):
+            self.seen()
+        self.seen("api", state="completed")
+        self.sql("DROP TRIGGER sightings_no_update")
+        self.sql("UPDATE sightings SET state = 'canary' WHERE project_id = ?", self.ids["web"])
+        said = self.ask("/api/tickets")
+        self.assertEqual((said["damaged"], [(t["alias"], t["seen"] and t["seen"]["state"], t["pulls"]) for t in said["tickets"]]), (1, [("web", None, None), ("api", "completed", [])]))
+        self.assertNotIn("canary", self.everything(run_id))
+
+    def test_a_registry_from_before(self):
+        run_id = self.crashed()
+        for t in ("sightings", "review_ends", "reviews", "verification_ends", "verifications"):
+            self.sql(f"DROP TABLE {t}")
+        self.assertEqual((self.ticket()["pulls"], self.ask("/api/reviews")["reviews"], self.of(run_id)["reviews"], self.ask("/api/events", ticket=12)["events"] != []), ([], [], [], True))
+
+    def test_what_cannot_be_asked(self):
+        for where, q in (("/api/reviews", {"verdict": "PASS"}), ("/api/reviews", {"state": "active"}), ("/api/tickets", {"ticket": "0"}), ("/api/tickets", {"ticket": "#12"}), ("/api/tickets", {"state": "open"}), ("/api/tickets", {"before": 1}), ("/api/usage", {"role": "canary"}), ("/api/summary", {"ticket": 12})):
+            with self.subTest(where, **q), self.assertRaises(views.Bad):
+                self.ask(where, **q)
+
+    def test_to_look_changes_nothing(self):
+        """AC7: also the files of the evidence, which it opens."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+            self.seen()
+        facts = lambda: {str(p): (p.lstat().st_mtime_ns, p.lstat().st_ino, p.lstat().st_mode, p.lstat().st_size) for p in self.db.parent.rglob("*") if not p.name.endswith(("-wal", "-shm"))}
+        before = facts()
+        with self.nothing():
+            self.everything(run_id)
+        self.assertEqual({k: v for k, v in facts().items() if k != str(self.db)}, {k: v for k, v in before.items() if k != str(self.db)})
+
+
+TICKET_ = __import__("test_review").TICKET

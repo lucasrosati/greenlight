@@ -87,7 +87,7 @@ class Shown(Runs, Looks):
             verification.verify(h, run_id, 1, self.env)
             r, head = self.ask(f"/api/runs/{run_id}"), self.git("rev-parse", "HEAD", cwd=where)
             self.assertEqual((r["phase"], r["verifications"]), ("VERIFYING", [{"number": 1, "head_sha": head, "started_at": stamp(START), "recorded_at": stamp(START), "status": "inconclusive", "reason": "", "criteria": {"AC1": "PASS", "AC2": "UNKNOWN"},
-                                                                               "checks": [{"id": "unit", "adapter": "command", "result": "PASS", "reason": ""}]}]))
+                                                                               "checks": [{"id": "unit", "adapter": "command", "result": "PASS", "reason": ""}], "counts": True, "evidence": "there"}]))
             self.assertNotIn(secret, json.dumps(r))
             for t in ("verifications", "verification_ends"):
                 self.sql(f"DROP TRIGGER {t}_no_update")
