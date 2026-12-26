@@ -43,11 +43,11 @@ def says_codex(tokens, out):
 
 
 TICKET = {"title": "Something synthetic", "body": "## Acceptance criteria\n- AC1 One.\n- AC2 Two.\n"}
-ANSWER = {"schema_version": 1, "head_sha": "HEAD", "verdict": "PASS", "findings": [{"severity": "low", "title": "Synthetic", "file": None, "line": None, "scenario": "None.", "recommendation": "None."}]}
+ANSWER = {"schema_version": 1, "receipt": "RECEIPT", "verdict": "PASS", "findings": [{"severity": "low", "title": "Synthetic", "file": None, "line": None, "scenario": "None.", "recommendation": "None."}]}
 REVIEWER = f"""\
 #!/bin/bash
-head=$(sed -n 's/^<greenlight-review head="\\([0-9a-f]*\\)".*/\\1/p')
-sed "s/HEAD/$head/" <<'END'
+receipt=$(sed -n 's/^The receipt is //p')
+sed "s/RECEIPT/$receipt/" <<'END'
 {codex([{"type": "turn.started"}, {"type": "item.completed", "item": {"id": "1", "type": "agent_message", "text": json.dumps(ANSWER)}}, {"type": "turn.completed", "usage": {"input_tokens": 5200, "output_tokens": 700}}])}END
 """
 

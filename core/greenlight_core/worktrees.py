@@ -383,8 +383,13 @@ def _room(new, files):
 
 def _listed_tree(h, repo, commit, env, spool) -> list:
     """[(its name, how large it is)] of the files of a commit. A tree can name one file any number of times: before anything of it is written, it is known how much that is. A submodule has none."""
+    return [(name, size) for name, (_, size) in _tree(h, repo, commit, env, spool).items() if size is not None]
+
+
+def _tree(h, repo, commit, env, spool) -> dict:
+    """{name: ((mode, what it is), its size)} of a commit."""
     listed = [e.partition(b"\t") for e in _git(h, repo, ["ls-tree", "-r", "-l", "-z", commit], env, LISTING, spool).split(b"\0")[:-1]]
-    return [(name, int(size)) for about, _, name in listed if (size := about.rpartition(b" ")[2]).isdigit()]
+    return {name: ((about[0], about[2]), int(about[3]) if about[3].isdigit() else None) for about, _, name in ((a.split(), t, n) for a, t, n in listed)}
 
 
 def _fetched(h, where, new, commits, env):
@@ -398,22 +403,34 @@ def _fetched(h, where, new, commits, env):
     return own
 
 
-def change(h, run, base, head, env, most) -> tuple[bytes | None, list[str]]:
-    """(what is different between two commits, as git shows it, or None if that is more than `most` bytes; the names of all files that either of them has). As with copy(), it is of what the commits name, and nothing in the worktree changes."""
+LOOKED = 32 << 20  # bytes of the files that are different, before and after, that git is let to compare: it has all of a file in memory for that
+LARGE, UNSEEN = "the change is larger than what a reviewer can be given", "a part of the change cannot be shown as a text"
+
+
+def change(h, run, base, head, env, most) -> tuple[bytes | None, list[str], str]:
+    """(what is different between two commits, as git shows it; the names of all files that either of them has; "", or why it cannot be shown whole, and then there is nothing). As with copy(), it is of what the commits name, and nothing in the
+    worktree changes."""
     where, new = path(h.store, run), None
     _check(where, _last(h, run)[1], env)
     try:
         new = aside(h, run)
-        files = [f for c in (base, head) for f in _listed_tree(h, where, c, env, new)]
-        _room(new, files)
+        trees = [_tree(h, where, c, env, new) for c in (base, head)]
+        names = sorted({os.fsdecode(name) for t in trees for name in t})
+        differ = [t[name] for name in trees[0].keys() | trees[1].keys() if trees[0].get(name) != trees[1].get(name) for t in trees if name in t]
+        if any(size is None for _, size in differ):  # a submodule: only the name of its commit is there
+            return None, names, UNSEEN
+        if sum(size for _, size in differ) > LOOKED:
+            return None, names, LARGE
+        _room(new, ((name, size or 0) for t in trees for name, (_, size) in t.items()))
         own = _fetched(h, where, new, list(dict.fromkeys((base, head))), env)
         # no name, attribute or setting of the repository changes how it is shown: there is no worktree and no index that git could read them from
+        if any(line.startswith(b"-\t-\t") for line in _git(h, own, ["diff-tree", "-r", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base, head], env, LISTING, new).split(b"\0")):
+            return None, names, UNSEEN  # git takes it for no text, and would only say that it is another one
         shown = ["-c", "core.quotePath=false", "diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--full-index", "-U20", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, head]
         try:
-            text = _git(h, own, shown, env, most, new)
+            return _git(h, own, shown, env, most, new), names, ""
         except gitio.TooMuch:
-            text = None
-        return text, sorted({os.fsdecode(name) for name, _ in files})
+            return None, names, LARGE
     except WorktreeError:
         raise
     except _FAILURES as e:
@@ -474,10 +491,15 @@ def discard(copied):
     shutil.rmtree(copied, ignore_errors=True)
 
 
+def left(h, run) -> list:
+    """The copies of a run that are there."""
+    where = path(h.store, run)
+    return list(where.parent.glob(f".{where.name}.verifying-*"))
+
+
 def discard_all(h, run):
     """The copies of a run that somebody made who is gone. Only when nothing is left of what the run started."""
-    where = path(h.store, run)
-    for its in where.parent.glob(f".{where.name}.verifying-*"):
+    for its in left(h, run):
         discard(its)
 
 

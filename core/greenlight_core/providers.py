@@ -37,6 +37,7 @@ class Adapter(typing.NamedTuple):
 class Reviewer(typing.NamedTuple):
     argv: typing.Callable[[dict, str], list]  # what follows the program, for this much and with the file that has the form of the answer
     read: typing.Callable[[str], tuple]  # (Said, the answer that was parsed or None, whether it did nothing else than answer); raises as above
+    heard: typing.Callable[[str], list]  # every answer that can be found in what it printed, also if the rest is not whole or says that it failed
     reports: frozenset
 
 
@@ -170,6 +171,11 @@ def _claude_opinion(text) -> tuple:
     return said, r.get("structured_output") if said.outcome == "done" else None, r.get("permission_denials", []) == []
 
 
+def _claude_heard(text) -> list:
+    r = opinions.parsed(text)
+    return [r.get("structured_output")] if isinstance(r, dict) else []
+
+
 def _codex_reviews(_allowed, form) -> list:
     """Its sandbox is the second line: without a shell there is nothing to put into it. It runs where there is no repository."""
     return ["exec", "--json", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", *(x for name in _TOOLS for x in ("--disable", name)), "--output-schema", form, "-"]
@@ -183,13 +189,22 @@ def _codex_opinion(text) -> tuple:
             clean &= e["item"]["type"] in _ANSWERS
             if e["type"] == "item.completed" and e["item"]["type"] == "agent_message":
                 last = e["item"]["text"]
-    return said, opinions.parsed(last), clean
+    return said, opinions.parsed(last) if said.outcome == "done" else None, clean
 
 
-REVIEWERS = {"claude": Reviewer(_claude_reviews, _claude_opinion, ADAPTERS["claude"].reports), "codex": Reviewer(_codex_reviews, _codex_opinion, ADAPTERS["codex"].reports)}
+def _codex_heard(text) -> list:
+    items = [e.get("item") for line in re.finditer(r"[^\n]+", text) if isinstance(e := opinions.parsed(line[0]), dict)]
+    return [opinions.parsed(i.get("text")) for i in items if isinstance(i, dict) and i.get("type") == "agent_message"]
 
 
-def reviewed(provider, text, about) -> dict:
-    """What a reviewer says of itself, and its `opinion`, judged: nothing else of what it printed is passed on. `about`: the `head` that it was asked about, and the `names` of the files in either commit."""
-    said, answer, clean = REVIEWERS[provider].read(text)
-    return {**said._asdict(), "opinion": opinions.judge(answer, about["head"], frozenset(about["names"]), clean)}
+REVIEWERS = {"claude": Reviewer(_claude_reviews, _claude_opinion, _claude_heard, ADAPTERS["claude"].reports), "codex": Reviewer(_codex_reviews, _codex_opinion, _codex_heard, ADAPTERS["codex"].reports)}
+
+
+def reviewed(provider, data, about) -> dict:
+    """What a reviewer says of itself, if that can be read, and its `opinion`, judged: nothing else of what it printed is passed on. That something is wrong is heard also in what is no answer. `about`: the `receipt` of what it was asked, and the
+    `names` of the files in either commit."""
+    said, answer, clean = None, None, True
+    with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
+        said, answer, clean = REVIEWERS[provider].read(data.decode())
+    wrong = any(map(opinions.says_wrong, REVIEWERS[provider].heard(data.decode("utf-8", "replace"))))
+    return {**(said._asdict() if said else {}), "opinion": opinions.judge(answer, about["receipt"], frozenset(about["names"]), clean, wrong)}

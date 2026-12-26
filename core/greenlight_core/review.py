@@ -13,14 +13,14 @@ import contextlib
 import os
 import pathlib
 
-from . import attempts, checkpoints, executables, ids, journal, opinions, policy, providers, registry, skills, statefiles, strictjson, supervisor, verification, worktrees
+from . import attempts, checkpoints, executables, ids, journal, leases, opinions, policy, providers, registry, skills, statefiles, strictjson, supervisor, verification, worktrees
 
 SKILLS = pathlib.Path(__file__).resolve().parents[2] / "skills"
-TOO_LARGE, NO_ANSWER, SILENT = "the change is larger than what a reviewer can be given", "what it printed is not an answer", "it had a budget, and does not say what it used"
+NO_ANSWER, SILENT = "what it printed is not an answer", "it had a budget, and does not say what it used"
 _ENTRY = {"kind": str, "commit": str, "sha256": str, "bytes": int}
 _END = {"reason": str, "said": (str, type(None)), "alarm": bool, "found": dict.fromkeys(opinions.SEVERITIES, int), "usage": dict, "turns": (int, type(None)), "exit": (int, type(None)), "duration_ms": (int, type(None)), "stopped": (int, type(None)),
         "printed": (dict, type(None)), "over": [str], "evidence": _ENTRY}
-REASONS = opinions.REASONS | providers.REASONS | {said for _, said in attempts._ENDS.values()} | {"it ended with an error", "it used more than it was allowed", verification.GONE, verification.MOVED, TOO_LARGE, NO_ANSWER, SILENT}
+REASONS = opinions.REASONS | providers.REASONS | {said for _, said in attempts._ENDS.values()} | {"it ended with an error", "it used more than it was allowed", verification.GONE, verification.MOVED, worktrees.LARGE, worktrees.UNSEEN, NO_ANSWER, SILENT}
 
 
 class NotSetUp(registry.RegistryError):
@@ -47,13 +47,13 @@ def _subject(plan) -> tuple:
     return plan["ticket"], plan["base_sha"], plan["head_sha"]
 
 
-def manifest(h, run, proof, reviewer) -> dict:
-    """Everything that the answer depends on, for the work and the verification that are there now. The same facts give the same manifest: it has no time, no number of a process and no path that the core made."""
+def manifest(h, run, proof, reviewer, v) -> dict:
+    """Everything that the answer depends on, for the work that is there now and the verification that holds for it, `v`. The same facts give the same manifest: it has no time, no number of a process and no path that the core made."""
     (name, its), its_skills = reviewer, _skills(h, run)
-    made, last = attempts.of(h.store.db, run["run_id"]), verification.of(h.store.db, run["run_id"])[-1]
+    made = attempts.of(h.store.db, run["run_id"])
     return {"kind": "review-manifest", "schema_version": 1, "project_id": h.project_id, "run_id": run["run_id"], "ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "project_approval": run["project_approval"], "attempt": made[-1]["number"],
             "base_sha": run["base_commit"], "head_sha": proof.git["head_sha"], "fingerprint": proof.fingerprint,
-            "verification": {"number": last["number"], "manifest": last["manifest_hash"], "checkpoint_id": checkpoints.passed(h.store, run, made, "VERIFIED", last["number"])}, "configuration": verification._configuration(h)[0],
+            "verification": {"number": v["number"], "manifest": v["manifest_hash"], "checkpoint_id": checkpoints.passed(h.store, run, made, "VERIFIED", v["number"])}, "configuration": verification._configuration(h)[0],
             "skills": {"manifest": its_skills.manifest_hash, "sha256": its_skills.data_hash},
             "reviewer": {"provider": name, "program": policy.digest([its.program, verification._digest(executables.given(name, its.program))]), "environment": policy.digest(its.env), "arguments": policy.digest(providers.REVIEWERS[name].argv({"cents": None}, "{form}"))},
             "rules": opinions.RULES}
@@ -126,16 +126,24 @@ def stage(h, run, made, proof, env) -> tuple[str, str, int | None, str | None]:
     found = verification.stage(h, run, made, proof, env)
     if found[1] != "review":
         return found
-    try:
-        plan = manifest(h, run, proof, _reviewer(h, made))
-    except (NotSetUp, executables.ProgramError, policy.PolicyError, policy.Unavailable):
+    plan = None
+    with contextlib.suppress(NotSetUp, executables.ProgramError, policy.PolicyError, policy.Unavailable):
+        if v := verification.holding(h, run, proof, env):
+            plan = manifest(h, run, proof, _reviewer(h, made), v)
+    if plan is None:  # nobody could be asked now. What was found is found all the same
         subject = _subject({"ticket": {"issue": run["issue"], "spec_hash": run["spec_hash"], "approval": run["ticket_approval"]}, "base_sha": run["base_commit"], "head_sha": proof.git["head_sha"]})
         return (found[0], "person", *found[2:]) if any(map(_wrong, _same(h, run, subject))) else found
     return _following(h, run, made, plan, found)
 
 
+def _runs(h, run) -> list[str]:
+    """Every run under this approval of the ticket, oldest first: to abandon one and to claim the same again makes nothing undone."""
+    return [r for r, in h.store.db.execute("SELECT run_id FROM claims WHERE project_id = ? AND ticket_approval = ? ORDER BY seq", (h.project_id, run["ticket_approval"]))]
+
+
 def _same(h, run, subject) -> list[dict]:
-    return [r for r in of(h.store.db, run["run_id"]) if _subject(r["manifest"]) == subject]
+    """The reviews of this work, in any of these runs."""
+    return [r for its in _runs(h, run) for r in of(h.store.db, its) if _subject(r["manifest"]) == subject]
 
 
 def _wrong(r) -> bool:
@@ -145,26 +153,25 @@ def _wrong(r) -> bool:
 
 def _following(h, run, made, plan, found) -> tuple[str, str, int | None, str | None]:
     """What comes next of verified work with this manifest, as stage() says it: whether a review holds, whether another one could say more, or whether a person has to look."""
-    same = _same(h, run, _subject(plan))
-    if not same:
-        return found
-    last, ck, over = same[-1], found[3], any(map(_wrong, same))
-    exactly, passed = last["manifest_hash"] == policy.digest(plan), last["end"]["status"] == "pass"
-    there = exactly and (not passed or _record(h.store, run, last) is not None)  # evidence that is not there any more has to be made again
-    if there and passed and not over:
-        return "REVIEWING", "person", None, checkpoints.passed(h.store, run, made, "REVIEWED", last["number"])
-    over = over or exactly and last["end"]["reason"] == TOO_LARGE or len(same) >= h.store.get(h.project_id)["limits"]["max_attempts"]
+    same, over = _same(h, run, _subject(plan)), False
     try:
         _left(h, run, plan["reviewer"]["provider"])
-    except attempts.Exhausted:
+    except (attempts.Exhausted, attempts.Unmeasured):
         over = True
+    if not same:
+        return (found[0], "person", *found[2:]) if over else found
+    last, ck, wrong = same[-1], found[3], any(map(_wrong, same))
+    exactly, passed = last["manifest_hash"] == policy.digest(plan), last["end"]["status"] == "pass"  # which run it is of is in the manifest too
+    there = exactly and (not passed or _record(h.store, run, last) is not None)  # evidence that is not there any more has to be made again
+    if there and passed and not wrong:
+        return "REVIEWING", "person", None, checkpoints.passed(h.store, run, made, "REVIEWED", last["number"])
+    over = over or wrong or last["end"]["reason"] in (worktrees.LARGE, worktrees.UNSEEN) or len(same) >= h.store.get(h.project_id)["limits"]["max_attempts"]
     return "REVIEWING" if there else "VERIFYING", "person" if over else "review", None, ck
 
 
 def _left(h, run, provider) -> dict:
     """What the next review may use: the budget of its provider is for all that it does under this approval of the ticket."""
-    runs = [r for r, in h.store.db.execute("SELECT run_id FROM claims WHERE project_id = ? AND ticket_approval = ? ORDER BY seq", (h.project_id, run["ticket_approval"]))]
-    return attempts.left(h.store.get(h.project_id)["limits"], provider, run["run_id"], [s for its in runs for s in (*attempts.of(h.store.db, its), *of(h.store.db, its))])
+    return attempts.left(h.store.get(h.project_id)["limits"], provider, run["run_id"], [s for its in _runs(h, run) for s in (*attempts.of(h.store.db, its), *of(h.store.db, its))])
 
 
 # ------------------------------------------------------------------------------------------ a review
@@ -189,8 +196,8 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
     if not strictjson.fits(ticket, {"title": str, "body": str}) or policy.digest(ticket) != run["spec_hash"]:
         raise registry.Conflict("this is not the text of the ticket that was approved")
     provider, its = reviewer = _reviewer(h, attempts.of(h.store.db, run_id))
-    refuse(resume.resume(h, run_id, env)["next"])
     limits = _left(h, run, provider)
+    refuse(resume.resume(h, run_id, env)["next"])
     files = attempts._place(h, run_id)
     for d in (files.parent.parent, files.parent, files, files / "evidence"):
         statefiles.directory(d)
@@ -198,16 +205,20 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
     attempts._space(h, its)
     attempts._room(h, run_id, env)
     head = checkpoints.observed(h, run, env).git["head_sha"]
-    change, names = worktrees.change(h, run, run["base_commit"], head, env, opinions.ASKED) if head else (None, [])
+    v = verification.holding(h, run, checkpoints.observed(h, run, env), env)
+    if head is None or v is None:
+        raise worktrees.Unavailable("its work or its verification was changed while it was looked at: ask again")
+    change, names, unshown = worktrees.change(h, run, run["base_commit"], head, env, opinions.ASKED)
     h.beat(run_id)  # that took its time
-    matrix, text = verification.of(h.store.db, run_id)[-1]["end"]["matrix"], None
+    text = receipt = None
     if change is not None:
-        text = opinions.asked(_skills(h, run).data, ticket, run["issue"], run["base_commit"], head, matrix, change.decode("utf-8", "backslashreplace"))
-        text = text if len(text.encode()) <= opinions.ASKED else None
+        text, receipt = opinions.asked(_skills(h, run).data, ticket, run["issue"], run["base_commit"], head, v["end"]["matrix"], change.decode("utf-8", "backslashreplace"))
+        if len(text.encode()) > opinions.ASKED:
+            text, unshown = None, worktrees.LARGE
     asked = {what: None if data is None else {"sha256": verification._named(data), "bytes": len(data)} for what, data in (("change", change), ("text", None if text is None else text.encode()))}
     with contextlib.ExitStack() as held:
-        new = worktrees.aside(h, run)
-        held.callback(worktrees.discard, new)
+        new, begun = worktrees.aside(h, run), []
+        held.callback(lambda: begun or worktrees.discard(new))  # once somebody could be in it, only settle() deletes it: when it is proved that nobody is
         empty, form = new / "empty", new / "form.json"
         statefiles.directory(empty)
         form.write_text(strictjson.dumps(opinions.form()), encoding="utf-8")
@@ -217,10 +228,11 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
         proof = checkpoints.observed(h, run, env)
         found = verification.stage(h, run, before, proof, env)  # that took its time, and all of it has to be so still
         refuse(found[1])
-        plan = manifest(h, run, proof, reviewer)
+        now = verification.holding(h, run, proof, env)
+        if proof.git["head_sha"] != head or now is None or now["number"] != v["number"]:
+            raise worktrees.Unavailable("its work or its verification was changed while it was looked at: ask again")
+        plan = manifest(h, run, proof, reviewer, v)
         refuse(_following(h, run, before, plan, found)[1])
-        if plan["head_sha"] != head:
-            raise worktrees.Unavailable("its work was changed while it was looked at: ask again")
         attempts._space(h, its)
         mark = attempts._mark(run_id, files.name)
         supervisor.write(f"{files}.processes", supervisor.nobody(mark))  # before it is recorded: when that is there and this is not, somebody took it away
@@ -229,20 +241,21 @@ def review(h, run_id, number, ticket, env) -> tuple[str, dict]:
             attempts._as_claimed(h, run)
             h.store.db.execute("INSERT INTO reviews VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, files.name, provider, policy.digest(plan), strictjson.dumps(plan), strictjson.dumps(asked), commit, *limits.values(), ids.now()))
             journal.moved(h.store, run, "REVIEWING", f"review {number} began", f"review-{number}")
+        begun.append(True)
         r = of(h.store.db, run_id)[-1]
         try:
             if text is None:
-                _end(h, run, r, {**_nothing(provider), "reason": TOO_LARGE}, [])
+                _end(h, run, r, {**_nothing(provider), "reason": unshown}, [])
             else:
                 attempts._supervise(h, run_id, {"files": str(files), "mark": mark, "argv": [executables.given(provider, its.program), *providers.REVIEWERS[provider].argv(limits, str(form))], "env": its.env, "where": where, "prompt": text, "reads": provider,
-                                                "review": {"head": head, "names": [n for n in names if strictjson._is_unicode(n)]}, "timeout_s": limits["timeout_s"], **attempts._limits()})
+                                                "review": {"receipt": receipt, "names": [n for n in names if strictjson._is_unicode(n)]}, "timeout_s": limits["timeout_s"], **attempts._limits()})
                 h.quiet(run_id)
                 end, its_findings = _judged(r, attempts._told(files))
                 if not end["reason"] and end["said"] == opinions.PASS:
                     proof = checkpoints.observed(h, run, env)
                     if os.listdir(where):
                         end["reason"] = "it did something else than answer"
-                    elif verification.stage(h, run, before, proof, env)[1] != "review" or policy.digest(manifest(h, run, proof, _reviewer(h, before))) != r["manifest_hash"]:
+                    elif (now := verification.holding(h, run, proof, env)) is None or policy.digest(manifest(h, run, proof, _reviewer(h, before), now)) != r["manifest_hash"]:
                         end["reason"] = verification.MOVED
                 _end(h, run, r, end, its_findings, proof)
         finally:
@@ -262,7 +275,7 @@ def _judged(r, end) -> tuple[dict, list]:
         return out, []
     with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
         its = dict(end["said"])
-        opinion = opinions.told(its.pop("opinion"))
+        opinion = opinions.told(its.pop("opinion"))  # it can be there also when nothing else can be read
         said = providers.told(r["provider"], its)
     used = said.usage if said else providers.usage(r["provider"])
     counts = {m: count(used) for m, count in attempts._MEASURES.items() if r[m] is not None}
@@ -293,8 +306,8 @@ def _end(h, run, r, end, its_findings, proof=None):
         journal.append(h.store, "usage.observed", {"review": number, "status": status, "duration_ms": end["duration_ms"], **end["usage"]}, h.project_id, f"review-{number}", run)
         journal.append(h.store, "gate.decision", {"gate": "review", "mode": "shadow", "number": number, "status": status, "manifest": r["manifest_hash"], **end["found"]}, h.project_id, f"review-{number}", run)
         if status == "pass":
-            run, last = h.at_work(run_id), verification.of(h.store.db, run_id)[-1]
-            if verification._configuration(h)[0] != plan["configuration"] or (last["manifest_hash"], last["number"]) != (plan["verification"]["manifest"], plan["verification"]["number"]) or not verification.whole(h.store, run, last):
+            run, v = h.at_work(run_id), verification.of(h.store.db, run_id)[plan["verification"]["number"] - 1]
+            if verification._configuration(h)[0] != plan["configuration"] or v["manifest_hash"] != plan["verification"]["manifest"] or not verification.whole(h.store, run, v):
                 raise registry.RegistryError("the configuration or the verification was changed while the review was written down")
             ran = [{"command": f"review by {r['provider']}", "exit_code": end["exit"], "started_at": r["started_at"], "duration_ms": end["duration_ms"], "evidence_sha256": evidence["sha256"]}]
             checkpoints.write(h, run, attempts.of(h.store.db, run_id), "REVIEWED", number, "REVIEWING", proof, ran, end["usage"], r["ledger_commit"])
@@ -309,13 +322,17 @@ def _forget(h, run_id, r):
 def settle(h, run_id):
     """Write down how the last review of a run ended, if it has no end: whoever made it is gone, or failed. What the supervisor saw is still there. That something is wrong is not lost, and that nothing is does not count: nobody looked whether
     all that it depends on was still so. Refused until it is proved, or confirmed, that nothing is left of what it started."""
-    made = of(h.store.db, run_id)
-    if not made:
+    made, run = of(h.store.db, run_id), h.run(run_id)
+    if not made or made[-1]["end"]:
+        for r in made[-1:]:
+            _forget(h, run_id, r)
+        if worktrees.left(h, run):  # of somebody who is gone, before there was a review or after its end
+            with contextlib.suppress(leases.Alive):
+                h.quiet(run_id)
+                worktrees.discard_all(h, run)
         return
-    if made[-1]["end"]:
-        return _forget(h, run_id, made[-1])
     h.quiet(run_id)
-    run, r = h.run(run_id), made[-1]
+    r = made[-1]
     worktrees.discard_all(h, run)
     end, its_findings = _judged(r, attempts._told(attempts._place(h, run_id) / r["session"]))
     if not end["reason"] and end["said"] == opinions.PASS:

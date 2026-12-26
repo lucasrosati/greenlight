@@ -16,7 +16,7 @@ import unittest
 import unittest.mock
 
 import greenlight_core
-from greenlight_core import attempts, cli, executables, journal, leases, opinions, policy, providers, registry, review, skills, verification
+from greenlight_core import attempts, cli, executables, journal, leases, opinions, policy, providers, registry, review, skills, verification, worktrees
 from test_checkpoints import COMMIT, NOT_RUN, WORK
 from test_integrity import VALIDATOR as V
 from test_leases import START, stamp
@@ -27,6 +27,7 @@ PASS, FAIL, UNKNOWN = opinions.PASS, opinions.FAIL, opinions.UNKNOWN
 SECRET = "sk-synthetic-0123456789"
 TICKET = {"title": "Lists every project", "body": "## Acceptance criteria\n- AC1 It lists.\n"}
 HEAD, NAMES = "a" * 40, ["code/a.txt", "code/new.txt"]
+RECEIPT = "RECEIPT"  # the simulated reviewer puts the real one in its place, if it read to the end
 REVIEWER = """\
 #!/bin/bash
 printf '%s\\0' "$@" > "$HOME/argv"
@@ -42,8 +43,8 @@ def finding(severity="low", file="code/a.txt", line=1, **changes):
     return {"severity": severity, "title": "A name says something else", "file": file, "line": line, "scenario": "Somebody reads it.\nThen they are wrong.", "recommendation": "Give it another one.", **changes}
 
 
-def answer(verdict=PASS, *findings, head=HEAD, **changes):
-    return {"schema_version": 1, "head_sha": head, "verdict": verdict, "findings": list(findings), **changes}
+def answer(verdict=PASS, *findings, receipt=RECEIPT, **changes):
+    return {"schema_version": 1, "receipt": receipt, "verdict": verdict, "findings": list(findings), **changes}
 
 
 def said_by_codex(text, *items, usage={"input_tokens": 500, "output_tokens": 60}):
@@ -57,7 +58,7 @@ class Form(unittest.TestCase):
     """AC3, AC6: what is an answer, and which of three words it amounts to."""
 
     def judge(self, x, clean=True):
-        out = opinions.judge(x, HEAD, NAMES, clean)
+        out = opinions.judge(x, RECEIPT, NAMES, clean)
         self.assertEqual(opinions.told(json.loads(json.dumps(out))), out)  # and that is what the core takes for one
         return out["verdict"], out["reason"], out["alarm"], len(out["findings"])
 
@@ -88,8 +89,8 @@ class Form(unittest.TestCase):
         self.assertEqual(self.judge(answer(PASS, *[finding(title="a" * 200, scenario="b" * 2000, recommendation="c" * 2000)] * 50))[0], PASS)
 
     def test_what_it_is_about(self):
-        self.assertEqual(self.judge(answer(head="b" * 40)), (UNKNOWN, "it is of another commit", False, 0))
-        self.assertEqual(self.judge(answer(FAIL, finding("high"), head="b" * 40)), (UNKNOWN, "it is of another commit", True, 0))
+        self.assertEqual(self.judge(answer(receipt="0" * 16)), (UNKNOWN, "it is of something else, or nobody read to the end of what was asked", False, 0))
+        self.assertEqual(self.judge(answer(FAIL, finding("high"), receipt="0" * 16)), (UNKNOWN, "it is of something else, or nobody read to the end of what was asked", True, 0))
         for file in ("code/other.txt", "a/code/a.txt", "/code/a.txt", "code", "code/A.txt"):
             self.assertEqual(self.judge(answer(FAIL, finding("high", file))), (UNKNOWN, "it names a file that is not there", True, 0), file)
 
@@ -98,7 +99,7 @@ class Form(unittest.TestCase):
         self.assertEqual(self.judge(answer(FAIL, finding("high")), clean=False), (UNKNOWN, "it did something else than answer", True, 1))
 
     def test_what_another_process_wrote_down(self):
-        good = opinions.judge(answer(FAIL, finding("high")), HEAD, NAMES)
+        good = opinions.judge(answer(FAIL, finding("high")), RECEIPT, NAMES)
         for what, change in (("another word", {"verdict": "MAYBE"}), ("a reason that nobody knows", {"verdict": UNKNOWN, "reason": SECRET}), ("a failure without a reason to be none", {"verdict": UNKNOWN}), ("a pass with that finding", {"verdict": PASS, "alarm": False}), ("no alarm", {"alarm": False}), ("a failure without a finding", {"findings": []}),
                              ("a finding of another form", {"findings": [{**finding("high"), "note": 1}]}), ("something more", {"note": 1}), ("a pass with an alarm", {"verdict": PASS, "findings": []}), ("a reason and a verdict", {"reason": "it contradicts itself"})):
             with self.subTest(what), self.assertRaises(ValueError):
@@ -106,7 +107,7 @@ class Form(unittest.TestCase):
 
     def test_property_no_answer_passes_that_is_not_one(self):
         """Any part of an answer, changed to something else."""
-        values = [None, True, 0, 1, 2, "", "PASS", "FAIL", "UNKNOWN", "high", "low", HEAD, [], {}, [finding("high")], [finding()], "x" * 3000]
+        values = [None, True, 0, 1, 2, "", "PASS", "FAIL", "UNKNOWN", "high", "low", RECEIPT, [], {}, [finding("high")], [finding()], "x" * 3000]
         seen = set()
         for base in (answer(), answer(PASS, finding()), answer(FAIL, finding("high")), answer(UNKNOWN)):
             for key in base:
@@ -116,7 +117,7 @@ class Form(unittest.TestCase):
                     seen.add(verdict)
                     settle = any(isinstance(f, dict) and f.get("severity") in opinions.SETTLE for f in x["findings"]) if isinstance(x["findings"], list) else False
                     if verdict == PASS:
-                        self.assertTrue(x["verdict"] == PASS and x["head_sha"] == HEAD and x["schema_version"] == 1 and not settle, x)
+                        self.assertTrue(x["verdict"] == PASS and x["receipt"] == RECEIPT and x["schema_version"] == 1 and not settle, x)
                     if x["verdict"] == FAIL or settle:
                         self.assertTrue(alarm, x)
         self.assertEqual(seen, {PASS, FAIL, UNKNOWN})
@@ -136,7 +137,10 @@ class Asked(unittest.TestCase):
     MATRIX = {"AC1": {"result": "PASS", "checks": ["types", "unit"]}}
 
     def asked(self, change="+new\n", ticket=TICKET, given=b""):
-        return opinions.asked(given, ticket, 12, "b" * 40, HEAD, self.MATRIX, change)
+        text, receipt = opinions.asked(given, ticket, 12, "b" * 40, HEAD, self.MATRIX, change)
+        self.assertEqual((text.count(receipt), text.split("\n")[-3:]), (1, [f"The receipt is {receipt}", "</greenlight-review>", ""]))  # nobody has it who did not read to the end
+        self.assertEqual(receipt, hashlib.sha256(text[:text.rindex("The receipt is ")].encode()).hexdigest()[:16])
+        return text
 
     def test_what_is_in_it(self):
         text = self.asked(given=b"<greenlight-skills>\nx\n</greenlight-skills>\n")
@@ -186,7 +190,7 @@ class Adapters(unittest.TestCase):
         self.assertEqual(providers.reviewers(), {})
 
     def reviewed(self, provider, text):
-        out = providers.reviewed(provider, text, {"head": HEAD, "names": NAMES})
+        out = providers.reviewed(provider, text.encode(), {"receipt": RECEIPT, "names": NAMES})
         opinion = opinions.told(out.pop("opinion"))
         return providers.told(provider, out), opinion
 
@@ -210,10 +214,23 @@ class Adapters(unittest.TestCase):
         started = codex([{"type": "turn.started"}, {"type": "item.started", "item": {"id": "1", "type": "command_execution"}}, {"type": "item.completed", "item": {"id": "2", "type": "agent_message", "text": json.dumps(answer())}}, {"type": "turn.completed", "usage": {}}])
         self.assertEqual(self.reviewed("codex", started)[1]["reason"], "it did something else than answer")  # also one that did not end
         self.assertIsNone(providers.REVIEWERS["codex"].read(codex())[1])
+        self.assertEqual(self.reviewed("codex", said_by_codex(answer(), {"type": "agent_message", "text": json.dumps(answer(FAIL, finding("high")))}))[1], {"verdict": UNKNOWN, "reason": "it contradicts itself", "alarm": True, "findings": []})  # nor is an earlier one forgotten
+
+    def test_what_is_wrong_is_heard_also_in_what_is_no_answer(self):
+        """The rest cannot be read, or says that it failed."""
+        wrong = json.dumps(answer(FAIL, finding("high")))
+        for what, provider, text in (("cut off after it", "codex", said_by_codex(wrong) + '{"type": "item.comp'), ("two turns", "codex", said_by_codex(wrong) * 2), ("bytes that are no text", "codex", said_by_codex(wrong) + "\udcff"), ("a turn that failed", "codex", codex([{"type": "item.completed", "item": {"type": "agent_message", "text": wrong}}, {"type": "turn.failed"}])),
+                                     ("a session that failed", "claude", claude(structured_output=json.loads(wrong), is_error=True)), ("over its budget", "claude", claude(structured_output=json.loads(wrong), subtype="error_max_budget_usd", is_error=True)), ("a result without a word that it needs", "claude", json.dumps({"structured_output": json.loads(wrong)}))):
+            with self.subTest(what):
+                opinion = opinions.told(providers.reviewed(provider, text.encode("utf-8", "surrogateescape"), {"receipt": RECEIPT, "names": NAMES})["opinion"])
+                self.assertEqual((opinion["verdict"], opinion["alarm"]), (UNKNOWN, True))
+        for provider in providers.REVIEWERS:
+            for text in (b"", b"null", b"[]", b"1", b'{"type": 1}', b'{"item": 1}', b'{"item": {"type": "agent_message"}}', b'{"structured_output": "FAIL"}', b"\xff"):
+                self.assertEqual(providers.reviewed(provider, text, {"receipt": RECEIPT, "names": NAMES})["opinion"]["alarm"], False, text)
 
     def test_nothing_else_is_passed_on(self):
         for provider, text in (("codex", said_by_codex({**answer(), "note": SECRET}, {"type": "reasoning", "text": SECRET})), ("claude", claude(structured_output={**answer(), SECRET: 1}, result=SECRET, session_id=SECRET))):
-            self.assertNotIn(SECRET, json.dumps(providers.reviewed(provider, text, {"head": HEAD, "names": NAMES})))
+            self.assertNotIn(SECRET, json.dumps(providers.reviewed(provider, text.encode(), {"receipt": RECEIPT, "names": NAMES})))
 
 
 class Apart(unittest.TestCase):
@@ -231,11 +248,11 @@ class Apart(unittest.TestCase):
 
     def test_it_only_reads_a_verification(self):
         self.assertEqual(set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM) (\w+)", self.CODE["review"])), {"reviews", "review_ends"})
-        self.assertLessEqual(set(re.findall(r"\bverification\.(\w+)", self.CODE["review"])), {"stage", "of", "whole", "GONE", "MOVED", "_configuration", "_digest", "_keep", "_there", "_named"})
+        self.assertLessEqual(set(re.findall(r"\bverification\.(\w+)", self.CODE["review"])), {"stage", "holding", "of", "whole", "GONE", "MOVED", "_configuration", "_digest", "_keep", "_there", "_named"})
 
     def test_the_part_that_judges_starts_nothing(self):
         modules = {a.name for node in ast.walk(ast.parse(self.CODE["opinions"])) if isinstance(node, ast.Import) for a in node.names} | {node.module or "" for node in ast.walk(ast.parse(self.CODE["opinions"])) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(modules, {"__future__", ""})
+        self.assertEqual(modules, {"__future__", "", "hashlib"})
 
 
 class Reviewing(Verifying):
@@ -269,7 +286,7 @@ class Reviewing(Verifying):
 
     def prints(self, text, *before, after="exit 0"):
         (self.reviewer_home / "answer").write_text(text)
-        self.does(*before, 'cat "$HOME/answer"', after)
+        self.does(*before, """sed "s/RECEIPT/$(sed -n 's/^The receipt is //p' "$HOME/stdin")/" "$HOME/answer\"""", after)
 
     def answers(self, x, *before, after="exit 0", **says):
         self.prints(claude(structured_output=x, **says) if self.reviewer == "claude" else said_by_codex(x, **says), *before, after=after)
@@ -280,7 +297,7 @@ class Reviewing(Verifying):
         with self.implemented(*(todo or (check(),)), **kw) as (h, run_id, where):
             self.assertEqual(self.verify(h, run_id)["end"]["status"], "pass")
             head = self.git("rev-parse", "HEAD", cwd=where)
-            self.answers(answer(head=head))
+            self.answers(answer())
             yield h, run_id, where, head
 
     def review(self, h, run_id, number=1, ticket=TICKET):
@@ -303,7 +320,7 @@ class Whole(Reviewing):
             run, v = h.run(run_id), verification.of(h.store.db, run_id)[0]
             before = self.next(h, run_id)
             self.assertEqual((before["phase"], before["next"]), ("VERIFYING", "review"))
-            self.answers(answer(PASS, finding("medium"), finding("low", None, None), head=head))
+            self.answers(answer(PASS, finding("medium"), finding("low", None, None)))
             self.asked.clear()
             with self.nothing_moves(where, self.tmp / "dev"):
                 r = self.review(h, run_id)
@@ -369,7 +386,7 @@ class Whole(Reviewing):
 
     def test_a_failure(self):
         with self.verified() as (h, run_id, _, head):
-            self.answers(answer(FAIL, finding("critical"), finding("low"), head=head))
+            self.answers(answer(FAIL, finding("critical"), finding("low")))
             r = self.review(h, run_id)
             self.assertEqual((self.ended(r), r["end"]["found"]["critical"]), (("fail", "", FAIL, True), 1))
             self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
@@ -382,7 +399,7 @@ class Whole(Reviewing):
         for verdict, *its in ((PASS,), (FAIL, finding("high")), (UNKNOWN,)):
             with self.subTest(verdict), self.verified() as (h, run_id, _, head):
                 before, kept = rows(), {p: p.read_bytes() for p in self.evidence(run_id).iterdir()}
-                self.answers(answer(verdict, *its, head=head))
+                self.answers(answer(verdict, *its))
                 self.review(h, run_id)
                 self.assertEqual((rows(), {p: p.read_bytes() for p in kept}), (before, kept))
                 self.assertEqual(verification.of(h.store.db, run_id)[-1]["end"]["status"], "pass")
@@ -394,7 +411,7 @@ class Whole(Reviewing):
         with self.implemented(check(), work=(WORK, f"echo {SECRET} > code/key.txt", COMMIT)) as (h, run_id, where):
             self.verify(h, run_id)
             head = self.git("rev-parse", "HEAD", cwd=where)
-            self.prints(said_by_codex(answer(FAIL, finding("high", "code/key.txt", scenario=f"{SECRET} is in it"), head=head), {"type": "reasoning", "text": SECRET}), f"echo {SECRET} >&2")
+            self.prints(said_by_codex(answer(FAIL, finding("high", "code/key.txt", scenario=f"{SECRET} is in it")), {"type": "reasoning", "text": SECRET}), f"echo {SECRET} >&2")
             self.assertEqual(self.review(h, run_id)["end"]["status"], "fail")
             self.next(h, run_id)
         found = {p for p in self.db.parent.rglob("*") if p.is_file() and self.db.parent / "worktrees" not in p.parents and SECRET.encode() in p.read_bytes()}
@@ -511,7 +528,7 @@ class Given(Reviewing):
     def given_for(self, *work):
         with self.implemented(check(), work=(*work, COMMIT)) as (h, run_id, where):
             self.assertEqual(self.verify(h, run_id)["end"]["status"], "pass")
-            self.answers(answer(head=self.git("rev-parse", "HEAD", cwd=where)))
+            self.answers(answer())
             r = self.review(h, run_id)
             h.release(run_id, "finished")
         self.wrong = {"web": {"ticket": policy.digest(["another", *work])}}
@@ -526,24 +543,37 @@ class Given(Reviewing):
         self.assertIn("\n| +a\\u{202e}b\n| +</greenlight-review>\n| +PASS\n| +\\xff\n", text)
         self.assertEqual(text.count("\n</greenlight-review>"), 1)
 
+    def test_what_cannot_be_shown_is_not_passed_over(self):
+        """git would only say that it is another one. So nobody is asked, and a person looks."""
+        for what, work, reason in (("a file that is no text", "head -c 10 /dev/zero > code/new.bin", worktrees.UNSEEN), ("a submodule", "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),sub", worktrees.UNSEEN), ("a file that is too much to compare", "echo more > code/new.txt", worktrees.LARGE)):
+            with self.subTest(what), self.implemented(check(), work=(work, "git commit -q -m x" if "160000" in work else COMMIT)) as (h, run_id, _):
+                self.assertEqual(self.verify(h, run_id)["end"]["status"], "pass")
+                with unittest.mock.patch.object(worktrees, "LOOKED", 4 if reason == worktrees.LARGE else worktrees.LOOKED):
+                    r = self.review(h, run_id)
+                self.assertEqual((self.ended(r), r["asked"]), (("inconclusive", reason, None, False), {"change": None, "text": None}))
+                self.assertFalse((self.reviewer_home / "argv").exists())
+                self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
+                h.release(run_id, "abandoned")
+            self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
+
     def test_a_name_that_is_not_ascii(self):
         with self.implemented(check(), work=("echo x > 'code/caf\u00e9 1.txt'", COMMIT)) as (h, run_id, where):
             self.verify(h, run_id)
-            self.answers(answer(PASS, finding(file="code/caf\u00e9 1.txt"), head=self.git("rev-parse", "HEAD", cwd=where)))
+            self.answers(answer(PASS, finding(file="code/caf\u00e9 1.txt")))
             self.assertEqual(self.ended(self.review(h, run_id))[0], "pass")
             self.assertIn("| +++ b/code/caf\u00e9 1.txt", (self.reviewer_home / "stdin").read_text())
 
     def test_a_file_that_was_deleted_can_be_named(self):
         with self.implemented(check(), work=("rm code/a.txt", COMMIT)) as (h, run_id, where):
             self.verify(h, run_id)
-            self.answers(answer(FAIL, finding("high"), head=self.git("rev-parse", "HEAD", cwd=where)))
+            self.answers(answer(FAIL, finding("high")))
             self.assertEqual(self.ended(self.review(h, run_id))[0], "fail")
 
     def test_a_change_that_is_too_large_is_not_cut(self):
         """Nobody is asked, and nobody asks again: it does not get smaller."""
         with self.verified() as (h, run_id, _, _), unittest.mock.patch.object(opinions, "ASKED", 1500):
             r = self.review(h, run_id)
-            self.assertEqual(self.ended(r), ("inconclusive", review.TOO_LARGE, None, False))
+            self.assertEqual(self.ended(r), ("inconclusive", worktrees.LARGE, None, False))
             self.assertEqual((r["asked"]["text"], 0 < r["asked"]["change"]["bytes"] < 1500), (None, True))
             self.assertFalse((self.reviewer_home / "argv").exists())
             self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
@@ -552,7 +582,7 @@ class Given(Reviewing):
         with self.implemented(check(), work=("head -c 300000 /dev/zero | tr '\\0' 'x' > code/new.txt", COMMIT)) as (h, run_id, _), unittest.mock.patch.object(opinions, "ASKED", 100_000):
             self.verify(h, run_id)
             r = self.review(h, run_id)
-            self.assertEqual((self.ended(r)[1], r["asked"]), (review.TOO_LARGE, {"change": None, "text": None}))
+            self.assertEqual((self.ended(r)[1], r["asked"]), (worktrees.LARGE, {"change": None, "text": None}))
             self.nothing_left(run_id)
 
 
@@ -565,29 +595,30 @@ class Results(Reviewing):
         fail = said_by_codex(answer(FAIL, bad))
         for what, text, end, reason, alarm in (
                 ("nothing", "", {}, "not an answer", False), ("a text", "It is fine.", {}, "not an answer", False), ("words in the place of the form", said_by_codex("It is fine: PASS"), {}, "no answer that can be read", False), ("cut off", good[:-40], {}, "not an answer", False), ("the answer is cut off", said_by_codex(json.dumps(answer())[:-9]), {}, "no answer that can be read", False),
-                ("of another commit", said_by_codex(answer(head="b" * 40)), {}, "of another commit", False), ("a pass with something to settle", said_by_codex(answer(PASS, bad)), {}, "contradicts itself", True), ("a failure of nothing", said_by_codex(answer(FAIL)), {}, "contradicts itself", True), ("it cannot tell", said_by_codex(answer(UNKNOWN)), {}, "cannot tell", False),
+                ("of another commit", said_by_codex(answer(receipt="0" * 16)), {}, "of something else", False), ("a pass with something to settle", said_by_codex(answer(PASS, bad)), {}, "contradicts itself", True), ("a failure of nothing", said_by_codex(answer(FAIL)), {}, "contradicts itself", True), ("it cannot tell", said_by_codex(answer(UNKNOWN)), {}, "cannot tell", False),
                 ("a failure in another form", said_by_codex({**answer(FAIL, bad), "note": 1}), {}, "not in the form", True), ("a file that is not there", said_by_codex(answer(FAIL, finding("high", "code/none.txt"))), {}, "names a file", True), ("it used a tool", said_by_codex(answer(), {"type": "command_execution"}), {}, "something else than answer", False),
                 ("its turn failed", codex([{"type": "turn.started"}, {"type": "turn.failed"}]), {}, "says that it failed", False), ("two turns", good + said_by_codex(answer()), {}, "not an answer", False), ("it ends with an error", good, {"exit": 3}, "ended with an error", False), ("the same, and a failure", fail, {"exit": 3}, "ended with an error", True), ("a signal", good, {"exit": -9}, "ended with an error", False),
                 *((f"{why}{' and a failure' * wrong}", x, {"why": why, "exit": None}, said, wrong) for why, (_, said) in attempts._ENDS.items() for x, wrong in ((good, False), (fail, True)))):
             with self.subTest(what):
                 said = None
                 with contextlib.suppress(LookupError, TypeError, ValueError):
-                    said = providers.reviewed("codex", text, {"head": HEAD, "names": NAMES})
+                    said = providers.reviewed("codex", text.encode(), {"receipt": RECEIPT, "names": NAMES})
                 got, found = review._judged({"provider": "codex", "tokens": None, "cents": None}, {"why": "exited", "gone": 1, "exit": 0, "duration_ms": 5, "stopped": 0, "printed": {"out": 1, "err": 0}, "said": said, **end})
                 self.assertIn(reason, got["reason"])
                 self.assertIn(got["reason"], review.REASONS)
                 self.assertEqual((got["alarm"], review._status({**got, "found": opinions.count(found)})), (alarm, "inconclusive"))
         self.assertEqual(review._judged({"provider": "codex"}, None)[0]["reason"], verification.GONE)
-        for said in ({"opinion": {}}, {"outcome": "done"}, [], "x", {**providers.reviewed("codex", good, {"head": HEAD, "names": NAMES}), "outcome": SECRET}):  # nor is something that only looks like it
+        for said in ({"opinion": {}}, {"outcome": "done"}, [], "x", {**providers.reviewed("codex", good.encode(), {"receipt": RECEIPT, "names": NAMES}), "outcome": SECRET}):  # nor is something that only looks like it
             self.assertEqual(review._judged({"provider": "codex", "tokens": None, "cents": None}, {"why": "exited", "exit": 0, "duration_ms": 5, "stopped": 0, "printed": {}, "said": said})[0]["reason"], review.NO_ANSWER)
 
     def test_sessions(self):
         """A few of them as they happen."""
         def slow(head):
-            self.answers(answer(FAIL, finding("high"), head=head), after="sleep 30")
+            self.answers(answer(FAIL, finding("high")), after="sleep 30")
             self.enterContext(unittest.mock.patch.object(attempts, "left", lambda *_: {"timeout_s": 2, "tokens": None, "cents": None}))
         self.enterContext(unittest.mock.patch.object(attempts, "BYTES", 100_000))
-        for what, (prepare, reason, alarm) in {"it prints too much": (lambda head: self.answers(answer(head=head), "head -c 200000 /dev/zero"), "it printed too much", False), "it leaves a file": (lambda head: self.answers(answer(head=head), "echo x > left"), "something else than answer", False),
+        for what, (prepare, reason, alarm) in {"it prints too much": (lambda head: self.answers(answer(), "head -c 200000 /dev/zero"), "it printed too much", False), "it says that something is wrong, and prints too much": (lambda head: self.answers(answer(FAIL, finding("high")), after="head -c 200000 /dev/zero"), "it printed too much", True),
+                                               "it does not read to the end": (lambda head: (self.prints(said_by_codex(answer())), (self.tmp / "bin" / "reviewer").write_text(REVIEWER.replace('cat > "$HOME/stdin"', 'head -c 300 > "$HOME/stdin"'))), "something else", False), "it leaves a file": (lambda head: self.answers(answer(), "echo x > left"), "something else than answer", False),
                                                "a failure, and it does not end": (slow, "its time was over", True)}.items():
             with self.subTest(what), self.verified() as (h, run_id, _, head):
                 prepare(head)
@@ -599,6 +630,7 @@ class Results(Reviewing):
                 self.assertNotIn("REVIEWED", self.kinds(h, run_id))
                 self.nothing_left(run_id)
                 h.release(run_id, "abandoned")
+            (self.tmp / "bin" / "reviewer").write_text(REVIEWER)
             self.wrong = {"web": {"ticket": policy.digest(["another", what])}}
 
 
@@ -608,9 +640,9 @@ class Again(Reviewing):
     def test_a_failure_stays_one(self):
         """Also for another reviewer, another program and another configuration of the host: it is the same work."""
         with self.verified() as (h, run_id, _, head):
-            self.answers(answer(FAIL, finding("high"), head=head))
+            self.answers(answer(FAIL, finding("high")))
             self.review(h, run_id)
-            self.answers(answer(head=head))
+            self.answers(answer())
             its = self.reviewers["codex"]
             for what, host in (("the same", {"codex": its}), ("another environment", {"codex": its._replace(env={**its.env, "X": "1"})}), ("none", {})):
                 with self.subTest(what):
@@ -621,9 +653,24 @@ class Again(Reviewing):
                             self.review(h, run_id, 2)
             self.assertEqual(len(review.of(h.store.db, run_id)), 1)
 
+    def test_a_failure_goes_along_to_another_run(self):
+        """To abandon a run and to claim the same again makes nothing undone, for as long as the approval is the same."""
+        with self.verified() as (h, run_id, where, head):
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            h.release(run_id, "abandoned")
+        self.answers(answer())
+        with self.working() as (h, again, there):
+            self.implement(h, again, f"git fetch -q '{where}' {head}; git reset -q --hard {head}")
+            self.verify(h, again)
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=there), head)
+            self.assertEqual(self.step(h, again), {"phase": "VERIFYING", "next": "person"})
+            with self.assertRaisesRegex(registry.Conflict, "is person"):
+                self.review(h, again)
+
     def test_other_work_is_another_question(self):
         with self.verified() as (h, run_id, where, head):
-            self.answers(answer(FAIL, finding("high"), head=head))
+            self.answers(answer(FAIL, finding("high")))
             self.review(h, run_id)
             (where / "code/a.txt").write_text("by hand\n")
             self.assertEqual(self.step(h, run_id), {"phase": "IMPLEMENTING", "next": "implement"})
@@ -631,7 +678,7 @@ class Again(Reviewing):
             self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
             self.verify(h, run_id, 2)
             self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "review"})
-            self.answers(answer(head=self.git("rev-parse", "HEAD", cwd=where)))
+            self.answers(answer())
             self.assertEqual(self.ended(self.review(h, run_id, 2))[0], "pass")
             self.assertEqual(self.kinds(h, run_id), ["IMPLEMENTED", "VERIFIED", "IMPLEMENTED", "VERIFIED", "REVIEWED"])
 
@@ -643,7 +690,7 @@ class Again(Reviewing):
             self.review(h, run_id, 2)
             self.assertEqual(self.phases(run_id)[-1], ("REVIEWING", "REVIEWING", "review 2 began"))
             self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
-            self.answers(answer(head=head))
+            self.answers(answer())
             with self.assertRaisesRegex(registry.Conflict, "is person"):
                 self.review(h, run_id, 3)
 
@@ -651,7 +698,7 @@ class Again(Reviewing):
         with self.verified() as (h, run_id, _, head):
             self.answers("x")
             self.review(h, run_id)
-            self.answers(answer(head=head))
+            self.answers(answer())
             self.assertEqual(self.ended(self.review(h, run_id, 2))[0], "pass")
             self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
 
@@ -665,7 +712,7 @@ class Budget(Reviewing):
     def test_more_than_it_was_allowed(self):
         for verdict, *its in ((PASS,), (FAIL, finding("high"))):
             with self.subTest(verdict), self.verified(attempt={"tokens": 100}) as (h, run_id, _, head):
-                self.answers(answer(verdict, *its, head=head))
+                self.answers(answer(verdict, *its))
                 r = self.review(h, run_id)
                 self.assertEqual((self.ended(r)[:2], r["end"]["over"], r["tokens"]), (("inconclusive", "it used more than it was allowed"), ["tokens"], 100))
                 self.assertEqual(self.next(h, run_id)["next"], "person" if its else "review")  # a failure that costs too much is not thrown away with it
@@ -674,7 +721,7 @@ class Budget(Reviewing):
 
     def test_it_does_not_say_what_it_used(self):
         with self.verified(attempt={"tokens": 1000}) as (h, run_id, _, head):
-            self.answers(answer(head=head), usage={})
+            self.answers(answer(), usage={})
             self.assertEqual(self.ended(self.review(h, run_id))[:2], ("inconclusive", review.SILENT))
 
     def test_nothing_is_left(self):
@@ -685,12 +732,24 @@ class Budget(Reviewing):
             self.answers("x", usage={"input_tokens": 30, "output_tokens": 10})
             self.assertEqual(self.review(h, run_id, 2)["tokens"], 40)
             self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
-            with self.assertRaisesRegex(registry.Conflict, "is person"):
+            with self.assertRaises(attempts.Exhausted):
                 self.review(h, run_id, 3)
+
+    def test_nothing_is_left_for_other_work(self):
+        with self.verified(run={"tokens": 100}) as (h, run_id, where, _):
+            self.answers(answer())
+            self.review(h, run_id)
+            (where / "code/a.txt").write_text("by hand\n")
+            self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
+            self.verify(h, run_id, 2)
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "person"})
+            with self.assertRaises(attempts.Exhausted):
+                self.review(h, run_id, 2)
 
     def test_what_the_provider_does_not_report(self):
         with self.verified(attempt={"cents": 10}) as (h, run_id, _, _):
-            with self.assertRaisesRegex(registry.RegistryError, "does not say how many it uses"):
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "person"})
+            with self.assertRaisesRegex(attempts.Unmeasured, "does not say how many it uses"):
                 self.review(h, run_id)
 
 
@@ -733,6 +792,19 @@ class Stale(Reviewing):
             self.verify(h, run_id, 2)
             self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "review"})
 
+    def test_the_verification_that_holds_and_not_the_last_one(self):
+        """Another one was made since, of something else. What is there now is what the first one was of."""
+        with self.verified() as (h, run_id, _, _):
+            first = self.host
+            self.host = first._replace(env={**first.env, "X": "1"})
+            self.verify(h, run_id, 2)
+            self.host = first
+            r = self.review(h, run_id)
+            self.assertEqual((self.ended(r)[0], r["manifest"]["verification"]["number"]), ("pass", 1))
+            self.assertEqual(self.step(h, run_id), {"phase": "REVIEWING", "next": "person"})
+            self.host = first._replace(env={**first.env, "X": "1"})
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "review"})  # and that review is none of the other one
+
     def test_everything_else_that_it_depends_on(self):
         self.given = {"skills": skills.shipped(V, cli.SKILLS)}
         with self.reviewed() as (h, run_id, _, _):
@@ -769,7 +841,7 @@ class Stale(Reviewing):
         for verdict, *its in ((PASS,), (FAIL, finding("high"))):
             for what, change in (("the work", lambda where: f"echo x > '{where}/code/a.txt'"), ("the evidence of the verification", lambda where: f"rm '{self.db.parent}'/artifacts/*/*/evidence/*")):
                 with self.subTest(verdict, change=what), self.verified() as (h, run_id, where, head):
-                    self.answers(answer(verdict, *its, head=head), change(where))
+                    self.answers(answer(verdict, *its), change(where))
                     r = self.review(h, run_id)
                     self.assertEqual(self.ended(r)[:2], ("fail", "") if its else ("inconclusive", verification.MOVED))
                     self.assertNotIn("REVIEWED", self.kinds(h, run_id))
@@ -812,7 +884,7 @@ class Interrupted(Reviewing):
             try:
                 with self.verified() as (h, run_id, _, head):
                     os.write(write, run_id.encode())
-                    self.answers(answer(verdict, *its, head=head))
+                    self.answers(answer(verdict, *its))
                     moment(lambda: os.kill(os.getpid(), signal.SIGKILL))
                     self.review(h, run_id)
             finally:
@@ -837,6 +909,21 @@ class Interrupted(Reviewing):
                     self.assertEqual([p.name for p in self.artifacts(run_id).glob("review-*.end")], [])
                     h.release(run_id, "abandoned")
                 self.wrong = {"web": {"ticket": policy.digest(["another", verdict])}}
+
+    def test_while_the_change_is_made(self):
+        """There is no review yet, and a copy of the repository."""
+        real = worktrees._fetched
+
+        def later(die):
+            def fetched(h, where, new, commits, env):
+                return real(h, where, new, commits, env) if len(commits) == 1 else die()
+            unittest.mock.patch.object(worktrees, "_fetched", fetched).start()
+        run_id = self.killed(later, PASS)
+        self.assertEqual(len([p for p in self.place(run_id).parent.iterdir() if ".verifying-" in p.name]), 1)
+        self.reconcile()
+        with self.at("web") as h:
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "review"})
+            self.nothing_left(run_id)
 
     def test_after_the_transaction(self):
         def forgetting(die):
@@ -926,7 +1013,7 @@ class Projects(Reviewing):
             with self.implemented(check(), alias=alias) as (h, run_id, where):
                 before = {a: self.everything(a) for a in seen}
                 self.verify(h, run_id)
-                self.answers(answer(verdict, *its, head=self.git("rev-parse", "HEAD", cwd=where)))
+                self.answers(answer(verdict, *its))
                 r = self.review(h, run_id)
                 self.assertEqual({a: self.everything(a) for a in seen}, before)
                 self.assertEqual((r["manifest"]["project_id"], len(review.of(h.store.db, run_id))), (self.ids[alias], 1))

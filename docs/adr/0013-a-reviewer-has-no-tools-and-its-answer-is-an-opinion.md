@@ -19,7 +19,7 @@ A run says `review` after a verification that holds, and nothing could. §11 nam
 1. **A reviewer has no tools.** It gets one text that the core makes, in an empty directory, and answers. So there is nothing that it could edit or run, and what it was given is known to the byte.
 2. **It is asked only after a verification that holds**, and reads its result. No opinion changes it. A review passes only while that verification holds.
 3. **Its answer has a closed form**, and amounts to one of three words. What is not in the form, not whole, of something else, contradictory or over a limit is `UNKNOWN`.
-4. **A failure is of the work.** It is not asked again until it passes, for this commit under this approval, whoever would be asked. The same if an answer that counts for nothing says that something is wrong: that is for a person.
+4. **A failure is of the work.** It is not asked again until it passes, for this commit under this approval, whoever would be asked and in whichever run. The same if an answer that counts for nothing says that something is wrong: that is for a person.
 5. **The findings are kept**, bounded and in their form, in the private evidence of the run. Everywhere else there are counts, known words and digests.
 6. **The reviewer is another provider than the one that implemented**, by the configuration and by the attempts of the run.
 7. **Shadow mode.** A review starts nothing and authorizes nothing. After it comes a person, also after a pass.
@@ -27,7 +27,7 @@ A run says `review` after a verification that holds, and nothing could. §11 nam
 ## Consequences
 
 - The reviewer sees the change with 20 lines around each part, and no other file. That is less than a person has. It can be given more later, by the core and as text.
-- A change of more than 1 MiB is not reviewed.
+- A change of more than 1 MiB is not reviewed, and neither is one with a file that is no text, for example a picture. A person looks at those. For some projects that is every second change, and showing pictures needs a decision of its own (#80).
 - An older dashboard shows the events of a review as damaged: it does not know their contracts. `schemas/v1` does not change: it has had the phase, the classification, the gate and both types of event since A2.
 - The database gets two tables. A new revision of the spec ends every approval that names the one before. There are none.
 - The options that take the tools away were read and not tried. The first host has to prove them, and #47 has to enforce them.

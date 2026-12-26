@@ -38,18 +38,19 @@ One text on its standard input, and nothing else. The core makes it, and the sam
 5. the change between the base commit and the head, with 20 lines around each part. git makes it in a repository of the core, so nothing that a worker wrote in its `.git` or in `.gitattributes` hides a part of it.
 
 - **Each line of the ticket and of the change is behind a mark** (`| `), so none of them can end its part or pass for an instruction of Greenlight. A character that is not shown is written out as `\u{202e}`.
-- **A change is never cut.** If all of it together is more than 1 MiB, nobody is asked, and a person has to look.
-- What is not in the change is not there: the reviewer does not see a file that nobody changed, and of a binary file it sees only that it changed.
+- **A change is never cut, and nothing in it is passed over.** Nobody is asked, and a person has to look, if all of it together is more than 1 MiB, if the files that are different have more than 32 MiB (git holds them in memory to compare them), or if a part of it cannot be shown: a file that git takes for no text, such as a picture, or a submodule.
+- What is not in the change is not there: the reviewer does not see a file that nobody changed.
 
 ## The answer
 
 ```json
-{"schema_version": 1, "head_sha": "<the commit>", "verdict": "FAIL", "findings": [
+{"schema_version": 1, "receipt": "<from the last line of the question>", "verdict": "FAIL", "findings": [
   {"severity": "high", "title": "…", "file": "src/list.ts", "line": 12, "scenario": "…", "recommendation": "…"}]}
 ```
 
 | Field | What it is |
 |---|---|
+| `receipt` | 16 characters that only the last line of the question has. They are the beginning of the digest of all that comes before it, so an answer with them is to exactly this question, by somebody who had all of it |
 | `verdict` | `PASS`: nothing has to be settled before a merge. `FAIL`: something has to be. `UNKNOWN`: it cannot tell |
 | `findings` | up to 50, also with `PASS` |
 | `severity` | `critical` and `high` have to be settled before a merge, `medium` and `low` do not |
@@ -64,13 +65,13 @@ It is closed: a key more or less, another word or a longer text, and it is no an
 |---|---|
 | `PASS` without anything to settle, within all limits, and all that it depends on is still the same | `pass` |
 | `FAIL` with something to settle, within all limits | `fail` |
-| everything else: no answer, one that is cut off, in another form, of another commit or about a file that is not there; one that contradicts itself; `UNKNOWN`; a session that was ended, or ended with an error; more used than allowed, or a budget and no word of what was used; a tool that was used | `inconclusive`, which is `UNKNOWN` |
+| everything else: no answer, one that is cut off, in another form, without the right receipt or about a file that is not there; one that contradicts itself; `UNKNOWN`; a session that was ended, or ended with an error; more used than allowed, or a budget and no word of what was used; a tool that was used | `inconclusive`, which is `UNKNOWN` |
 
-**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again.
+**That something is wrong is not lost.** If anything in an answer says so, a verdict `FAIL` or a finding that has to be settled, a person looks, also if the answer counts for nothing for one of the reasons above. It is not asked again. It is heard in everything that the session printed, also in an earlier message, in one of a session that failed, and in what came before the limit for what may be printed.
 
 ## After the verification, and never in its place
 
-- A review begins only if `resume` says `review`: the verification of exactly this commit passed, and its manifest and evidence hold now. That is looked at again right before the session, after it, and in the transaction that writes down a pass.
+- A review begins only if `resume` says `review`: a verification of exactly this commit passed, and its manifest and evidence hold now. That one is reviewed, which need not be the last one that was made. That is looked at again right before the session, after it, and in the transaction that writes down a pass.
 - **It reads the verification and changes nothing in it.** No verdict changes a result, a criterion or a checkpoint of it. A verification that did not pass is not reviewed, so no opinion can stand in for it.
 - If the verification does not hold any more, neither does the review.
 
@@ -114,12 +115,13 @@ Its raw answer, its thoughts and the text that it was given are not kept. The su
 | it passed, and holds | `REVIEWING` | `person`: there is no step after it yet |
 | something has to be settled | `REVIEWING` | `person` |
 | it gave no answer, and nothing in it says that something is wrong | `REVIEWING` | `review` again, up to `limits.max_attempts` times for this work, and then `person` |
-| the change is too large, or the budget is used up | `REVIEWING` | `person` |
+| the change is too large or cannot be shown | `REVIEWING` | `person` |
+| the budget is used up, or is of something that the provider does not report | as it is | `person` |
 | it does not hold any more: its evidence, the reviewer, the skills or the rules are not what they were | `VERIFYING` | `review`, as often in all as said above |
 | the verification does not hold any more | `IMPLEMENTED` | `verify` |
 | the work was changed | `IMPLEMENTING` | `implement` |
 
-**A failure is of the work, and not of the reviewer.** It stays one for this commit under this approval, also for another program, another environment or no reviewer at all. Another commit is another question.
+**A failure is of the work, and not of the reviewer.** It stays one for this commit under this approval, also for another program, another environment or no reviewer at all, and in another run that brings the same commit. Another commit is another question.
 
 ## Budget
 
@@ -127,8 +129,8 @@ Its raw answer, its thoughts and the text that it was given are not kept. The su
 
 ## Interruptions
 
-The supervisor sees the end of the session and writes it down, also if Greenlight is gone. Whoever goes on reads that: **what said that something is wrong is recorded as that.** A pass is not: nobody looked whether everything was still the same, so it is asked again. So there is no moment in which a failure can be lost, but for a disk that cannot be written.
-Until it is proved, or confirmed by a person, that nothing is left of the session, the repository stays taken, and a run is not closed while a review has no end.
+The supervisor sees the end of the session and writes it down, also if Greenlight is gone. Whoever goes on reads that: **what said that something is wrong is recorded as that.** A pass is not: nobody looked whether everything was still the same, so it is asked again. So a failure is not lost with whoever asked. It would take a disk that cannot be written, or a supervisor that is killed too.
+Until it is proved, or confirmed by a person, that nothing is left of the session, the repository stays taken, its directory is not deleted, and a run is not closed while a review has no end.
 
 ## For the Eval Engine (phase D)
 

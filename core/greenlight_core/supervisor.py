@@ -332,7 +332,7 @@ def _said(job, text) -> dict | None:
     """What the answer says, as numbers and known words, or None if it is no answer."""
     if job["reads"]:
         with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
-            return providers.reviewed(job["reads"], text.decode(), job["review"]) if "review" in job else providers.ADAPTERS[job["reads"]].read(text.decode())._asdict()
+            return providers.reviewed(job["reads"], bytes(text), job["review"]) if "review" in job else providers.ADAPTERS[job["reads"]].read(text.decode())._asdict()
     return None
 
 
@@ -415,7 +415,8 @@ def supervise(job):
                     del prints[fd]
                 elif len(part) > room:
                     over = news = True
-                    answer.clear()
+                    if "review" not in job:  # what a reviewer said is wrong is heard also in a part of it
+                        answer.clear()
                     break
                 elif fd == out:
                     answer += part

@@ -43,7 +43,7 @@ Each has its `checkpoint.written` event, as §9.2 wants, among the other events 
 
 The project, the ticket and the digest of its text, the run, the number of the attempt, the digests of the configuration and of the policy, the commits, the worktree, the criteria of the ticket that are pending (all of them, but in a `VERIFIED` and a `REVIEWED` one), the gates (`not_run`, but for the verification in a `VERIFIED` one, and that and the review in a `REVIEWED` one), how each attempt ended, what the last one used, and who had the lease.
 
-**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were found for the last attempt (for the claim, if there is none) are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
+**The approvals are next to it.** The contract has no field for them, so the approval of the project, the approval of the ticket and the commit of the ledger where both were found for the last attempt (for the claim, if there is none, and for its own review in a `REVIEWED` one) are columns of the same row. They have to be the ones of the claim. So is a **fingerprint** of the worktree, with what the contract has no field for either: whether the branch of the run is checked out, and which new files can be executed. A name that somebody gave to a branch is not repeated.
 
 What is not committed is there as counts and two digests:
 

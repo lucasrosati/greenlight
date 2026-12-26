@@ -38,6 +38,10 @@ class Exhausted(registry.RegistryError):
     """The attempts, or the budget, that the configuration allows are used up."""
 
 
+class Unmeasured(registry.RegistryError):
+    """The configuration has a budget of something that the provider does not report."""
+
+
 # ------------------------------------------------------------------------------------------ the ledger
 def _made(conn, where, *args) -> list[dict]:
     """Attempts, oldest first, each with its `end` or None. Only if those of each run tell one story."""
@@ -84,7 +88,7 @@ def left(limits, provider, run_id, made) -> dict:
         before = [a for a in made if a["provider"] == provider and scope != "attempt" and (scope == "ticket" or a["run_id"] == run_id)]
         for measure, most in amounts.items():
             if measure not in providers.ADAPTERS[provider].reports:
-                raise registry.RegistryError(f"the configuration has a budget of {measure} for {provider}, which does not say how many it uses: the budget could not be kept")
+                raise Unmeasured(f"the configuration has a budget of {measure} for {provider}, which does not say how many it uses: the budget could not be kept")
             used = [_used(a, measure) for a in before]
             if None in used:
                 raise Exhausted(f"what an earlier attempt used is not known, so nothing says that the budget of the {scope} has {measure} left")

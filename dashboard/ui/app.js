@@ -293,7 +293,7 @@ const results = (all) => h("ul", { class: "list" }, all.map(([name, result, why]
 function phases(r) {
   const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "REVIEWING"], n = at.indexOf(r.phase), reached = new Set(r.events.map((e) => e.event?.type === "phase.transition" && e.event.payload.to));
   return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(i === n && r.phase !== "IMPLEMENTED" ? "on" : n < 0 ? (reached.has(p) ? "done" : "off") : i <= n ? "done" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
-    h("p", { class: "muted" }, "Review, pull request and merge are not built yet. “Implemented” is not “verified”, and “verifying” does not say with what result: that is below."));
+    h("p", { class: "muted" }, "Pull request and merge are not built yet. “Implemented” is not “verified”, and neither “verifying” nor “reviewing” says with what result: that is below. No step of these authorizes a merge."));
 }
 
 function meter(b) {
