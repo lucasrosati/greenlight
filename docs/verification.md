@@ -81,7 +81,7 @@ Upper and lower case are the same in these words, and not in the names of elemen
 
 A picture has its parts in their order, each with its checksum, and all of its lines. That every program can show it is not proved. An interlaced one is not taken.
 
-**That there are pictures of before and after shows no criterion.** What is on them is for a person to look at, or for a reviewer (C3).
+**That there are pictures of before and after shows no criterion.** What is on them is for a person to look at, and not for a [reviewer](review.md), who is not given any.
 
 ## The matrix
 
@@ -112,7 +112,7 @@ The ticket says it, in its section `Verification`, with one line for each criter
 
 - **An Issue names checks and brings none.** What `unit` runs is in the configuration, which is approved with the project.
 - `none` is an answer too: no check shows this, and somebody has to look. The criterion is `UNKNOWN`, so no verification of that ticket passes, and nothing says `VERIFIED` of it.
-- **No opinion of a model closes that**, by decision of the owner. The reviewer (C3) can say what it thinks of an `UNKNOWN`, in its own gate. Here it stays `UNKNOWN`.
+- **No opinion of a model closes that**, by decision of the owner. The [reviewer](review.md) is not even asked before a verification passed.
 - A run that was claimed before tickets said this has no mapping, and all of its criteria are `UNKNOWN`.
 - **That a check shows a criterion is what the approver says.** Greenlight does not compare the two texts, and does not know which test inside of a check is about it.
 
@@ -178,7 +178,7 @@ The result names whose it is, so the evidence of another verification, run or pr
 | | Phase | `next` |
 |---|---|---|
 | no verification of exactly this yet | `IMPLEMENTED` | `verify` |
-| it passed, and holds | `VERIFYING` | `review`, which is C3 and does not exist |
+| it passed, and holds | `VERIFYING` | `review` ([review.md](review.md)) |
 | it failed | `VERIFYING` | `person` |
 | it gave no answer, or something was skipped | `VERIFYING` | `verify` again, up to `limits.max_attempts` times in all, and then `person` |
 | it was a diagnosis | `IMPLEMENTED` | `person` |
@@ -204,9 +204,9 @@ If something that it depends on is changed while it runs, what passed is `inconc
 
 It gives nothing today. A check is what a worker wrote, under the account of whoever runs Greenlight, who can write the ledger, read their own files and use their credentials. Until that code runs apart from both, and that is proved ([ADR-0009](adr/0009-controller-and-workers-are-separate-identities.md), #47), nothing starts. #41 and #44 stand before that too.
 
-## For the Eval Engine (phase D), and the reviewer (C3)
+## For the Eval Engine (phase D), and the reviewer
 
-Both come after a verification, and never in its place. What they can go by:
+Both come after a verification, and never in its place. The reviewer is built ([review.md](review.md)). What they can go by:
 
 | | |
 |---|---|

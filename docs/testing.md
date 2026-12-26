@@ -203,17 +203,17 @@ dashboard
 
 ### The groups
 
-A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of four complete runs of 25 and 26 December: two of #66, one of #67 and one of `main` after #66. There are five groups since #69: with four, a group passed two thirds of its limit on a slow machine, and they were even, so that moving files did not help any more.
+A group is a list of files, `modules`, in the workflow. There is one list for both systems. The groups are made for macOS, which takes about three times as long. The times are of the tests alone: for each file the median of three runs of 26 December, of #76, of `main` after it and of #82 (`test_review` was only in the last one). The groups were divided anew for that file in #81. There are five groups since #69: with four, a group passed two thirds of its limit on a slow machine, and they were even, so that moving files did not help any more.
 
 | Group | Files in `tests/core/` | macOS |
 |---|---|---|
-| 1 | `test_providers` (338 s), `test_worktrees` (53), `test_executables` (45), `test_lifecycle` (8), `test_paths` (1) | about 445 s |
-| 2 | `test_checkpoints` (250 s), `test_dashboard` (78), `test_integrity` (65), `test_registry_cli` (34), `test_groups` (16), `test_schema` (1) | about 445 s |
-| 3 | `test_verification` (327 s), `test_isolation` (94), `test_skills` (22) | about 442 s |
-| 4 | `test_onboarding` (224 s), `test_policy_verification` (87), `test_leases` (64), `test_config_cli` (64) | about 440 s |
-| 5 | `test_journal` (125 s), `test_approval_model` (118), `test_tickets` (89), `test_doctor` (63), `test_bootstrap_cli` (42), `test_canon`, `test_discover`, `test_policy` (5 together) | about 442 s |
+| 1 | `test_providers` (319 s), `test_isolation` (92), `test_config_cli` (65), `test_executables` (42) | about 519 s |
+| 2 | `test_verification` (326 s), `test_policy_verification` (78), `test_doctor` (60), `test_integrity` (54), `test_discover`, `test_schema` (2 together) | about 519 s |
+| 3 | `test_review` (387 s), `test_dashboard` (92), `test_bootstrap_cli` (33), `test_lifecycle` (7) | about 519 s |
+| 4 | `test_onboarding` (254 s), `test_journal` (124), `test_leases` (72), `test_worktrees` (45), `test_skills` (23), `test_paths` (2) | about 519 s |
+| 5 | `test_checkpoints` (270 s), `test_approval_model` (102), `test_tickets` (89), `test_registry_cli` (35), `test_groups` (19), `test_canon`, `test_policy` (4 together) | about 519 s |
 
-The same tree can take a third longer from one run to the next, because the machines differ: in those four runs a group of the four before took between 425 and 634 s of tests, of 900 for the whole job.
+The same tree can take a third longer from one run to the next, because the machines differ: in those runs a whole job took between 423 and 620 s, of 900.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),
@@ -222,7 +222,7 @@ The same tree can take a third longer from one run to the next, because the mach
 - **Every `def test…` in the files of a group has to run, once.** `tests/ci/run_core_group.py` runs a group, and compares what is written with what began. unittest says nothing about a copy whose name was not changed, a class that is no test case, or a test that runs again in another class or file.
   A test that is deleted, or gets a name that does not begin with `test`, is not noticed: whoever reviews the change sees it.
 - **A skipped test fails its group,** because unittest counts it as passed. A few have nothing to test on one of the systems. Those are named in `run_core_group.py`, and none is there for both systems. The same for a test that is expected to fail, or that ends the program, also with 0.
-- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_providers` alone takes more than two thirds of its group. A new group is two new checks, and has to be required too.
+- When a group takes more than two thirds of its limit, move files between groups, or add a group. A file cannot be divided: `test_review` alone takes about three quarters of its group. A new group is two new checks, and has to be required too.
 - GitHub runs at most [five macOS jobs](https://docs.github.com/en/actions/reference/limits) of an account at the same time, whatever the repository, and one run of CI has six since there are five groups. When all five machines are taken, the next job waits until one is free. With one run that is one job, and with two runs at once it is more. The jobs on Ubuntu do not wait for that, and the wait does not count in the limit of a job.
 - No job has more than a read-only token, none leaves it in the checkout, and the only action that is used is `actions/checkout`, by its commit. `test_groups.py` says so if that changes.
 

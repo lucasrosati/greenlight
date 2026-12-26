@@ -332,12 +332,12 @@ def _said(job, text) -> dict | None:
     """What the answer says, as numbers and known words, or None if it is no answer."""
     if job["reads"]:
         with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):
-            return providers.ADAPTERS[job["reads"]].read(text.decode())._asdict()
+            return providers.reviewed(job["reads"], bytes(text), job["review"]) if "review" in job else providers.ADAPTERS[job["reads"]].read(text.decode())._asdict()
     return None
 
 
 def supervise(job):
-    """`job`: files, mark, argv, env, prompt, `where`, the descriptor of its directory, `lock`, the one of the lease, `reads`, whose answer it is, and the limits: timeout_s, the grace and
+    """`job`: files, mark, argv, env, prompt, `where`, the descriptor of its directory, `lock`, the one of the lease, `reads`, whose answer it is, `review`, what it was asked about if it is one of a reviewer, and the limits: timeout_s, the grace and
     the patience, the most bytes it may print and have in one file, how many have to stay free on the disk, and how many may go meanwhile.
 
     Standard input stays open for as long as Greenlight is there.
@@ -415,7 +415,10 @@ def supervise(job):
                     del prints[fd]
                 elif len(part) > room:
                     over = news = True
-                    answer.clear()
+                    if "review" not in job:
+                        answer.clear()
+                    elif fd == out:  # what a reviewer said is wrong is heard also in a part of it
+                        answer += part[:room]
                     break
                 elif fd == out:
                     answer += part

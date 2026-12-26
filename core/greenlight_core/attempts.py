@@ -38,6 +38,10 @@ class Exhausted(registry.RegistryError):
     """The attempts, or the budget, that the configuration allows are used up."""
 
 
+class Unmeasured(registry.RegistryError):
+    """The configuration has a budget of something that the provider does not report."""
+
+
 # ------------------------------------------------------------------------------------------ the ledger
 def _made(conn, where, *args) -> list[dict]:
     """Attempts, oldest first, each with its `end` or None. Only if those of each run tell one story."""
@@ -74,12 +78,17 @@ def _allowed(limits, provider, run_id, made) -> dict:
     """What the next attempt may use, after those that were `made` under this approval of the ticket."""
     if len(made) >= limits["max_attempts"]:
         raise Exhausted(f"{len(made)} attempts were made under this approval of the ticket, and {limits['max_attempts']} are allowed")
+    return left(limits, provider, run_id, made)
+
+
+def left(limits, provider, run_id, made) -> dict:
+    """What the next session of a provider may use, after those that were `made` under this approval of the ticket: attempts, or reviews."""
     out = {"timeout_s": limits["task_timeout_s"], "tokens": None, "cents": None}
     for scope, amounts in limits.get("budget", {}).get(provider, {}).items():
         before = [a for a in made if a["provider"] == provider and scope != "attempt" and (scope == "ticket" or a["run_id"] == run_id)]
         for measure, most in amounts.items():
             if measure not in providers.ADAPTERS[provider].reports:
-                raise registry.RegistryError(f"the configuration has a budget of {measure} for {provider}, which does not say how many it uses: the budget could not be kept")
+                raise Unmeasured(f"the configuration has a budget of {measure} for {provider}, which does not say how many it uses: the budget could not be kept")
             used = [_used(a, measure) for a in before]
             if None in used:
                 raise Exhausted(f"what an earlier attempt used is not known, so nothing says that the budget of the {scope} has {measure} left")
@@ -160,8 +169,9 @@ def attempt(h, run_id, number, prompt, env) -> tuple[str, dict]:
     """
     run, prompt_hash = h.run(run_id), "sha256:" + hashlib.sha256(prompt.encode()).hexdigest()
     settle(h, run_id, env)
-    from . import verification
+    from . import review, verification
     verification.settle(h, run_id)
+    review.settle(h, run_id)
     made = of(h.store.db, run_id)
     if 0 < number <= len(made):
         if made[number - 1]["prompt_hash"] != prompt_hash:
@@ -216,7 +226,7 @@ def _session(h, run, number, prompt, prompt_hash, env) -> dict:
             _as_claimed(h, run)
             h.store.db.execute("INSERT INTO attempts VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (run_id, number, h.project_id, provider, prompt_hash, commit, *limits.values(), ids.now()))
             last = journal.phase_of(h.store.db, run_id)
-            if last in ("IMPLEMENTED", "VERIFYING"):  # _not_again() saw that its work was changed, and nobody had asked what comes next
+            if last in ("IMPLEMENTED", "VERIFYING", "REVIEWING"):  # _not_again() saw that its work was changed, and nobody had asked what comes next
                 journal.moved(h.store, run, "IMPLEMENTING", journal.CHANGED)
             elif last == "CLAIMED":  # its worktree is open here, and the event that said so is damaged
                 journal.moved(h.store, run, "IMPLEMENTING", "its worktree is ready")

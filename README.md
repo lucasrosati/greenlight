@@ -225,6 +225,7 @@ as notes. Deciding to release stays a human command; only the publishing is auto
 - [docs/providers.md](docs/providers.md) — Providers and attempts (B3): how Claude Code and Codex are started, their limits, what is recorded, and what keeps a run exclusive. No provider can be started yet.
 - [docs/checkpoints.md](docs/checkpoints.md) — Checkpoints and how a run goes on (B4): what is written down when an implementation ends, is interrupted or blocked, and the one step that comes next. No command uses it yet.
 - [docs/verification.md](docs/verification.md) — Verification (C2): whether a commit does what its ticket asks for, by commands that a person approved, with evidence that is checked again each time. In shadow mode, and no host can run any yet.
+- [docs/review.md](docs/review.md) — Review (C3): what a model that did not write a verified commit finds in it. It has no tools, its answer has a fixed form, and it changes no verification. In shadow mode, and no host has a reviewer yet.
 - [docs/dashboard.md](docs/dashboard.md) — the Control Center (B5): `bin/greenlight dashboard start`, a read-only page on this computer with projects, runs, events and usage, and how to see it with synthetic data
 - [docs/journal.md](docs/journal.md) — the Event Journal (B5): what the core writes down, and what it never does
 - [docs/registry.md](docs/registry.md) — Project Registry (P1): `bin/greenlight register/projects/doctor`, setup, what is checked, several projects on one host (P5), limits.
