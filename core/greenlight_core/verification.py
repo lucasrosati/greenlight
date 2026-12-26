@@ -237,7 +237,7 @@ def _following(h, run, made, plan) -> tuple[str, str, int | None, str | None]:
     last, ck = same[-1], plan["checkpoint_id"]
     status, reason, passed = last["end"]["status"], last["end"]["reason"], last["end"]["status"] == "pass"
     if passed and whole(h.store, run, last):
-        return "VERIFYING", "review", None, checkpoints.verified(h.store, run, made, last["number"])
+        return "VERIFYING", "review", None, checkpoints.passed(h.store, run, made, "VERIFIED", last["number"])
     phase = "IMPLEMENTED" if passed or last["manifest"]["head_sha"] is None else "VERIFYING"  # evidence that is not there any more has to be made again
     over = status == "fail" or reason == LOOSE or any(v["end"]["status"] == "fail" for v in same) or len(same) >= h.store.get(h.project_id)["limits"]["max_attempts"]  # nobody asks until the answer is another one
     return phase, "person" if over else "verify", None, ck

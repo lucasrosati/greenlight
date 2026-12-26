@@ -26,7 +26,7 @@ DAY, SITE, API, APP = 86400, "docs-site", "billing-api", "field-app"
 test_leases.ALIASES = test_worktrees.ALIASES = (SITE, APP, API)
 test_leases.START = int(time.time()) - 9 * DAY
 
-from greenlight_core import attempts, ids, providers, verification  # noqa: E402
+from greenlight_core import attempts, ids, policy, providers, review, verification  # noqa: E402
 from test_checkpoints import Runs  # noqa: E402
 from test_providers import TOKENS, claude, codex  # noqa: E402
 
@@ -40,6 +40,16 @@ def says_claude(tokens, out, cost, model="claude-opus-5-6"):
 
 def says_codex(tokens, out):
     return codex([{"type": "thread.started", "thread_id": "x"}, {"type": "turn.started"}, {"type": "turn.completed", "usage": {"input_tokens": tokens, "output_tokens": out}}])
+
+
+TICKET = {"title": "Something synthetic", "body": "## Acceptance criteria\n- AC1 One.\n- AC2 Two.\n"}
+ANSWER = {"schema_version": 1, "head_sha": "HEAD", "verdict": "PASS", "findings": [{"severity": "low", "title": "Synthetic", "file": None, "line": None, "scenario": "None.", "recommendation": "None."}]}
+REVIEWER = f"""\
+#!/bin/bash
+head=$(sed -n 's/^<greenlight-review head="\\([0-9a-f]*\\)".*/\\1/p')
+sed "s/HEAD/$head/" <<'END'
+{codex([{"type": "turn.started"}, {"type": "item.completed", "item": {"id": "1", "type": "agent_message", "text": json.dumps(ANSWER)}}, {"type": "turn.completed", "usage": {"input_tokens": 5200, "output_tokens": 700}}])}END
+"""
 
 
 class Demo(Runs):
@@ -79,6 +89,9 @@ class Demo(Runs):
         super().setUp()
         self.minutes, self.holder = 1, None
         self.workers = {p: self.worker for p in ("claude", "codex")}
+        reviewer = self.tmp / "bin" / "reviewer"  # it always says the same. No real host has one
+        reviewer.write_text(REVIEWER)
+        reviewer.chmod(0o755)
         real_told, real_supervise = attempts._told, attempts._supervise
 
         def told(files):  # a session of the past took as long as its clock says
@@ -89,10 +102,19 @@ class Demo(Runs):
             real_supervise(h, run_id, job)
             if not self.live:
                 self.goes_on(h, run_id, self.minutes * 60)
-        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"}))):
+        for where, name, value in ((attempts, "_told", told), (attempts, "_supervise", supervise), (verification, "runner", lambda: verification.Runner({"sh": "/bin/sh"}, {"PATH": "/usr/bin:/bin"})), (providers, "reviewers", lambda: {"codex": providers.Worker(str(reviewer), {"PATH": "/usr/bin:/bin"})})):
             p = unittest.mock.patch.object(where, name, value)
             p.start()
             self.addCleanup(p.stop)
+
+    def asking(self, store):
+        ask = super().asking(store)
+
+        def of_this_text(*args):
+            rec, out, reread = ask(*args)
+            out["ticket"]["specification"]["hash"] = policy.digest(TICKET)
+            return rec, out, reread
+        return of_this_text
 
     def goes_on(self, h, run_id, seconds):
         """Time goes by, and whoever is at work gives signs."""
@@ -139,11 +161,12 @@ class Demo(Runs):
             self.next(h, run_id)
             self.clock += 50
             h.release(run_id, "finished")
-        self.at_day(2, 14)  # what is there is verified, by the checks of its project
+        self.at_day(2, 14)  # what is there is verified, by the checks of its project, and then reviewed by the other provider
         with self.working(SITE, 36) as (h, run_id, _):
             self.session(h, run_id, 1, 9, says_claude(12100, 1700, 0.1, "claude-sonnet-5-6"), WORK, COMMIT)
             self.minutes = 2
             verification.verify(h, run_id, 1, self.env)
+            review.review(h, run_id, 1, TICKET, self.env)
             h.release(run_id, "finished")
         self.at_day(1, 9)  # and these two still wait for somebody
         with self.working(APP, 81) as (h, run_id, _):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import stat
 import subprocess
 import tempfile
@@ -46,6 +47,10 @@ class GitUnavailable(GitError):
     """no answer from git (killed, timed out) or from the disk: this says nothing about the repository."""
 
 
+class TooMuch(GitUnavailable):
+    """It was ended because it would have written more than it may."""
+
+
 def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spool=None):
     """(returncode, stdout) of a sanitized git command; stderr is discarded. With bytes as `input` the output is bytes, exactly.
 
@@ -59,6 +64,8 @@ def run(args, cwd, env, timeout=20, input="", extra=(), keep=(), most=None, spoo
             p = executables.run("git", [*_SAFE, "-C", str(cwd), *args], {**clean_env(env), **dict(extra)}, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, input=input, pass_fds=keep, **limited, **text)
         except subprocess.TimeoutExpired as e:
             raise GitUnavailable(f"git {args[0]} could not run ({type(e).__name__})") from None
+        if p.returncode == -signal.SIGXFSZ:
+            raise TooMuch(f"git {args[0]} would have written more than {most} bytes")
         if p.returncode < 0:
             raise GitUnavailable(f"git {args[0]} was killed (signal {-p.returncode})")
         if spool:
