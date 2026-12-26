@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -91,11 +92,12 @@ def run(names, classes, out):
     """[what each process has to say, or why it does not count]: how it ended counts too, because a test can leave something for the end of the program.
 
     Each is this program once more, and no fork: on macOS a fork cannot do everything that a program can (#58)."""
+    signal.setitimer(signal.ITIMER_REAL, 0)  # each of them looks at the disk (support.contain), and ends what it started. This one would only end them
     queue, last = os.pipe()
-    os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))
-    os.close(last)
-    reports = [out / f"{n}.json" for n in range(min(os.cpu_count() or 1, MOST, len(classes)))]
+    reports = [out / f"{n}.json" for n in range(min(max(os.cpu_count() or 1, 2), MOST, len(classes)))]
     workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(report), *names], pass_fds=[queue]) for report in reports]
+    os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))  # they read already, so it does not matter how much a pipe holds
+    os.close(last)
     os.close(queue)
     ended = [p.wait() for p in workers]
     for report in reports:

@@ -140,11 +140,14 @@ class Groups(unittest.TestCase):
                 self.assertIn(said or "", p.stdout + p.stderr)
 
     def test_the_classes_of_a_group_run_at_the_same_time(self):
-        """Each of the two waits for the other. Each is in a program of its own, and no fork of one that had begun (#58), and has the look at the disk. What each says counts, and what was made in a process is deleted at its end."""
+        """Each of the two waits for the other. Each is in a program of its own, and no fork of one that had begun (#58), and has the look at the disk, which the program that waits for them has not: it would end them before they can end what they started. What each says counts, and what was made in a process is deleted at its end."""
         text = textwrap.dedent("""\
-            import atexit, os, pathlib, signal, time, unittest
+            import atexit, os, pathlib, signal, sys, time, unittest
             import support
             HERE, BEGAN = pathlib.Path(__file__).parent, os.getpid()
+            if "--work" not in sys.argv:
+                signal.signal(signal.SIGALRM, lambda *_: (HERE / "T").exists() and (HERE / "looked").touch())
+                signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
             def setUpModule():
                 for when in unittest.addModuleCleanup, atexit.register:
                     made = HERE / f"{when.__name__}-{os.getpid()}"
@@ -153,6 +156,7 @@ class Groups(unittest.TestCase):
             class Both:
                 def check(self):
                     self.assertEqual(os.getpid(), BEGAN, "a fork")
+                    self.assertIn("error::ResourceWarning", sys.warnoptions)
                     self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
                     (HERE / type(self).__name__).touch()
                     until = time.monotonic() + 20
@@ -167,14 +171,14 @@ class Groups(unittest.TestCase):
         for end, wrong in (("id()", []), ("skipTest('')", ["T", "U"])):
             with self.subTest(end), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "test_it_.py").write_text(text.replace("self.T", f"self.{end}").replace("self.U", f"self.{end}"))
-                p = subprocess.run([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "RUNNER_TEMP": d, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                 self.assertEqual(p.returncode, int(bool(wrong)), p.stderr)
                 self.assertEqual(re.findall(r"^test_it_\.(\w)\.test_it was skipped", p.stdout, re.M), wrong)
                 self.assertEqual(sorted(f.name for f in pathlib.Path(d).iterdir() if f.is_file()), ["T", "U", "finished", "test_it_.py"])
         for bad in "TU":  # whichever process has it
             with self.subTest(fails=bad), tempfile.TemporaryDirectory(prefix="greenlight-core-") as d:
                 (pathlib.Path(d) / "test_it_.py").write_text(text.replace(f"self.{bad}", "self.fail()").replace(f"self.{'TU'.replace(bad, '')}", "self.id()"))
-                p = subprocess.run([support.PYTHON, "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                p = subprocess.run([support.PYTHON, "-W", "error::ResourceWarning", "tests/ci/run_core_group.py", "test_it_"], cwd=ROOT, env={"PYTHONPATH": f"core:tests/core:{d}", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
                 self.assertEqual(p.returncode, 1, p.stderr)
 
     def test_what_is_skipped_on_one_system_runs_on_the_other(self):
