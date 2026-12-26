@@ -12,8 +12,7 @@ import itertools
 import json
 import os
 import pathlib
-import shutil
-import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,6 +44,7 @@ SKIPPED = {
         "test_providers.Supervisor.test_somebody_new_of_whom_nothing_is_said",
     },
 }
+WORK = "--work"  # what `run` says to the processes that it starts
 MOST = 4  # processes at once, also on a computer that has more cores and other work to do
 
 
@@ -79,44 +79,47 @@ def flat(suite):
         yield from flat(t) if isinstance(t, unittest.TestSuite) else (t,)
 
 
-def run(classes, out):
-    """[what each process has to say], or None for one that did not come to its end."""
+def work(classes, queue, report):
+    """One of the processes: its tests, and then what it has to say."""
+    os.set_inheritable(queue, False)  # it is for no program that a test starts
+    with report.with_suffix(".txt").open("w", encoding="utf-8", errors="backslashreplace") as said:
+        result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
+    report.write_text(json.dumps({"ran": result.ran, "skipped": [t.id() for t, _ in result.skipped], "good": result.wasSuccessful() and not result.expectedFailures}))
+
+
+def run(names, classes, out):
+    """[what each process has to say, or why it does not count]: how it ended counts too, because a test can leave something for the end of the program.
+
+    Each is this program once more, and no fork: on macOS a fork cannot do everything that a program can (#58)."""
     queue, last = os.pipe()
     os.write(last, b"".join(n.to_bytes(4) for n in range(len(classes))))
-    timer, workers = signal.getitimer(signal.ITIMER_REAL), []
-    sys.stdout.flush()
-    sys.stderr.flush()
-    for n in range(min(os.cpu_count() or 1, MOST, len(classes))):
-        if (pid := os.fork()) == 0:
-            os.close(last)
-            signal.setitimer(signal.ITIMER_REAL, *timer)  # the look at the disk (support.contain): a new process does not have it
-            with open(out / f"{n}.txt", "w", encoding="utf-8", errors="backslashreplace") as said:
-                result = unittest.TextTestRunner(said, verbosity=2, resultclass=Result).run(Drawn(classes, queue))
-            (out / f"{n}.json").write_text(json.dumps({"ran": result.ran, "skipped": [t.id() for t, _ in result.skipped], "good": result.wasSuccessful() and not result.expectedFailures}))
-            sys.exit()  # as every program ends: the tests clean up then
-        workers.append(pid)
     os.close(last)
+    reports = [out / f"{n}.json" for n in range(min(os.cpu_count() or 1, MOST, len(classes)))]
+    workers = [subprocess.Popen([sys.executable, *(f"-W{w}" for w in sys.warnoptions), __file__, WORK, str(queue), str(report), *names], pass_fds=[queue]) for report in reports]
     os.close(queue)
-    for pid in workers:
-        os.waitpid(pid, 0)
-    for n in range(len(workers)):
-        sys.stderr.write((out / f"{n}.txt").read_text(encoding="utf-8") if (out / f"{n}.txt").exists() else "")
-    return [json.loads((out / f"{n}.json").read_text()) if (out / f"{n}.json").exists() else None for n in range(len(workers))]
+    ended = [p.wait() for p in workers]
+    for report in reports:
+        said = report.with_suffix(".txt")
+        sys.stderr.write(said.read_text(encoding="utf-8") if said.exists() else "")
+    return [f"a process of the tests ended with {code}" if code else json.loads(report.read_text()) if report.exists() else "a test ended the program" for report, code in zip(reports, ended)]
 
 
 if __name__ == "__main__":
     names, temp = sys.argv[1:], os.environ.get("RUNNER_TEMP")
+    mine = names[1:3] if names[:1] == [WORK] else None
+    names = names[3:] if mine else names
     files = {name: [f for d in sys.path if (f := pathlib.Path(d, f"{name}.py")).is_file()] for name in names}
     if gone := [name for name, found in files.items() if not found]:
         sys.exit(f"no such file of tests: {' '.join(gone)}")
     there = collections.Counter(i for found in files.values() for i in found_in(found[0]))
     warnings.filterwarnings("error", "It is deprecated to return a value", DeprecationWarning)  # an `async def` or a `yield` in a TestCase: the test did not begin
     classes = [list(tests) for _, tests in itertools.groupby(flat(unittest.TestLoader().loadTestsFromNames(names)), type)]
-    out = pathlib.Path(tempfile.mkdtemp(prefix="greenlight-core-"))  # no `with`: the first process that ends would delete it
-    results = run(classes, out)
-    shutil.rmtree(out)
-    if None in results:
-        sys.exit("a test ended the program")
+    if mine:
+        sys.exit(work(classes, int(mine[0]), pathlib.Path(mine[1])))
+    with tempfile.TemporaryDirectory(prefix="greenlight-core-") as out:
+        results = run(names, classes, pathlib.Path(out))
+    if lost := [r for r in results if isinstance(r, str)]:
+        sys.exit("\n".join(lost))
     ran = sum((collections.Counter(r["ran"]) for r in results), collections.Counter())
     wrong = [f"{i} is there {there[i]} times and ran {ran[i]} times" for i in sorted({*there, *ran}) if (there[i], ran[i]) != (1, 1)]
     wrong += [f"{i} was skipped. Does it run on the other system? Then it belongs in SKIPPED" for i in sorted({i for r in results for i in r["skipped"]} - SKIPPED[sys.platform])]

@@ -121,6 +121,9 @@ class Groups(unittest.TestCase):
                 ("the file ends it at once", case + it + "import os; os._exit(0)\n", "ended the program"),
                 ("the test ends it at once", case + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
                 ("one class of two ends it at once", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "__import__('os')._exit(0)"), "ended the program"),
+                ("the program ends in another way than it says", case + it.replace("...", "__import__('atexit').register(__import__('os')._exit, 3)"), "ended with 3"),
+                ("something ends it while it cleans up", case + it.replace("...", "__import__('atexit').register(lambda: __import__('os').kill(__import__('os').getpid(), 9))"), "ended with -9"),
+                ("the same in one class of two", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "__import__('atexit').register(__import__('os')._exit, 3)"), "ended with 3"),
                 ("one class of two fails", case + fails + "class U(unittest.TestCase):\n" + it, "FAILED"),
                 ("a test of one class of two is skipped", case + it + "class U(unittest.TestCase):\n" + it.replace("...", "self.skipTest('')"), "test_it_.U.test_it was skipped"),
                 ("there is no test", case + "    pass\n", "there is no test in these files"),
@@ -137,11 +140,11 @@ class Groups(unittest.TestCase):
                 self.assertIn(said or "", p.stdout + p.stderr)
 
     def test_the_classes_of_a_group_run_at_the_same_time(self):
-        """Each of the two waits for the other. Both have the look at the disk, which a process does not inherit, what each says counts, and what was made in a process is deleted at its end."""
+        """Each of the two waits for the other. Each is in a program of its own, and no fork of one that had begun (#58), and has the look at the disk. What each says counts, and what was made in a process is deleted at its end."""
         text = textwrap.dedent("""\
             import atexit, os, pathlib, signal, time, unittest
             import support
-            HERE = pathlib.Path(__file__).parent
+            HERE, BEGAN = pathlib.Path(__file__).parent, os.getpid()
             def setUpModule():
                 for when in unittest.addModuleCleanup, atexit.register:
                     made = HERE / f"{when.__name__}-{os.getpid()}"
@@ -149,6 +152,7 @@ class Groups(unittest.TestCase):
                     when(made.unlink)
             class Both:
                 def check(self):
+                    self.assertEqual(os.getpid(), BEGAN, "a fork")
                     self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[1], 0)
                     (HERE / type(self).__name__).touch()
                     until = time.monotonic() + 20
