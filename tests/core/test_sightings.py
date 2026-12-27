@@ -12,6 +12,20 @@ HEAD = "a" * 40
 ISSUE = {"kind": "issue", "number": 12, "issue": 12, "state": "open", "checks": None, "commit": None}
 PULL = {"kind": "pull", "number": 40, "issue": 12, "state": "draft", "checks": "pending", "commit": HEAD}
 
+# The original DDL from the first C4 preview, including its trailing SQL comment.
+FIRST_PREVIEW_SIGHTINGS = """CREATE TABLE IF NOT EXISTS sightings (
+  seq        INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(project_id),
+  kind       TEXT NOT NULL CHECK (kind IN ('issue', 'pull')),
+  number     INTEGER NOT NULL CHECK (number >= 1),
+  issue      INTEGER NOT NULL CHECK (issue >= 1),  -- which Issue a pull request is for. An Issue is its own
+  state      TEXT NOT NULL,
+  checks     TEXT,                                 -- of a pull request. NULL: not known
+  commit_id  TEXT,                                 -- the one that a pull request asks to merge
+  seen_at    TEXT NOT NULL,
+  after      INTEGER NOT NULL CHECK (after >= 0)   -- the last event that there was then: what has a greater one happened later, also in the same second
+)"""
+
 
 class Seen(Host):
     def seen(self, what, alias="web"):
@@ -52,11 +66,21 @@ class Seen(Host):
     def test_a_registry_from_the_first_preview(self):
         """The reader leaves the old layout alone. Its next writer adds the reference for new repeats."""
         self.seen(ISSUE)
-        self.sql("ALTER TABLE sightings DROP COLUMN repeat_of")
+        # SQLite 3.42 can leave the closing parenthesis inside a comment on DROP COLUMN.
+        # Use the first preview's schema and keep the observation, its Journal event and the triggers.
+        row, = self.sql("SELECT seq, project_id, kind, number, issue, state, checks, commit_id, seen_at, after FROM sightings")
+        triggers = self.sql("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'sightings'")
+        self.sql("DROP TABLE sightings")
+        self.sql(FIRST_PREVIEW_SIGHTINGS)
+        self.sql("INSERT INTO sightings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", *row)
+        for statement, in triggers:
+            self.sql(statement)
         self.assertEqual(self.last()["issue", 12]["state"], "open")
         self.assertNotIn("repeat_of", {c[1] for c in self.sql("PRAGMA table_info(sightings)")})
         self.seen(ISSUE)
         self.assertEqual(self.sql("SELECT seq, repeat_of FROM sightings ORDER BY seq"), [(1, None), (2, 1)])
+        self.assertIn(("sightings", "repeat_of", "seq"), {c[2:5] for c in self.sql("PRAGMA foreign_key_list(sightings)")})
+        self.assertEqual(self.sql("SELECT * FROM sightings WHERE seq = 1"), [(*row, None)])
         self.assertEqual(len(self.told()), 1)
 
     def test_one_number_in_two_projects(self):
