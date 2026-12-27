@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Added (#91, C5)** — `greenlight memory salvar` and `greenlight memory retomar` export and check short private notes for a selected run. Replay uses the Journal and event IDs. A missing or conflicting record stops recovery. The commands never select an operational next step. See the [local procedure](docs/private-checkpoints.md).
+
 - **Added (#89, C4):** the Control Center has a page for tickets (each Issue with its pull requests, its last run, and what its verification and its review said) and one for reviews (provider, verdict, severities, how long it took, and what each depends on). The timeline of a run shows the implementation, the verifications, the reviews and the checkpoints. Tokens and cost of the implementation and of the reviews are counted apart, and what is not known is never 0. There are filters for the ticket and for the verdict.
   A result that something newer took the place of, and evidence that is gone, say so. **What a reviewer found is shown of synthetic projects only,** by the page and by its API (#57). The core can write down what was seen of an Issue or of a pull request on GitHub, and when. No command does that yet, and nothing is decided by it. See [docs/dashboard.md](docs/dashboard.md) and [ADR-0014](docs/adr/0014-what-the-dashboard-may-show-of-github-of-evidence-and-of-a-model.md).
   The database gets one table, with the first command that opens it to write. An older dashboard shows the new events as damaged. `schemas/v1`, the spec, the policies and the legacy runner are unchanged. It is still only for this computer, read-only and without a control.

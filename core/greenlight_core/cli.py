@@ -1,5 +1,6 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5); skills list, skills show (C1). None for leases.py (B2).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5); skills list, skills show (C1). The C5 memory adapter reads history without taking a lease.
+Its JSON results distinguish incomplete delivery (1) from host setup errors (2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);
@@ -755,7 +756,9 @@ def _decide(options):
 def build_parser():
     p = argparse.ArgumentParser(prog="greenlight", description="Greenlight control plane (Project Registry, configuration and policy).")
     p.add_argument("--version", action="version", version=f"greenlight {VERSION}")
+    from greenlight_memory import add_commands
     sub = p.add_subparsers(dest="cmd", required=True)
+    add_commands(sub, _issue, load_roots)
     r = sub.add_parser("register", help="register one explicitly authorized repository (never READY)")
     r.add_argument("--repo", required=True, help="absolute path of the repository's top level")
     r.add_argument("--name", required=True, type=_alias, help="unique alias")

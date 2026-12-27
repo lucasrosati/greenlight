@@ -16,6 +16,7 @@
 | [0012](0012-the-ticket-says-what-shows-each-criterion.md) | The ticket says which check shows which criterion, and its approval names that | Accepted 2026-12-26 (#76) |
 | [0013](0013-a-reviewer-has-no-tools-and-its-answer-is-an-opinion.md) | A reviewer has no tools, and its answer is an opinion that can stop and never prove | Accepted 2026-12-26 (#82) |
 | [0014](0014-what-the-dashboard-may-show-of-github-of-evidence-and-of-a-model.md) | What the dashboard may show of GitHub, of evidence and of a model | Proposed 2026-12-26 (#89) |
+| [0015](0015-private-checkpoint-projection.md) | Private checkpoint projection and historical context | Proposed for #91 |
 
 "Accepted" means the owner approved the decision on the date shown; the ADR text itself takes effect
 when its PR is merged by a human. Superseding an ADR needs a new ADR and is a HIGH-risk change.

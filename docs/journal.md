@@ -10,7 +10,7 @@ What the core did on this host, in the order in which it was written down. The r
 - **An event is never changed or deleted.** `event_id` only grows on a host, and it is the cursor of whoever reads: `after=<event_id>`. Triggers of the database refuse everything else, also an id between two others.
 - **The same fact has one event.** Its `idempotency_key` names the row of the ledger that it tells of, or the revision of a project. To append it again returns the first one and writes nothing, whatever phase the run is in by then. The same key for something else is refused, because one of the two would be lost.
 - **Each event is of one project,** and if it names a run, of the project of that run. The core checks it, and so does the database. One that is damaged is told by its number only, and hides none of the others.
-- **Each journal has a name,** `journal_id` in the table `meta`: a cursor is of one journal and says nothing in another.
+- **Each journal has a name.** The `journal_id` in `meta` scopes replay cursors. The [private note adapter](private-checkpoints.md) also uses it to distinguish equal event numbers in different journals.
 
 ## What an event can say
 
