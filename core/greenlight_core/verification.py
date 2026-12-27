@@ -99,8 +99,8 @@ def _says(plan, done, reason) -> tuple[dict, str]:
     return matrix, status if status == "fail" or not reason else "inconclusive"
 
 
-def of(conn, run_id) -> list[dict]:
-    """The verifications of a run, oldest first, each with its `manifest` and its `end` or None. Only if all of them add up."""
+def of(conn, run_id, project_id=None, recorded=None) -> list[dict]:
+    """The verifications of a run, oldest first, each with its `manifest` and its `end` or None. Only if all of them add up. `project_id`: whose run it is, for who only shows it: one that is of another project, and was made for another run, is not of this one."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'verifications'").fetchone():  # a registry from before there were any, for whoever only reads
         return []
     found = conn.execute("SELECT v.*, e.status, e.result_json, e.recorded_at AS ended_at FROM verifications v LEFT JOIN verification_ends e USING (run_id, number) WHERE v.run_id = ? ORDER BY v.seq", (run_id,))
@@ -109,8 +109,12 @@ def of(conn, run_id) -> list[dict]:
         v = dict(zip(names, row))
         plan, status, result, at = (v.pop(k) for k in ("manifest_json", "status", "result_json", "ended_at"))
         try:
+            if recorded is not None and not recorded(run_id, "verification", v["number"]):
+                status = None  # only the dashboard filters unattributed ends
             v |= {"manifest": (plan := strictjson.loads(plan)), "end": None}
-            good = v["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == v["manifest_hash"] and (plan["run_id"], plan["project_id"]) == (run_id, v["project_id"])
+            if project_id not in (None, v["project_id"]) and plan["run_id"] != run_id:
+                continue
+            good = v["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == v["manifest_hash"] and (plan["run_id"], plan["project_id"]) == (run_id, v["project_id"]) and strictjson.fits(plan["head_sha"], (str, type(None))) and strictjson.fits(plan["attempt"], int) and strictjson.fits(plan["fingerprint"], str)
             if status is not None:
                 end = strictjson.loads(result)
                 matrix, its = _says(plan, end["checks"], end["reason"])
@@ -155,7 +159,7 @@ def _taken(where, name, most) -> bytes | None:
     try:
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=where), "rb") as f:
             its = os.fstat(f.fileno())
-            data = f.read(most + 1) if stat.S_ISREG(its.st_mode) and its.st_nlink == 1 else None  # with another name it is of somebody else
+            data = f.read(its.st_size + 1) if stat.S_ISREG(its.st_mode) and its.st_nlink == 1 and its.st_size <= most else None  # with another name it is of somebody else. `most` can be any number of the ledger, so nothing is read by it
     except OSError as e:
         if statefiles.of_the_computer(e):
             raise worktrees.Unavailable("evidence cannot be read now: it can be asked again") from None

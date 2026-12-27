@@ -1,7 +1,7 @@
 // What is on the pages, for whoever sees them, and with which filters. These do not change the demo.
 import { PAGES, demo, expect, go, runOf, test } from "./help.js";
 
-test("the five pages, with the mouse and with the keyboard", async ({ page }) => {
+test("the pages, with the mouse and with the keyboard", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("main h1")).toHaveText("Overview");
   for (const [name, title] of Object.entries(PAGES)) {
@@ -49,7 +49,7 @@ test("the overview says what waits for somebody", async ({ page }) => {
 test("filters by project, state, provider and period are in the address and stay", async ({ page }) => {
   await go(page, "runs?period=all");
   const rows = page.getByRole("table", { name: "Runs" }).locator("tbody tr"), tickets = () => rows.locator("td:first-child").allInnerTexts();
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(13);
   await page.getByLabel("State").selectOption("blocked");
   await expect.poll(tickets).toEqual(["#81"]);
   await expect(page).toHaveURL(/state=blocked/);
@@ -58,13 +58,13 @@ test("filters by project, state, provider and period are in the address and stay
   await expect(page.getByLabel("State")).toHaveValue("blocked");
   await page.getByLabel("State").selectOption("");
   await page.getByLabel("Provider").selectOption("codex");
-  await expect.poll(tickets).toEqual(["#211", "#207", "#204"]);
+  await expect.poll(tickets).toEqual(["#211", "#209", "#207", "#204"]);
   await page.getByLabel("Period").selectOption("24h");
   await expect.poll(tickets).toEqual(["#211"]);  // it began before that, and is open
   await page.getByRole("button", { name: "Clear" }).click();
-  await expect.poll(async () => (await tickets()).length).toBe(9);
+  await expect.poll(async () => (await tickets()).length).toBe(13);
   await page.getByLabel("Project", { exact: true }).selectOption({ label: "docs-site" });
-  await expect.poll(tickets).toEqual(["#36", "#33", "#31"]);
+  await expect.poll(tickets).toEqual(["#38", "#35", "#36", "#33", "#28", "#31"]);
   await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Usage" }).click();  // the project goes along
   await expect(page.getByLabel("Project", { exact: true })).toHaveValue(demo().projects["docs-site"]);
   await expect(page.getByRole("table", { name: "Sessions" })).not.toContainText("billing-api");
@@ -96,6 +96,7 @@ test("the timeline of a run that was interrupted and went on", async ({ page, re
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toBeHidden();
   await expect(page.locator(".phases [aria-current]")).toHaveText("Implemented");
+  await expect(page.locator(".phases .lamp-ok")).toHaveCount(0);
   await expect(page.getByText("“Implemented” is not “verified”")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Verifications" }).locator("..")).toContainText("None yet.");
 });
@@ -103,13 +104,15 @@ test("the timeline of a run that was interrupted and went on", async ({ page, re
 test("a run that was verified, criterion by criterion", async ({ page, request }) => {
   await go(page, `runs/${await runOf(request, 36)}`);
   await expect(page.locator(".phases [aria-current]")).toHaveText("Reviewing");
+  await expect(page.locator(".phases .lamp-ok")).toHaveCount(0);
+  await expect(page.getByText("No phase grants approval to merge.")).toBeVisible();
   await expect(page.locator(".story li > span").filter({ hasText: /erif/ })).toHaveText(["Now verifying: verification 1 began", "Verification 1 passed: 2 of 2 criteria met", "Checkpoint: verified"]);
   await expect(page.locator(".story li > span").filter({ hasText: /eview/ })).toHaveText(["Now reviewing: review 1 began", /^Review 1 ended\. Tokens 5\.9K/, "Review 1 passed: 0 to settle before a merge, 1 smaller finding", "Checkpoint: reviewed"]);
   const row = page.getByRole("table", { name: "Verifications of the run" }).locator("tbody tr");
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(/commit [0-9a-f]{10}.*It passed.*AC1 PASS.*AC2 PASS.*links-work PASS.*site-builds PASS/);
   await expect(page.getByText("Nothing goes on because of one")).toBeVisible();
-  await go(page, "journal?period=30d&kind=verification");
+  await go(page, "journal?period=30d&kind=verification&ticket=36");
   await expect(page.locator("[data-event]")).toHaveCount(2);
 });
 
@@ -130,10 +133,13 @@ test("what is not known is never 0, and an estimate says that it is one", async 
   await expect(cells.nth(6)).toHaveText(/^unknown\s*$/);
   await go(page, "usage?period=all");
   const by = page.getByRole("table", { name: "By provider" });
-  await expect(by.locator("tr", { hasText: "Codex" }).locator("td").nth(4)).toHaveText("unknown");
-  await expect(by.locator("tr", { hasText: "Codex" }).locator("td").nth(2)).toHaveText("78,000 + 1 unknown");
-  await expect(by.locator("tr", { hasText: "Claude Code" }).locator("td").nth(4)).toHaveText("≈ $1.74 + 1 unknown");
-  await expect(page.locator(".figures")).toContainText("estimated, 4 sessions unknown");
+  const row = (who, role) => by.locator("tr", { hasText: who }).filter({ hasText: role }).locator("td");
+  await expect(row("Codex", "implementation").nth(4)).toHaveText("unknown");
+  await expect(row("Codex", "implementation").nth(2)).toHaveText("100,400 + 1 unknown");
+  await expect(row("Claude Code", "implementation").nth(4)).toHaveText("≈ $2.31 + 1 unknown");
+  await expect(row("Claude Code", "review").nth(4)).toHaveText("≈ $0.12 + 1 unknown");
+  await expect(row("Codex", "review").nth(4)).toHaveText("unknown");
+  await expect(page.locator(".figures")).toContainText("estimated, 9 sessions unknown");
   await expect(page.locator("main")).not.toContainText(/\$0(\.00)?\b(?!\.)/);
   await page.locator("details", { hasText: "The numbers" }).first().locator("summary").click();
   await expect(page.getByRole("table", { name: "tokens by day" })).toContainText("+ 1 unknown");
@@ -154,7 +160,7 @@ test("when nothing is known, nothing is said to be observed", async ({ page, req
   await go(page, "usage?period=custom&from=2020-01-01&to=2020-01-02");
   await expect(figure("Tokens in").locator(".small")).toHaveText("no session in this period");
   await go(page, "usage?period=all");
-  await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 2 sessions unknown");
+  await expect(figure("Tokens in").locator(".small")).toHaveText("observed, 3 sessions unknown");
   await page.route("**/api/usage*", async (route) => { const r = await route.fetch(), d = await r.json(); Object.assign(d.total, { sessions: 1, open: 1, input_tokens: null, output_tokens: null, cost_usd: null, tokens_unknown: 0, cost_unknown: 0 }); await route.fulfill({ response: r, json: d }); });
   await go(page, "usage?period=30d");
   await expect(figure("Tokens in").locator(".small")).toHaveText("no session has ended yet");
@@ -210,8 +216,8 @@ test("from a phone to a wide screen nothing is cut off", async ({ page, request 
 test("nothing on it gives an order", async ({ page, request }) => {
   for (const where of [...Object.keys(PAGES), `runs/${await runOf(request, 211)}`]) {
     await go(page, where);
-    const words = await page.locator("button:not(.col):not(.bar):not(.mark), input, [role=button], form").evaluateAll((all) => all.map((x) => x.tagName + ":" + (x.type || "") + ":" + x.innerText.slice(0, 20)));
-    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|FORM::)/);
+    const words = await page.locator("button:not(.col):not(.bar):not(.mark), input, [role=button], form").evaluateAll((all) => all.map((x) => x.tagName + ":" + (x.type || "") + ":" + (x.type === "text" ? x.id : x.innerText.slice(0, 20))));
+    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|INPUT:text:f-ticket$|FORM::)/);
   }
   for (const method of ["post", "put", "delete", "patch"]) expect((await request[method]("api/runs", { data: {} })).status()).toBe(405);
 });
@@ -232,6 +238,51 @@ test("without reading rights it says so, and what was there stays", async ({ pag
   await expect(page.locator("#live")).toHaveText("Live");
   await page.route("**/api/{summary,projects}*", (route) => route.fulfill({ status: 503, json: { error: "the registry cannot be read now" } }));
   await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-  await expect(page.locator("#live")).toHaveText("The dashboard does not answer");
+  await expect(page.locator("#live")).toHaveText("No answer to this: the page is not of now");
   await expect(page.locator(".figures")).toContainText("Runs");
+  const again = page.waitForRequest(/api\/stream/);  // a new stream says that events come. It does not say that this page is of now
+  await page.evaluate(() => { window.said = []; new MutationObserver(() => window.said.push(document.getElementById("live").textContent)).observe(document.getElementById("live"), { childList: true }); document.dispatchEvent(new Event("visibilitychange")); });
+  await again;
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.said)).not.toContain("Live");
+  await expect(page.locator("#live")).toHaveText("No answer to this: the page is not of now");
+  let streams = 0;  // a new one says "Live" by itself. From here on it is the answers that say it
+  page.on("request", (r) => { if (r.url().includes("/api/stream")) streams += 1; });
+  const to = (where) => page.evaluate((x) => { location.hash = x; }, `#/${where}`), live = page.locator("#live");
+  await page.unrouteAll();
+  await to("usage");
+  await expect(live).toHaveText("Live");
+  await page.route("**/api/{usage,projects}*", (route) => route.abort());
+  await to("usage?period=all");
+  await expect(live).toHaveText("The dashboard does not answer");
+  await page.unrouteAll();
+  await to("runs/run_00000000000000000000000000");  // that there is none is an answer too
+  await expect(page.getByRole("heading", { name: "There is no such run" })).toBeVisible();
+  await expect(live).toHaveText("Live");
+  expect(streams).toBe(0);
+  let let_go;  // the stream is back, and the answer to the next question is not there yet: the page is not of now
+  const held = new Promise((done) => { let_go = done; });
+  await page.route("**/api/projects*", async (route) => { await held; await route.continue(); });
+  const stream = page.waitForResponse(/api\/stream/);
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); source.dispatchEvent(new Event("error")); });
+  await stream;
+  await page.waitForTimeout(700);
+  await expect(live).toHaveText("Connecting again");
+  let_go();
+  await expect(live).toHaveText("Live");
+  await page.unrouteAll();
+  let old;  // an answer that was asked for before the stream was lost, and comes after that
+  const late = new Promise((done) => { old = done; });
+  await page.route("**/api/projects*", async (route) => { await late; await route.continue(); });
+  const asked = page.waitForRequest(/api\/projects/);
+  await to("usage?period=7d");
+  await asked;
+  await page.evaluate(() => { source.dispatchEvent(new Event("error")); });
+  await expect(live).toHaveText("Connecting again");
+  old();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Usage");
+  await expect(live).toHaveText("Connecting again");
+  // the stream is there again. What is on the page is from before that, so it takes one more answer
+  expect(await page.evaluate(() => { source.dispatchEvent(new MessageEvent("hello", { data: JSON.stringify({ journal: known, reset: false }) })); return document.getElementById("live").textContent; })).toBe("Connecting again");
+  await expect(live).toHaveText("Live");
 });

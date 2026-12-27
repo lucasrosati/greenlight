@@ -143,9 +143,10 @@ Until it is proved, or confirmed by a person, that nothing is left of the sessio
 
 ## For the Control Center (C4)
 
-- Today it shows the phase, the events and the checkpoint of a review. It has no table of reviews, and its page of usage counts attempts only.
-- `review.of()` has all that a table needs without a text: status, reason, counts, usage. `None` for its `end` is a review that is going on.
-- To show findings needs a decision of the owner: they are a text of a model about code that can be private. They would have to be shown as a text and never as HTML, and only from `review.findings()`.
+Built in #89: [dashboard.md](dashboard.md#reviews) has a table of reviews, their place in the timeline, and what they used.
+
+- `review.of()` has all that a table needs without a text: status, reason, counts, usage. `None` for its `end` is a review that is going on, or that nobody ended.
+- **The text of a finding is shown of synthetic projects only** ([ADR-0014](adr/0014-what-the-dashboard-may-show-of-github-of-evidence-and-of-a-model.md)). For a real one it needs #57 and an authorization of the owner for that project. It is a text and never HTML, and it comes only from `review.findings()`.
 
 ## Limits
 

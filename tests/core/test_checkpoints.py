@@ -876,7 +876,7 @@ class Apart(unittest.TestCase):
     def test_who_reads_them(self):
         """What decides on an approval, on who may work, or on a release does not even know them. The worktrees only ask that what happened is written down before one is made or deleted."""
         self.assertEqual({n for n in self.CODE if "checkpoints" in self.imports(n)}, {"attempts", "resume", "review", "verification", "worktrees", "views"})
-        self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["views"])), {"of"})  # the dashboard shows them, and nobody asks it anything
+        self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["views"])), {"of", "implements"})  # read the chain and classify existing attempts only
         self.assertEqual({n for n in self.CODE if "views" in self.imports(n) or "dashboard" in self.imports(n)}, {"dashboard", "cli"})
         self.assertEqual(set(re.findall(r"\bcheckpoints\.(\w+)\(", self.CODE["worktrees"])), {"noted"})
         self.assertEqual({n for n in self.CODE if "resume" in self.imports(n)}, {"review", "verification"})  # no command uses it yet

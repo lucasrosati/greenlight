@@ -109,7 +109,7 @@ jobs:
           - group: 4
             modules: test_journal test_leases test_onboarding test_paths test_skills test_worktrees
           - group: 5
-            modules: test_approval_model test_canon test_checkpoints test_groups test_policy test_registry_cli test_tickets
+            modules: test_approval_model test_canon test_checkpoints test_control_center test_groups test_policy test_registry_cli test_sightings test_tickets
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

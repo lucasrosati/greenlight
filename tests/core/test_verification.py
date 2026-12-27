@@ -332,7 +332,7 @@ class Apart(unittest.TestCase):
             return {n for n, text in self.CODE.items() for node in ast.walk(ast.parse(text)) if isinstance(node, (ast.Import, ast.ImportFrom)) for a in node.names if a.name == module}
         self.assertEqual(users("verification"), {"attempts", "checkpoints", "resume", "review", "views"})  # and nothing that decides on an approval, a claim or a release
         self.assertEqual(users("checks"), {"intake", "policy", "verification", "views"})
-        self.assertEqual({w: re.findall(r"\bverification\.(\w+)\(", self.CODE[w]) for w in ("attempts", "resume", "views")}, {"attempts": ["settle"], "resume": ["settle"], "views": ["of"]})
+        self.assertEqual({w: re.findall(r"\bverification\.(\w+)\(", self.CODE[w]) for w in ("attempts", "resume", "views")}, {"attempts": ["settle"], "resume": ["settle"], "views": ["_record", "of"]})  # and views only looks whether what was kept is there
         for table in ("verifications", "verification_ends"):
             self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, {"verification", "leases"})  # a run is not closed while one has no end
 

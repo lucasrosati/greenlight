@@ -43,7 +43,7 @@ class Unmeasured(registry.RegistryError):
 
 
 # ------------------------------------------------------------------------------------------ the ledger
-def _made(conn, where, *args) -> list[dict]:
+def _made(conn, where, *args, recorded=None) -> list[dict]:
     """Attempts, oldest first, each with its `end` or None. Only if those of each run tell one story."""
     found = conn.execute("SELECT a.*, e.outcome, e.result_json, e.recorded_at AS ended_at FROM attempts a JOIN claims c USING (run_id, project_id) LEFT JOIN attempt_ends e USING (run_id, number) "
                          f"WHERE {where} ORDER BY a.seq", args)
@@ -51,6 +51,8 @@ def _made(conn, where, *args) -> list[dict]:
     for row in found.fetchall():
         a = dict(zip(names, row))
         outcome, result, at = (a.pop(k) for k in ("outcome", "result_json", "ended_at"))
+        if recorded is not None and not recorded(a["run_id"], "attempt", a["number"]):
+            outcome = None  # the read-only projection cannot attribute this end to the run
         before = last.get(a["run_id"])
         if a["number"] != (before["number"] + 1 if before else 1) or before and before["end"] is None:
             raise registry.InconsistentRecord(f"the attempts of {a['run_id']} do not follow from each other")

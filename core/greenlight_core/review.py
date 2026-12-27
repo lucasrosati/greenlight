@@ -60,8 +60,8 @@ def manifest(h, run, proof, reviewer, v) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ the ledger
-def of(conn, run_id) -> list[dict]:
-    """The reviews of a run, oldest first, each with its `manifest`, what it was `asked` and its `end` or None. Only if all of them add up."""
+def of(conn, run_id, project_id=None, recorded=None) -> list[dict]:
+    """The reviews of a run, oldest first, each with its `manifest`, what it was `asked` and its `end` or None. Only if all of them add up. `project_id`: as for verification.of()."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'reviews'").fetchone():  # a registry from before there were any, for whoever only reads
         return []
     found = conn.execute("SELECT r.*, e.status, e.result_json, e.recorded_at AS ended_at FROM reviews r LEFT JOIN review_ends e USING (run_id, number) WHERE r.run_id = ? ORDER BY r.seq", (run_id,))
@@ -70,8 +70,12 @@ def of(conn, run_id) -> list[dict]:
         r = dict(zip(names, row))
         plan, asked, status, result, at = (r.pop(k) for k in ("manifest_json", "asked_json", "status", "result_json", "ended_at"))
         try:
+            if recorded is not None and not recorded(run_id, "review", r["number"]):
+                status = None  # only the dashboard filters unattributed ends
             r |= {"manifest": (plan := strictjson.loads(plan)), "asked": strictjson.loads(asked), "end": None}
-            good = r["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == r["manifest_hash"] and (plan["run_id"], plan["project_id"], plan["reviewer"]["provider"]) == (run_id, r["project_id"], r["provider"]) and plan["head_sha"] is not None
+            if project_id not in (None, r["project_id"]) and plan["run_id"] != run_id:
+                continue
+            good = r["number"] == len(out) + 1 and (not out or out[-1]["end"]) and policy.digest(plan) == r["manifest_hash"] and (plan["run_id"], plan["project_id"], plan["reviewer"]["provider"]) == (run_id, r["project_id"], r["provider"]) and plan["head_sha"] is not None and strictjson.fits(plan["attempt"], int) and strictjson.fits(plan["fingerprint"], str)
             if status is not None:
                 end = strictjson.loads(result)
                 good = good and strictjson.fits(end, _END) and end["reason"] in REASONS and end["said"] in (None, *opinions.STATUS) and status == _status(end) and min(end["found"].values()) >= 0 and set(end["over"]) <= set(attempts._MEASURES) \

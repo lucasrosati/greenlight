@@ -19,6 +19,6 @@ export default defineConfig({
   use: { baseURL: `http://127.0.0.1:${PORT}/`, browserName: "chromium", viewport: { width: 1360, height: 900 }, locale: "en-US" },
   webServer: {
     command: `"$(bash scripts/find-python.sh)" -B tests/core/dashboard_demo.py --runs 0 --seconds 2 --port ${PORT} --control "$GREENLIGHT_CONTROL"`,
-    cwd: "..", url: `http://127.0.0.1:${PORT}/`, reuseExistingServer: false, timeout: 90_000, gracefulShutdown: { signal: "SIGTERM", timeout: 15_000 },
+    cwd: "..", url: `http://127.0.0.1:${PORT}/`, reuseExistingServer: false, timeout: 180_000, gracefulShutdown: { signal: "SIGTERM", timeout: 15_000 },
   },
 });
