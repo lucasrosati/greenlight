@@ -57,21 +57,21 @@ Keep the original registry and store. Resolve the reported `reason` first.
 
 | Reason | Operator action |
 |---|---|
-| `environment` | Check the local configuration, trusted programs and temporary directory. Fix the host setup before trying again. |
+| `environment` | Check the local configuration, trusted programs, access to Git metadata and temporary directory. Fix the host setup before trying again. |
 | `source_unavailable` | A consistent registry snapshot could not be obtained. Check active writers, disk space, availability and schema support. Retry after the condition clears. Persistent refusal needs inspection. |
 | `busy` | A session is locked or the private tool replaced project metadata during the read. Wait for the write to finish and retry. |
 | `no_checkpoint` | The run has no committed checkpoint to export. A zero count is a refusal. |
 | `missing` | A required note is absent. Replay `salvar` against the same verified source. |
 | `storage` | Check the existing project record, sessions directory, free space, write access and filesystem support. A session that has never been exported may have no directory yet. |
-| `identity`, `moved` | Verify both project IDs, ticket, run, checkout, origin and the private binding. A new checkout with the same name can have a different identity. |
+| `identity`, `moved` | Verify both project IDs, ticket, run, checkout, origin and the private binding. An unknown project or run is an identity error. A new checkout with the same name can have a different identity. |
 | `not_private`, `unsafe_directory`, `unsafe_file` | Stop. Check for links, synchronization markers, location, owner and permissions. Use private regular files and owner-only directories. A crash immediately after linking can leave two names for the same file. Only the matching staging pair can be recovered by replay. |
-| `source`, `conflict` | Preserve the records for human inspection. Never overwrite a divergent note, edit the ledger to match it or fall back to an older note. Restore only from a verified backup under the owner's recovery procedure. |
+| `source`, `conflict` | Preserve the records for human inspection. This includes invalid source text and missing Journal identity. Never overwrite a divergent note, edit the ledger to match it or fall back to an older note. Restore only from a verified backup under the owner's recovery procedure. |
 
 After a partial batch, lost response or interrupted writer, repeat the same `salvar` command. It checks existing files and publishes only missing records. Confirm `saved` with all expected events and then `historical` for the same run. Reconcile current operational evidence separately before any authorized progress.
 
 ### Abrupt shutdown during snapshot creation
 
-As with the [registry's read-only plans](registry.md), the source snapshot briefly holds a full database copy and any WAL in a private `greenlight-plan-*` directory under the host's temporary directory. It can contain other projects' state. Use local, unsynchronized scratch space outside every checkout and the private store. The normal path removes the copy before reading or writing session notes. A hard process stop can leave it behind. Have the operator establish ownership, confirm that no process still uses the specific copy and follow the local private-data retention procedure. Never attach this raw directory to a report, copy it into the session store or clean directories by wildcard.
+As with the [registry's read-only plans](registry.md), the source snapshot holds a full database copy and any WAL throughout validation of the checkpoint chain in a private `greenlight-plan-*` directory under the host's temporary directory. It can contain other projects' state. Use local, unsynchronized scratch space outside every checkout and the private store. The normal path removes the copy before reading or writing session notes. Termination during that interval can leave the copy behind, including a termination signal or a closed terminal that ends the process. Have the operator establish ownership, confirm that no process still uses the specific copy and follow the local private-data retention procedure. Never attach this raw directory to a report, copy it into the session store or clean directories by wildcard.
 
 ## Limits
 

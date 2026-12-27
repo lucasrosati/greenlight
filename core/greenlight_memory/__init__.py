@@ -51,11 +51,16 @@ def _records(a, home, validator):
     path = home / "greenlight.db"
     with registry.snapshot(path) as db:
         db.execute("PRAGMA query_only = ON")
+        # Preserve an invalid UTF-8 value as a decoding error. SQLite's
+        # default wraps it in OperationalError, just like an unavailable DB.
+        db.text_factory = bytes.decode
         store = _Snapshot(path, db, validator)
         project = store.get(a.project)
         name = journal.name(db)
         run = next((r for r in leases.history(db, a.project) if r["run_id"] == a.run), None)
-        if not name or project["project_id"] != a.project or not run or run["issue"] != a.ticket:
+        if not name:
+            raise storage.Refused("source")
+        if project["project_id"] != a.project or not run or run["issue"] != a.ticket:
             raise storage.Refused("identity")
         chain = checkpoints.of(store, run, attempts.of(db, a.run))
         if not chain:
@@ -116,11 +121,15 @@ def _command(a, env, home, validator):
             result["expected"] = 0
     except (executables.ProgramError, paths.Unreadable, gitio.GitUnavailable):
         reason = "environment"
-    except (registry.NotFound, registry.InconsistentRecord):
+    except registry.NotFound:
+        reason = "identity"
+    except registry.InconsistentRecord:
         reason = "source"
     except (registry.RegistryError, sqlite3.OperationalError, statefiles.StateError, OSError):
         if reason == "source":
             reason = "source_unavailable"
+        elif reason == "identity":
+            reason = "environment"
     except (sqlite3.Error, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
         # An exception may quote arbitrary text from the registry, filesystem or local config.
         pass

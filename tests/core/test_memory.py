@@ -68,6 +68,16 @@ def replace_metadata(name, flags, *args, **kw):
         os.replace(".new", name, src_dir_fd=directory, dst_dir_fd=directory)
     return original_open(name, flags, *args, **kw)
 
+if cut == "no-list":
+    original_listdir = os.listdir
+    def denied(path):
+        if getattr(path, "name", None) == ".git":
+            raise PermissionError("PRIVATE-CANARY")
+        return original_listdir(path)
+    os.listdir = denied
+if cut == "scratch":
+    from greenlight_core import leases
+    leases.history = lambda *args, **kw: os._exit(73)
 if cut == "metadata":
     original_open, os.open = os.open, replace_metadata
 os.link, fcntl.flock, os.fsync = publish, lock, sync
@@ -330,8 +340,8 @@ class Integrity(PrivateFixture, Runs):
         self.assertEqual(self.call("retomar", run)["context"]["journal_id"], "b" * 32)
         self.sql("UPDATE meta SET value = 'not-a-journal' WHERE key = 'journal_id'")
         with self.nothing_moves(self.private):
-            self.refused("salvar", run)
-            self.refused("retomar", run)
+            for action in ("salvar", "retomar"):
+                self.assertEqual(self.refused(action, run)["reason"], "source")
 
     def test_damaged_chain_never_exports_a_good_prefix_or_returns_a_stale_note(self):
         run, first, last = self.twice()
@@ -566,8 +576,8 @@ class Boundaries(PrivateFixture, Runs):
         run, _, last = self.twice()
         self.tampered(("UPDATE events SET record_json = CAST(X'FF' AS TEXT) WHERE event_id = ?", (last["event_id"],)))
         with self.nothing_moves(self.private):
-            self.refused("salvar", run)
-            self.refused("retomar", run)
+            for action in ("salvar", "retomar"):
+                self.assertEqual(self.refused(action, run)["reason"], "source")
 
     def test_bad_identity_does_not_echo_private_inputs(self):
         run, _ = self.interrupted_run()
@@ -631,7 +641,39 @@ class Recovery(PrivateFixture, Runs):
         self.assertEqual((json.loads(out)["reason"], self.notes()), ("busy", []))
         self.assertEqual(self.call("salvar", run)["confirmed"], 1)
 
+    def test_unknown_project_and_unknown_run_have_the_same_safe_diagnostic(self):
+        run, _ = self.interrupted_run()
+        with self.nothing_moves(self.private):
+            unknown = "prj_" + "0" * 26
+            self.assertEqual(self.refused("salvar", run, project=unknown)["reason"], "identity")
+            self.assertEqual(self.refused("retomar", "run_" + "0" * 26)["reason"], "identity")
+
+    def test_unreadable_git_metadata_is_an_environment_error(self):
+        run, _ = self.interrupted_run()
+        with self.nothing_moves(self.private):
+            child = self.child("no-list", run)
+            out, err = child.communicate(timeout=15)
+            self.assertEqual((child.returncode, err, json.loads(out)["reason"]), (2, "", "environment"))
+            self.assertNotIn("PRIVATE-CANARY", out)
+            config = self.checkout("web") / ".git/config"
+            config.rename(self.tmp / "original-config")
+            config.mkdir()  # unreadable as a file, even for a privileged test user
+            self.assertEqual(self.call("salvar", run, code=2)["reason"], "environment")
+
+    def test_interruption_while_checking_history_leaves_notes_and_registry_alone(self):
+        run, _ = self.interrupted_run()
+        with self.nothing_moves(self.private, self.db.parent):
+            child = self.child("scratch", run)
+            self.assertEqual(child.communicate(timeout=15), ("", ""))
+            self.assertEqual(child.returncode, 73)
+        # The entire test home, including any interrupted copy, is discarded by this fixture.
+        for residue in (self.tmp / "tmp").glob("greenlight-plan-*"):
+            self.assertEqual(residue.stat().st_mode & 0o777, 0o700)
+            self.assertTrue((residue / "greenlight.db").is_file())
+        self.assertEqual(self.call("salvar", run)["confirmed"], 1)
+
     def test_the_private_listing_sees_recorded_time_even_on_late_export(self):
+        self.clock = 1_600_000_000
         run, ck = self.interrupted_run()
         self.call("salvar", run)
         note, = self.notes()
@@ -675,6 +717,12 @@ class BoundaryOfTheAdapter(unittest.TestCase):
         self.assertTrue(issubclass(storage.Refused, (ValueError, RuntimeError)))
         packages = sorted((ROOT / "core/greenlight_memory").rglob("*.py"))
         self.assertTrue(packages)
+        allowed = {
+            "attempts": {"of"}, "checkpoints": {"of"}, "journal": {"name", "read"}, "leases": {"history"},
+            "executables": {"ProgramError"}, "gitio": {"GitUnavailable"}, "identity": {"local_identity"},
+            "paths": {"resolve_checkout", "Unreadable"}, "statefiles": {"StateError"}, "strictjson": {"loads", "dumps"},
+            "registry": {"load_one", "snapshot", "private_tmp", "NotFound", "InconsistentRecord", "RegistryError"},
+        }
         for path in packages:
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source)
@@ -683,10 +731,15 @@ class BoundaryOfTheAdapter(unittest.TestCase):
             self.assertFalse({part for name in imports for part in name.split(".")} & {"json", "subprocess", "resume", "approvals", "providers"}, path.name)
             self.assertNotRegex(source, r"\bos\.(system|exec|spawn|posix_spawn|popen)")
             for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                    for package, allowed in (("checkpoints", {"of"}), ("journal", {"name", "read"}), ("leases", {"history"}), ("attempts", {"of"})):
-                        if node.value.id == package:
-                            self.assertIn(node.attr, allowed, path.name)
+                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "greenlight_core":
+                    self.assertEqual(node.module, "greenlight_core")
+                    for module in node.names:
+                        self.assertIn(module.name, allowed)
+                        self.assertIsNone(module.asname)
+                if isinstance(node, ast.Import):
+                    self.assertFalse(any(m.name.split(".")[0] == "greenlight_core" for m in node.names))
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in allowed:
+                    self.assertIn(node.attr, allowed[node.value.id], path.name)
 
 
 del Reviewing, Runs
