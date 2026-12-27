@@ -77,6 +77,7 @@ parents, and Greenlight, the supervisor and both are killed while they work. Aro
 `test_skills.py` covers [skills.md](skills.md) with synthetic skills: everything that a catalog, an entry, a name, a file or a text can have wrong, the layers, that every change is another configuration and ends an approval and a claim, who is given what, byte for byte, and that nothing else on the computer is read. Its class `Shipped` holds the skills that come with Greenlight, each version by its digest in `skills-golden.json`.
 `test_dashboard.py` covers the server of [dashboard.md](dashboard.md), always as another process that the command started: who gets an answer, that nothing changes whatever is asked, each filter, what is unknown or damaged, and a stream that is lost again and again while somebody writes and the server is started anew.
 `test_control_center.py` covers what it says of tickets, reviews, usage and evidence: that no finding of a real project is in any answer, that nothing of one project is in an answer about another one, also when both have the same number of a ticket, and what is outdated, gone or damaged. `test_sightings.py` covers what is written down of GitHub.
+`test_memory.py` covers the local [private checkpoint adapter](private-checkpoints.md) with real CLI processes, synthetic registrations and a temporary private store. It checks project isolation, committed WAL data, tampering, concurrent writes, exact replay, interrupted publication and recovery. It needs no personal tool installation or user data.
 `dashboard_demo.py` is no test: it is the dashboard with synthetic projects, for a person or for the browser tests. It begins after half a minute or so.
 `discovery-golden.json` pins the discovery of each fixture: change it only together with the rules.
 
@@ -206,15 +207,15 @@ dashboard
 
 A group is a list of files, `modules`, in the workflow. Both systems run the same five lists. The class runner introduced in #86 runs up to four processes per group. Compare the elapsed time of an entire job with its 900-second timeout. Adding worker times counts overlapping work more than once.
 
-| Group | Files in `tests/core/` | macOS job on [main at 427a8e85](https://github.com/lucasrosati/greenlight/actions/runs/52001737501) |
+| Group | Files in `tests/core/` | macOS job on [main at 57ff8137](https://github.com/lucasrosati/greenlight/actions/runs/52143329623) |
 |---|---|---:|
-| 1 | `test_providers`, `test_isolation`, `test_config_cli`, `test_executables` | 198 s |
-| 2 | `test_verification`, `test_policy_verification`, `test_doctor`, `test_integrity`, `test_discover`, `test_schema` | 263 s |
-| 3 | `test_review`, `test_dashboard`, `test_bootstrap_cli`, `test_lifecycle` | 231 s |
-| 4 | `test_onboarding`, `test_journal`, `test_leases`, `test_worktrees`, `test_skills`, `test_paths` | 163 s |
-| 5 | `test_checkpoints`, `test_approval_model`, `test_tickets`, `test_registry_cli`, `test_groups`, `test_canon`, `test_policy`, plus `test_control_center` and `test_sightings` in #89 | 237 s before the two additions |
+| 1 | `test_providers`, `test_isolation`, `test_config_cli`, `test_executables` | 228 s |
+| 2 | `test_verification`, `test_policy_verification`, `test_doctor`, `test_integrity`, `test_discover`, `test_schema` | 244 s |
+| 3 | `test_review`, `test_dashboard`, `test_bootstrap_cli`, `test_lifecycle` | 306 s |
+| 4 | `test_onboarding`, `test_journal`, `test_leases`, `test_worktrees`, `test_skills`, `test_paths`, plus `test_memory` in #91 | 218 s before the addition |
+| 5 | `test_checkpoints`, `test_approval_model`, `test_tickets`, `test_registry_cli`, `test_groups`, `test_canon`, `test_policy`, `test_control_center`, `test_sightings` | 443 s |
 
-These times are one historical sample from the first and last log timestamps on 26 December. The macOS jobs used three worker processes each. Evaluate group 5 again on the C4 head with the two new modules included.
+The sample uses the first and last job log timestamps on 27 December 2026, rounded to the nearest second. Each macOS group used three worker processes. Group 4 had the shortest elapsed time before the addition in #91.
 
 - **A new test file** goes into the group that takes the least time. Until it is in one, `lint` fails and names it; the same if a file is in two groups, or if a name in a list is no file.
 - **The rest of the workflow is held by its digest.** GitHub counts a job or a step that was skipped as passed, and there are many ways to skip one: a condition, an extra entry in the matrix, a job that waits for another. So the guard does not look for them. It fails for any change of `ci.yml` outside the lists of files, also a harmless one (if CI starts at all: with another `on:` the required checks do not come, and that keeps a pull request from being merged),

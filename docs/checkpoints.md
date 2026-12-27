@@ -3,17 +3,17 @@
 What a run had done at some moment, written down by the core, and what comes next. The rules are in the spec: [Checkpoint Engine](spec/v1.md#9-checkpoint-engine). The contract is
 [`checkpoint.schema.json`](../schemas/v1/checkpoint.schema.json), which did not change.
 
-**Nothing uses it yet.** It is a part of the core (`checkpoints.py`, `resume.py`) that no command calls. It was built and tested with synthetic projects, repositories and providers.
+The core writes operational checkpoints and owns reconciliation. The dashboard reads history. The [private note adapter](private-checkpoints.md) exports committed observations and checks them on request. No command advances a run from a note.
 
 ## What a checkpoint is, and what it is not
 
 | | A checkpoint of Greenlight | A session note (`/salvar`) |
 |---|---|---|
-| Who writes it | the core, by itself | an assistant, for a person |
+| Who writes it | the core, by itself | an assistant for a person, or the C5 adapter for an explicit export |
 | About | one run of one ticket | what somebody worked on |
 | Where | the database in `$GREENLIGHT_HOME` | wherever that person keeps notes |
-| Form | the v1 contract: identifiers, digests, counts, words that the core knows | prose |
-| What decides on it | what a run does next, after it was compared with what is there | nothing in Greenlight, which neither reads nor writes one |
+| Form | the v1 contract with identifiers, digests, counts and known words | human prose or a short, allowlisted historical record |
+| What decides on it | the core compares the record with current evidence | nothing operational, even after an exact match |
 
 **A checkpoint proves no approval, no verification and no merge.** One that says `VERIFIED` tells that a verification passed; whether it holds is [worked out from its evidence](verification.md#the-manifest) each time. `authorizes_transition` is always `false`. Nothing that decides on an approval, a claim, a lease or a release knows checkpoints. A run that goes on asks for the approvals of its claim again, and what an old checkpoint says about that time does not count.
 

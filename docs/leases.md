@@ -3,7 +3,7 @@
 Who may work on a ticket now, what became of every claim, and what to do after an interruption. The rules are in the spec: [eligibility](spec/v1.md#eligibility-for-tickets),
 ["During a run"](spec/v1.md#approval-of-a-project), [resuming](spec/v1.md#94-resume-and-cognitive-checkpoints) and [leases](spec/v1.md#10-leases-and-scheduling-v1).
 
-**Nothing uses it yet.** It is a part of the core (`leases.py`) that no command calls. Nothing is eligible until the owner sets approvals up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), so nothing
+The dashboard and the [private note adapter](private-checkpoints.md) read recorded claims. Neither takes a lease or starts work. Nothing is eligible until the owner sets approvals up ([spec §17](spec/v1.md#17-open-questions-for-the-owner)), so nothing
 can be claimed. Where a run works and who does the work are in [worktrees.md](worktrees.md) and [providers.md](providers.md) (B3), and what is written down of it in [checkpoints.md](checkpoints.md) (B4); its effects outside of the host are a later phase. It was built and tested with synthetic projects, Issues, keys and processes.
 
 ## A lease

@@ -755,7 +755,9 @@ def _decide(options):
 def build_parser():
     p = argparse.ArgumentParser(prog="greenlight", description="Greenlight control plane (Project Registry, configuration and policy).")
     p.add_argument("--version", action="version", version=f"greenlight {VERSION}")
+    from greenlight_memory import add_commands
     sub = p.add_subparsers(dest="cmd", required=True)
+    add_commands(sub, _issue, load_roots)
     r = sub.add_parser("register", help="register one explicitly authorized repository (never READY)")
     r.add_argument("--repo", required=True, help="absolute path of the repository's top level")
     r.add_argument("--name", required=True, type=_alias, help="unique alias")
