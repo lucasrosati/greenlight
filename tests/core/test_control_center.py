@@ -3,14 +3,16 @@
 The views are asked directly. What they show comes from real operations of the core on synthetic projects, with the simulated reviewer of test_review.
 """
 import contextlib
+import email.message
 import json
 import sqlite3
+import types
 import unittest
 import unittest.mock
 
-from greenlight_core import attempts, journal, opinions, policy, review, sightings, verification, views, worktrees
+from greenlight_core import attempts, dashboard, journal, opinions, policy, registry, review, sightings, verification, views, worktrees
 from test_checkpoints import COMMIT, WORK
-from test_dashboard import Looks
+from test_dashboard import Looks, Served
 from test_leases import START, stamp
 from test_review import FAIL, PASS, SECRET, TICKET, Reviewing, answer, finding
 from test_verification import check, sh
@@ -197,6 +199,7 @@ class Reviews(Center):
             self.sql(f"INSERT INTO project_revisions SELECT {its}, revision, record_json, actor, reason, recorded_at FROM project_revisions WHERE project_id = ? LIMIT 1", self.ids["web"])
         self.assertNotIn("canary", self.everything())
         self.assertEqual([(p["alias"], p["damaged"]) for p in self.ask("/api/projects")["projects"]], [("api", False), ("tool", False), ("web", False)] + [(None, True)] * 4)
+        self.assertEqual([self.ask(w)["damaged"] for w in ("/api/tickets", "/api/reviews", "/api/usage")] + [self.ask()["uncounted"]], [4] * 4)  # and every page says so
 
     def test_a_verification_without_a_commit(self):
         """Its digest is right. It stops nobody else from being shown."""
@@ -206,7 +209,7 @@ class Reviews(Center):
             v, = verification.of(h.store.db, run_id)
         self.seen("api", number=9, issue=9)
         self.sql("DROP TRIGGER verifications_no_update")
-        for change in (lambda m: m.pop("head_sha"), lambda m: m.update(head_sha="/home/canary"), lambda m: m.update(head_sha=["canary"])):
+        for change in (lambda m: m.pop("head_sha"), lambda m: m.update(head_sha="/home/canary"), lambda m: m.update(head_sha=["canary"]), lambda m: m.update(head_sha=5)):
             m = json.loads(json.dumps(v["manifest"]))
             change(m)
             self.sql("UPDATE verifications SET manifest_json = ?, manifest_hash = ?", json.dumps(m), policy.digest(m))
@@ -214,6 +217,83 @@ class Reviews(Center):
             self.assertEqual({t["issue"]: t["verification_damaged"] for t in said["tickets"]}, {9: False, 12: True})
             self.assertIsNone(self.of(run_id)["verifications"])
             self.assertNotIn("canary", self.everything(run_id))
+
+    def test_a_verification_without_a_commit_after_one_that_passed(self):
+        """Whoever reads the checkpoints looks at the commit of each. The core says that it is damaged, and the run is shown."""
+        with self.verified() as (h, run_id, _, _):
+            self.host = self.host._replace(env={**self.host.env, "X": "1"})
+            with unittest.mock.patch.object(verification, "_check", side_effect=KeyboardInterrupt), unittest.mock.patch.object(verification, "settle"), contextlib.suppress(KeyboardInterrupt):
+                self.verify(h, run_id, 2)
+            m = verification.of(h.store.db, run_id)[1]["manifest"]
+        for change in (lambda x: x.pop("head_sha"), lambda x: x.update(head_sha=["canary"]), lambda x: x.update(head_sha=5)):
+            its = json.loads(json.dumps(m))
+            change(its)
+            self.sql("DROP TRIGGER verifications_no_update")  # whoever opens the registry to write puts it back
+            self.sql("UPDATE verifications SET manifest_json = ?, manifest_hash = ? WHERE number = 2", json.dumps(its), policy.digest(its))
+            said = self.of(run_id)
+            self.assertEqual((said["damaged"], said["verifications"], said["checkpoints"], len(said["sessions"]), self.ticket()["verification_damaged"]), (False, None, None, 1, True))
+            with self.store() as s, self.assertRaises(registry.InconsistentRecord):
+                verification.of(s.db, run_id)
+
+    def test_a_run_and_its_ticket_say_the_same(self):
+        with self.verified() as (h, run_id, _, _):
+            pass
+        whole = self.saved()
+        for table, column in (("verifications", "started_at"), ("verification_ends", "recorded_at")):
+            with self.subTest(table):
+                self.restore(whole)
+                self.sql(f"DROP TRIGGER {table}_no_update")
+                self.sql(f"UPDATE {table} SET {column} = '2026-02-31T12:00:00Z'")
+                self.assertEqual((self.of(run_id)["verifications"], self.ticket()["verification"], self.ticket()["verification_damaged"]), (None, None, True))
+
+    def test_a_manifest_without_its_attempt(self):
+        """Its digest is right. What is missing is said to be damaged, and the page of its run is there all the same."""
+        with self.verified() as (h, run_id, _, _):
+            r = self.review(h, run_id)
+            v, = verification.of(h.store.db, run_id)
+        whole = self.saved()
+        for table, m, part in (("verifications", v["manifest"], "verifications"), ("reviews", r["manifest"], "reviews")):
+            for change in (lambda x: x.pop("attempt"), lambda x: x.update(attempt="/home/canary"), lambda x: x.update(attempt=None), lambda x: x.pop("fingerprint"), lambda x: x.update(fingerprint=None)):
+                with self.subTest(table):
+                    self.restore(whole)
+                    self.sql(f"DROP TRIGGER {table}_no_update")
+                    its = json.loads(json.dumps(m))
+                    change(its)
+                    self.sql(f"UPDATE {table} SET manifest_json = ?, manifest_hash = ?", json.dumps(its), policy.digest(its))
+                    said = self.of(run_id)
+                    self.assertEqual((said["damaged"], said[part], said["checkpoints"], len(said["sessions"])), (False, None, None, 1))
+                    self.assertNotIn("canary", self.everything(run_id))
+
+    def test_a_size_that_no_file_can_have(self):
+        """The ledger can say any number of what was kept. Nothing is read by it, and it stops nobody else from being shown."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        self.seen("api", number=9, issue=9)
+        whole = self.saved()
+        for table, at in (("verification_ends", "$.checks[0].evidence[0].bytes"), ("review_ends", "$.evidence.bytes")):
+            for n in (2 ** 63 - 1, 0, -2, -9):
+                with self.subTest(table, bytes=n):
+                    self.restore(whole)
+                    self.sql(f"DROP TRIGGER {table}_no_update")
+                    self.sql(f"UPDATE {table} SET result_json = json_set(result_json, ?, ?)", at, n)
+                    self.assertEqual({t["issue"] for t in self.ask("/api/tickets")["tickets"]}, {9, 12})
+                    self.everything(run_id)
+                    r = self.of(run_id)
+                    self.assertEqual((r["verifications"] if table == "verification_ends" else r["reviews"])[0]["evidence"], "gone")
+
+    def test_the_first_and_the_last_year(self):
+        """Such a day is in no year at all for somebody in another zone."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        whole = self.saved()
+        for table in ("attempt_ends", "review_ends"):
+            for at in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"):
+                for tz in (840, -840):
+                    with self.subTest(table, at=at, tz=tz):
+                        self.restore(whole)
+                        self.sql(f"DROP TRIGGER {table}_no_update")
+                        self.sql(f"UPDATE {table} SET recorded_at = ?", at)
+                        self.assertEqual((self.ask("/api/usage", tz=tz)["damaged"], self.ask("/api/summary", tz=tz)["uncounted"]), (1, 1))
 
     def test_a_day_that_there_is_not(self):
         """It has the form of a time. It stops nobody else from being shown."""
@@ -284,7 +364,7 @@ class Counts(Center):
                 self.host = before._replace(env={**before.env, "X": "1"})
             with unittest.mock.patch.object(attempts, "_supervise", supervise):
                 self.assertEqual(self.review(h, run_id)["end"]["reason"], verification.MOVED)
-            self.assertEqual(self.both(run_id), ([None], [False]))
+            self.assertEqual(self.both(run_id), ([None], [None]))  # nobody looked yet whether that is back
             self.next(h, run_id)
             self.assertEqual(self.both(run_id), ([False], [False]))
             self.host = before
@@ -301,8 +381,9 @@ class Counts(Center):
                 return out
             with unittest.mock.patch.object(verification, "_check", check_):
                 self.assertEqual(self.verify(h, run_id)["end"]["reason"], verification.MOVED)
-            self.assertEqual(self.both(run_id), ([False], []))
+            self.assertEqual(self.both(run_id), ([None], []))
             self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([False], []))
             self.assertEqual(self.phases(run_id)[-1][1], "IMPLEMENTED")
             self.host = before
             self.next(h, run_id)
@@ -319,8 +400,127 @@ class Counts(Center):
             with self.subTest(change):
                 self.assertEqual(self.both(run_id)[0], [None])
 
-    def test_until_the_work_is_another_one(self):
+    def test_work_that_is_not_committed(self):
+        """It gets a diagnosis, and no phase for that. So nobody wrote down whether it still holds, until the core finds other work."""
+        with self.implemented(check(), work=(WORK,)) as (h, run_id, where):
+            self.verify(h, run_id)
+            self.assertEqual((self.of(run_id)["phase"], self.of(run_id)["verifications"][0]["head_sha"], self.both(run_id)), ("IMPLEMENTED", None, ([None], [])))
+            self.assertEqual({k: self.ticket()["verification"][k] for k in ("head_sha", "status", "counts")}, {"head_sha": None, "status": "inconclusive", "counts": None})
+            self.host = self.host._replace(env={**self.host.env, "X": "1"})
+            self.next(h, run_id)
+            self.assertEqual((self.of(run_id)["phase"], self.both(run_id)), ("IMPLEMENTED", ([None], [])))  # the core knows that it is of something else, and wrote nothing
+            self.verify(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([None, None], []))
+            (where / "code/a.txt").write_text("by hand\n")
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id), ([False, False], []))
+
+    def test_what_is_over_stays_so(self):
+        """Two diagnoses of the next attempt leave nothing open of the verification before them, nor of its commit."""
+        with self.verified() as (h, run_id, where, head):
+            self.pull(head)
+            (where / "code/a.txt").write_text("by hand\n")
+            self.implement(h, run_id, "echo better > code/new.txt", number=2)  # and commits nothing
+            self.verify(h, run_id, 2)
+            self.host = self.host._replace(env={**self.host.env, "X": "1"})
+            self.verify(h, run_id, 3)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([False, None, None], []), "implemented"))
+
+    def test_a_failure_that_is_back_before_anybody_looked(self):
+        """The host was another one when the verification ended, and is the first one again. The core waits for a person because of the failure, and has nothing to write down: the page does not say that it is outdated."""
+        with self.implemented(sh("unit", "exit 1")) as (h, run_id, where):
+            self.pull(self.git("rev-parse", "HEAD", cwd=where))
+            real, before = verification._check, self.host
+
+            def check_(*args):
+                out = real(*args)
+                self.host = before._replace(env={**before.env, "X": "1"})
+                return out
+            with unittest.mock.patch.object(verification, "_check", check_):
+                end = self.verify(h, run_id)["end"]
+            self.assertEqual((end["status"], end["reason"]), ("fail", verification.MOVED))
+            self.host = before
+            for _ in range(2):
+                self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([None], []), "unsure"))
+                self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "person"})
+
+    def test_an_earlier_verification_can_be_back(self):
+        """What it depends on was another thing when the next one began, and came back while that one ran. The core goes by the first one again, and writes nothing down."""
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            real, before = verification._check, self.host
+            self.host = before._replace(env={**before.env, "X": "1"})
+
+            def check_(*args):
+                out = real(*args)
+                self.host = before
+                return out
+            with unittest.mock.patch.object(verification, "_check", check_):
+                self.assertEqual(self.verify(h, run_id, 2)["end"]["reason"], verification.MOVED)
+            for _ in range(2):
+                self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([None, None], []), "unsure"))
+                self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "review"})
+            self.review(h, run_id)
+            self.assertEqual(self.both(run_id), ([True, False], [True]))  # it names the first one
+            self.host = before._replace(env={**before.env, "X": "1"})
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "verify"})
+            self.assertEqual((self.phases(run_id)[-1][2], self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (journal.REVIEW_OVER, ([None, None], [False]), "unsure"))  # the core is with the second one now, and only says that the review is over
+            self.host = before
+            self.assertEqual(self.step(h, run_id)["phase"], "REVIEWING")
+            self.assertEqual(self.both(run_id), ([True, False], [True]))
+
+    def test_what_is_open_is_only_of_this_work(self):
+        """Something was changed while the second work was reviewed. Of the first one it is known that it is over."""
         with self.verified() as (h, run_id, where, _):
+            self.implement_again(h, run_id, where)
+            self.verify(h, run_id, 2)
+            real, before = attempts._supervise, self.host
+
+            def supervise(*args):
+                real(*args)
+                self.host = before._replace(env={**before.env, "X": "1"})
+            with unittest.mock.patch.object(attempts, "_supervise", supervise):
+                self.assertEqual(self.review(h, run_id)["end"]["reason"], verification.MOVED)
+            self.assertEqual(self.both(run_id), ([False, None], [None]))
+
+    def test_what_a_review_found_stays_so_for_its_commit(self):
+        """Another reviewer or another host makes nothing undone, and the core still waits for a person. Other work is another question."""
+        with self.verified() as (h, run_id, where, head):
+            self.pull(head)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            its, before = self.reviewers["codex"], self.host
+            now = lambda: (self.both(run_id), self.ticket()["review"]["counts"], self.ticket()["pulls"][0]["commit_is"])
+            self.assertEqual(now(), (([True], [True]), True, "found"))
+            self.reviewers = {"codex": its._replace(env={**its.env, "X": "1"})}
+            self.assertEqual(self.step(h, run_id), {"phase": "VERIFYING", "next": "person"})
+            self.assertEqual(now(), (([True], [True]), True, "found"))
+            self.host = before._replace(env={**before.env, "X": "1"})
+            self.assertEqual(self.step(h, run_id), {"phase": "IMPLEMENTED", "next": "verify"})
+            self.assertEqual(now(), (([False], [True]), True, "found"))
+            (where / "code/a.txt").write_text("by hand\n")
+            self.assertEqual(self.step(h, run_id)["phase"], "IMPLEMENTING")
+            self.assertEqual(now(), (([False], [False]), False, "found"))  # of the work it says nothing any more, and of the commit it does
+
+    def test_an_alarm_without_an_answer(self):
+        """It said that something is wrong and then failed. That is no answer, and the core waits for a person all the same."""
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.answers(answer(FAIL, finding("high")), after="exit 3")
+            r = self.review(h, run_id)
+            self.assertEqual((r["end"]["status"], r["end"]["alarm"]), ("inconclusive", True))
+            its = self.reviewers["codex"]
+            for host in (its, its._replace(env={**its.env, "X": "1"})):
+                self.reviewers = {"codex": host}
+                self.assertEqual(self.step(h, run_id)["next"], "person")
+                self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([True], [True]), "found"))
+            self.sql("DROP TRIGGER reviews_no_update")
+            self.sql("UPDATE reviews SET manifest_hash = ?", policy.digest("another"))
+            t = self.ticket()
+            self.assertEqual((t["verification"]["counts"], t["review_damaged"], t["pulls"][0]["commit_is"]), (True, True, "unsure"))  # it is verified, and what was found cannot be read
+
+    def test_until_the_work_is_another_one(self):
+        with self.verified() as (h, run_id, where, head):
             self.assertEqual(self.both(run_id), ([True], []))
             self.review(h, run_id)
             self.assertEqual(self.both(run_id), ([True], [True]))
@@ -329,7 +529,7 @@ class Counts(Center):
             self.next(h, run_id)
             self.assertEqual(self.both(run_id), ([False], [False]))
             t = self.ticket()
-            self.assertEqual((t["verification"], t["review"]["status"], t["review"]["counts"]), ({"number": 1, "status": "pass", "counts": False, "evidence": "there"}, "pass", False))
+            self.assertEqual((t["verification"], t["review"]["status"], t["review"]["counts"]), ({"number": 1, "head_sha": head, "status": "pass", "counts": False, "evidence": "there"}, "pass", False))
             self.git("checkout", "-q", "code/a.txt", cwd=where)
             self.next(h, run_id)
             self.assertEqual(self.both(run_id), ([True], [True]))
@@ -345,6 +545,145 @@ class Counts(Center):
     def implement_again(self, h, run_id, where):
         (where / "code/a.txt").write_text("by hand\n")
         self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
+
+    def test_while_the_next_verification_goes_on(self):
+        """The core goes by the one that it began, and by no earlier one before that has an end. The same of work that is not committed."""
+        for work, first in (((WORK, COMMIT), True), ((WORK,), None)):
+            with self.subTest(work), self.implemented(check(), work=work) as (h, run_id, _):
+                self.verify(h, run_id)
+                self.assertEqual(self.both(run_id), ([first], []))
+                self.host = self.host._replace(env={**self.host.env, "X": str(len(work))})
+                real, seen = verification._check, []
+
+                def check_(*args):
+                    seen.append(self.both(run_id))
+                    return real(*args)
+                with unittest.mock.patch.object(verification, "_check", check_):
+                    self.verify(h, run_id, 2)
+                self.assertEqual((seen, self.both(run_id)), ([([False, first], [])], ([None, None], [])))
+                h.release(run_id, "abandoned")
+
+    def test_a_configuration_that_is_over(self):
+        """Its revision only goes up, also if it says the same again. So a verification of an earlier one is not back, and that is known."""
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.configure(check(), task_timeout_s=900)
+            self.configure(check())
+            self.next(h, run_id)
+            self.verify(h, run_id, 2)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([False, True], []), "verified"))
+
+    def configured_after(self, module, name):
+        """Somebody configures the project right after this: at last as it was, and that is another revision all the same."""
+        real = getattr(module, name)
+
+        def do(*args):
+            out = real(*args)
+            self.configure(check(), task_timeout_s=900)
+            self.configure(check())
+            return out
+        return unittest.mock.patch.object(module, name, do)
+
+    def test_a_configuration_that_was_over_before_it_ended(self):
+        """That it says itself that something was changed is all that the core wrote. It is not back again either."""
+        with self.implemented(check()) as (h, run_id, _):
+            with self.configured_after(verification, "_check"):
+                self.assertEqual(self.verify(h, run_id)["end"]["reason"], verification.MOVED)
+            self.assertEqual(self.both(run_id), ([False], []))
+            self.verify(h, run_id, 2)
+            self.assertEqual(self.both(run_id), ([False, True], []))
+
+    def test_a_configuration_that_was_over_before_a_review_ended(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            with self.configured_after(attempts, "_supervise"):
+                self.assertEqual(self.review(h, run_id)["end"]["reason"], verification.MOVED)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([False], [False]), "implemented"))
+
+    def test_configuration_replaced_during_an_unanswered_review(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.answers("no answer")
+            self.clock += 2
+            with self.configured_after(attempts, "_supervise"):
+                end = self.review(h, run_id)["end"]
+            self.assertEqual(end["status"], "inconclusive")
+            self.assertNotEqual(end["reason"], verification.MOVED)
+            self.assertEqual(self.both(run_id), ([False], [False]))
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "implemented")
+            self.assertIs(self.ask("/api/reviews")["reviews"][0]["counts"], False)
+
+    def test_a_new_configuration_in_the_same_second_is_not_a_clock_order(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.configure(check(), task_timeout_s=900)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([None], []), "unsure"))
+
+    def test_later_configuration_without_another_run_event(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.review(h, run_id)
+            self.clock += 1
+            self.configure(check(), task_timeout_s=900)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([False], [False]), "implemented"))
+
+    def test_other_work_in_a_blocked_checkpoint(self):
+        with self.verified() as (h, run_id, where, head):
+            self.pull(head)
+            self.review(h, run_id)
+            (where / "code/a.txt").write_text("changed just before the approval was refused\n")
+            self.wrong = {"web": {"ticket": ("failed", None)}}
+            self.assertEqual(self.step(h, run_id)["phase"], "BLOCKED")
+            self.assertEqual(self.of(run_id)["checkpoints"][-1]["changed_files"], 1)
+            self.assertEqual((self.both(run_id), self.ticket()["pulls"][0]["commit_is"]), (([False], [False]), "implemented"))
+
+    def test_last_activity_includes_both_gates(self):
+        with self.implemented(check()) as (h, run_id, _):
+            def latest():
+                when = stamp(self.clock)
+                self.assertEqual(self.of(run_id)["changed_at"], when)
+                self.assertEqual(self.ticket()["changed_at"], when)
+                self.assertEqual(self.ask("/api/projects", project=h.project_id)["projects"][0]["last_run_at"], when)
+            self.clock += 2
+            self.verify(h, run_id)
+            latest()
+            self.clock += 2
+            self.answers(answer())
+            self.review(h, run_id)
+            latest()
+
+    def test_a_failed_verification_is_never_called_verified(self):
+        with self.implemented(sh("unit", "exit 3")) as (h, run_id, where):
+            self.pull(self.git("rev-parse", "HEAD", cwd=where))
+            self.assertEqual(self.verify(h, run_id)["end"]["status"], "fail")
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "failed")
+
+    def test_pass_needs_the_evidence_and_its_verification(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.review(h, run_id)
+        by_role = {b"review-result" in p.read_bytes(): p for p in self.evidence(run_id).iterdir()}
+        for role, path in by_role.items():
+            with self.subTest(review=role):
+                kept = path.read_bytes()
+                path.write_bytes(b"{}")
+                self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "unsure")
+                self.assertEqual(self.ticket()["review"].get("verification_missing", False), not role)
+                path.write_bytes(kept)
+                self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "reviewed")
+
+    def test_an_attempt_that_failed_and_left_the_commit(self):
+        """What a review found in a commit is not outdated by an attempt that ended with that commit, whatever became of the attempt. By one that goes on, or that left something else, it is."""
+        with self.verified() as (h, run_id, where, _):
+            self.answers(answer(FAIL, finding("high")))
+            self.assertEqual(self.review(h, run_id)["end"]["status"], "fail")
+            self.assertEqual(self.both(run_id)[1], [True])
+            (where / "code" / "a.txt").write_text("somebody else\n")
+            self.next(h, run_id)
+            self.assertEqual(self.both(run_id)[1], [False])
+            for number, work, stays in ((2, "true", False), (3, "git checkout -q -- . && git clean -fdq", True)):
+                self.assertEqual(self.implement(h, run_id, work, "exit 3", number=number)["end"]["outcome"], "failed")
+                self.assertEqual((self.of(run_id)["phase"], self.both(run_id)), ("IMPLEMENTING", ([False], [stays])))
 
     def test_until_an_input_is_another_one(self):
         with self.verified() as (h, run_id, _, _):
@@ -395,7 +734,9 @@ class Counts(Center):
                 v = self.verify(h, run_id)
             self.assertEqual(v["end"]["reason"], verification.MOVED)
             its, = self.of(run_id)["verifications"]
-            self.assertEqual((its["counts"], self.of(run_id)["phase"]), (False, "VERIFYING"))
+            self.assertEqual((its["counts"], self.of(run_id)["phase"]), (None, "VERIFYING"))
+            self.next(h, run_id)
+            self.assertEqual((self.both(run_id), self.of(run_id)["phase"]), (([False], []), "IMPLEMENTING"))  # and now somebody looked
 
     def test_evidence_of_a_part(self):
         """Another check took what this one had left, and the core said so."""
@@ -549,6 +890,415 @@ class Tickets(Center):
             self.verify(h, run_id, 2)
             self.assertEqual((self.ticket()["verification"]["counts"], self.ticket()["pulls"][0]["commit_is"]), (None, "unsure"))
 
+    def test_a_commit_of_which_the_records_do_not_add_up(self):
+        """That is not the same as that nothing was said of it."""
+        with self.verified() as (h, run_id, _, head):
+            pass
+        self.pull(head)
+        self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "verified")
+        self.sql("DROP TRIGGER verifications_no_update")
+        self.sql("UPDATE verifications SET manifest_hash = ?", policy.digest("another"))
+        t = self.ticket()
+        self.assertEqual((t["verification_damaged"], t["pulls"][0]["commit_is"]), (True, "unsure"))
+
+    def test_records_of_before_that_do_not_add_up(self):
+        """A verification is over by the phase, whatever it said. What a review found is not, and one that cannot be read could be of this commit."""
+        with self.verified() as (h, run_id, where, _):
+            self.review(h, run_id)
+            (where / "code/a.txt").write_text("by hand\n")
+            self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
+            self.pull(self.git("rev-parse", "HEAD", cwd=where))
+        whole = self.saved()
+        for table, said in (("reviews", "unsure"), ("verifications", "implemented")):
+            with self.subTest(table):
+                self.restore(whole)
+                self.sql(f"DROP TRIGGER {table}_no_update")
+                self.sql(f"UPDATE {table} SET manifest_hash = ?", policy.digest("another"))
+                t = self.ticket()
+                self.assertEqual((t[f"{table[:-1]}_damaged"], t["pulls"][0]["commit_is"]), (True, said))
+
+    def test_a_rejection_survives_a_lost_gate_receipt(self):
+        """A review has two independent Journal records. Neither a missing
+        gate nor a displaced gate may turn a rejection into a positive label."""
+        with self.verified() as (h, first, where, head):
+            self.pull(head)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, first)
+            h.release(first, "abandoned")
+        with self.working() as (h, again, _):
+            self.implement(h, again, f"git fetch -q '{where}' {head}; git reset -q --hard {head}")
+            self.verify(h, again)
+            self.assertEqual(self.step(h, again)["next"], "person")
+        saved = self.saved()
+        for change in ("DELETE FROM events", "UPDATE events SET project_id = ?", "DELETE FROM review_ends"):
+            with self.subTest(change):
+                self.restore(saved)
+                if change.endswith("review_ends"):
+                    self.sql("DROP TRIGGER review_ends_no_delete")
+                    self.sql(change)
+                else:
+                    self.sql("DROP TRIGGER events_no_" + ("update" if change.startswith("UPDATE") else "delete"))
+                    args = [self.ids["api"]] if "?" in change else []
+                    self.sql(change + " WHERE run_id = ? AND type='gate.decision' AND json_extract(record_json, '$.payload.gate')='review'", *args, first)
+                self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "unsure" if change.endswith("review_ends") else "found")
+                self.assertEqual(self.ask("/api/reviews", project=self.ids["api"])["total"], 0)
+                self.assertEqual(self.of(again)["verifications"][0]["status"], "pass")
+
+    def test_a_lost_gate_preserves_the_warning_but_cannot_confirm_a_pass(self):
+        for fail in (False, True):
+            work = (f"echo change-{int(fail)} > code/a.txt", COMMIT)
+            with self.subTest(fail=fail), self.verified(work=work) as (h, run_id, _, head):
+                if fail:
+                    self.answers(answer(FAIL, finding("high")))
+                self.review(h, run_id)
+                self.pull(head)
+                self.sql("DROP TRIGGER events_no_delete")
+                self.sql("DELETE FROM events WHERE run_id = ? AND type='gate.decision' AND json_extract(record_json, '$.payload.gate')='review'", run_id)
+                ticket = self.ticket()
+                self.assertEqual(ticket["pulls"][0]["commit_is"], "found" if fail else "unsure")
+                self.assertIsNone(ticket["review"]["counts"])
+                self.assertEqual(ticket["review"]["status"], "fail" if fail else "pass")
+                h.release(run_id, "abandoned")
+
+    def test_a_claim_alone_cannot_establish_a_different_sha(self):
+        with self.verified() as (h, first, _, head):
+            self.pull(head)
+            h.release(first, "abandoned")
+        with self.working() as (h, again, _):
+            t = self.ticket()
+            self.assertEqual((t["run"]["run_id"], t["run"]["attempts"], t["pulls"][0]["commit_is"]), (again, 0, "unknown"))
+            self.assertIsNone(t["verification"])
+
+    def test_the_journal_started_when_the_run_was_released(self):
+        with self.working() as (h, run_id, _):
+            self.implement(h, run_id, "exit 3")
+            self.implement(h, run_id, WORK, COMMIT, number=2)
+            h.release(run_id, "finished")
+        self.sql("DROP TRIGGER events_no_delete")
+        self.sql("DELETE FROM events WHERE run_id=? AND type NOT IN ('lease.released', 'run.finished')", run_id)
+        history = self.of(run_id)
+        self.assertFalse(history["damaged"])
+        self.assertEqual([x["outcome"] for x in history["sessions"]], ["failed", "done"])
+        self.assertIsNone(history["phase"])
+
+    def test_a_later_rejection_supersedes_the_pass_on_the_same_commit(self):
+        """The old verdict is still readable, but no filtered view may call it current."""
+        with self.verified() as (h, first, where, head):
+            self.assertEqual(self.review(h, first)["end"]["status"], "pass")
+            h.release(first, "abandoned")
+        self.pull(head)
+        with self.working() as (h, again, _):
+            self.implement(h, again, f"git fetch -q '{where}' {head}; git reset -q --hard {head}")
+            self.assertEqual(self.verify(h, again)["end"]["status"], "pass")
+            self.answers(answer(FAIL, finding("high")))
+            self.assertEqual(self.review(h, again)["end"]["status"], "fail")
+            self.assertEqual(self.step(h, again)["next"], "person")
+        self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "found")
+        current, past = self.ask("/api/reviews")["reviews"]
+        self.assertEqual((current["run_id"], current["counts"], current["status"]), (again, True, "fail"))
+        self.assertEqual((past["run_id"], past["counts"], past["status"], past["evidence"]), (first, False, "pass", "there"))
+        self.assertEqual(self.ask("/api/reviews", verdict="pass")["reviews"], [past])
+        self.assertIs(self.of(first)["reviews"][0]["counts"], False)
+        self.assertIs(self.of(first)["verifications"][0]["counts"], False)
+
+    def test_new_work_on_one_ticket_does_not_age_another_project(self):
+        with self.verified(alias="api") as (h, other, _, _):
+            self.review(h, other)
+            h.release(other, "finished")
+        with self.verified() as (h, first, _, head):
+            self.review(h, first)
+            h.release(first, "abandoned")
+        with self.working() as (h, again, path):
+            self.implement(h, again, "echo next > code/a.txt", COMMIT)
+            self.assertNotEqual(self.git("rev-parse", "HEAD", cwd=path), head)
+        self.assertIs(self.of(first)["reviews"][0]["counts"], False)
+        self.assertIs(self.of(first)["verifications"][0]["counts"], False)
+        self.assertIs(self.of(other)["reviews"][0]["counts"], True)
+        self.assertIs(self.of(other)["verifications"][0]["counts"], True)
+
+    def test_unreadable_reviews_can_hide_a_rejection_of_an_older_commit(self):
+        with self.verified() as (h, run_id, where, head):
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            self.pull(head)
+            (where / "code/a.txt").write_text("changed by a person\n")
+            self.implement(h, run_id, "echo again > code/a.txt", COMMIT, number=2)
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "found")
+        self.sql("DROP TRIGGER reviews_no_update")
+        self.sql("UPDATE reviews SET manifest_hash = ?", policy.digest("changed"))
+        self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "unsure")
+
+    def test_a_failed_attempt_only_observed_a_commit(self):
+        with self.working() as (h, run_id, where):
+            result = self.implement(h, run_id, WORK, COMMIT, "exit 3")["end"]
+            self.assertEqual(result["outcome"], "failed")
+            self.pull(self.git("rev-parse", "HEAD", cwd=where))
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "observed")
+
+    def test_closed_attempts_predating_the_journal_are_history(self):
+        with self.working() as (h, run_id, _):
+            self.implement(h, run_id, "exit 3")
+            self.implement(h, run_id, WORK, COMMIT, number=2)
+            h.release(run_id, "finished")
+        self.sql("DROP TRIGGER events_no_delete")
+        self.sql("DELETE FROM events WHERE run_id = ?", run_id)
+        history = self.of(run_id)
+        self.assertFalse(history["damaged"])
+        self.assertIsNone(history["phase"])
+        self.assertEqual([x["outcome"] for x in history["sessions"]], ["failed", "done"])
+        self.assertEqual(self.ask("/api/usage")["total"]["sessions"], 2)
+
+    def test_runs_identifies_an_omitted_project(self):
+        with self.working() as (h, run_id, _):
+            self.implement(h, run_id, WORK, COMMIT)
+        self.sql("DROP TRIGGER claims_no_update")
+        self.sql("UPDATE claims SET base_commit = 'damaged'")
+        self.assertEqual((self.ask("/api/runs")["total"], self.ask("/api/runs")["damaged"]), (0, 1))
+        self.assertEqual(self.ask("/api/runs", project=self.ids["api"])["damaged"], 0)
+
+    def test_what_was_found_in_another_run_of_the_same_approval(self):
+        """To abandon a run makes nothing undone, for the core and for the page."""
+        with self.verified() as (h, first, where, head):
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, first)
+            h.release(first, "abandoned")
+        self.pull(head)
+        with self.working() as (h, again, _):
+            self.implement(h, again, f"git fetch -q '{where}' {head}; git reset -q --hard {head}")
+            self.assertEqual((self.ticket()["run"]["run_id"], self.ticket()["pulls"][0]["commit_is"]), (again, "found"))
+            self.verify(h, again)
+            self.assertEqual((self.step(h, again), self.ticket()["pulls"][0]["commit_is"]), ({"phase": "VERIFYING", "next": "person"}, "found"))
+        self.sql("DROP TRIGGER reviews_no_update")
+        self.sql("UPDATE reviews SET manifest_hash = ?", policy.digest("another"))
+        t = self.ticket()
+        self.assertEqual((t["verification"]["counts"], t["review"], t["pulls"][0]["commit_is"]), (True, None, "unsure"))  # it is verified here, and what the other run found cannot be read
+
+    def test_while_another_attempt_goes_on(self):
+        """What a review found in a commit does not go away because somebody works on it. What the attempt leaves is not known before it ends, so no other commit is said to be of something else."""
+        with self.verified() as (h, run_id, where, head):
+            self.pull(head)
+            self.pull("b" * 40, number=41)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            now = lambda: {p["number"]: p["commit_is"] for p in self.ticket()["pulls"]}
+            self.assertEqual(now(), {40: "found", 41: "another"})
+            (where / "code/a.txt").write_text("by hand\n")
+            real, seen = attempts._supervise, []
+
+            def supervise(*args):
+                seen.append((self.of(run_id)["sessions"][-1]["outcome"], now()))
+                return real(*args)
+            with unittest.mock.patch.object(attempts, "_supervise", supervise):
+                self.implement(h, run_id, "echo better > code/new.txt", COMMIT, number=2)
+            self.assertEqual(seen, [(None, {40: "found", 41: "unknown"})])
+            self.pull(self.git("rev-parse", "HEAD", cwd=where), number=42)
+            self.assertEqual(now(), {40: "found", 41: "another", 42: "implemented"})  # the old PR still proposes the rejected SHA
+
+    def test_an_interrupted_attempt_cannot_clear_a_rejection(self):
+        with self.verified() as (h, run_id, where, head):
+            self.pull(head)
+            self.pull("f" * 40, number=41)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            (where / "code/a.txt").write_text("more work\n")
+            with unittest.mock.patch.object(attempts, "_supervise", side_effect=KeyboardInterrupt), unittest.mock.patch.object(attempts, "settle"), contextlib.suppress(KeyboardInterrupt):
+                self.implement(h, run_id, WORK, number=2)
+            with unittest.mock.patch.object(worktrees, "look", side_effect=worktrees.WorktreeError("unavailable worktree")):
+                attempts.settle(h, run_id, self.env)
+            self.assertIsNone(self.of(run_id)["sessions"][-1]["work"])
+            self.assertEqual(self.of(run_id)["sessions"][-1]["outcome"], "interrupted")
+            self.assertEqual({p["number"]: p["commit_is"] for p in self.ticket()["pulls"]}, {40: "found", 41: "unknown"})
+
+    def test_a_review_here_and_one_elsewhere_that_cannot_be_read(self):
+        """On this path a verification holds and review.stage asks _same about the matching approval. That read fails here. Paths stopping before review.stage need not read any other run."""
+        with self.verified() as (h, first, where, head):
+            self.review(h, first)
+            h.release(first, "abandoned")
+        self.pull(head)
+        with self.working() as (h, again, _):
+            self.implement(h, again, f"git fetch -q '{where}' {head}; git reset -q --hard {head}")
+            self.verify(h, again)
+            self.review(h, again)
+            now = lambda: (lambda t: (t["verification"]["counts"], t["review"]["counts"], t["pulls"][0]["commit_is"]))(self.ticket())
+            self.assertEqual(now(), (True, True, "reviewed"))
+            self.sql("DROP TRIGGER reviews_no_update")
+            self.sql("UPDATE reviews SET manifest_hash = ? WHERE run_id = ?", policy.digest("another"), first)
+            self.assertEqual(now(), (True, None, "unsure"))  # a damaged record may conceal a rejection of this SHA
+            with self.assertRaisesRegex(registry.InconsistentRecord, first):  # and not for another reason
+                self.next(h, again)
+
+    def test_a_review_of_another_approval_than_its_claim(self):
+        """What it found is of the approval that it names. If its claim names another one, the reviews of that run do not add up, and nothing is found by them for anybody else."""
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+            self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "found")
+        with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+            for name, in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'claims'").fetchall():
+                c.execute(f"DROP TRIGGER {name}")
+            c.execute("UPDATE claims SET ticket_approval = ?", (policy.digest("another"),))
+        t = self.ticket()
+        self.assertEqual((t["review"], t["review_damaged"], t["pulls"][0]["commit_is"]), (None, True, "unsure"))
+
+    def test_what_was_seen_is_what_the_journal_tells_of_it(self):
+        """A row that is moved to another project, or to another Issue, says nothing of that one, and is missing where it was."""
+        self.seen("api", number=9, issue=9)
+        self.pull("a" * 40)
+        self.pull("a" * 40)  # looked at again, and nothing new: that has no event
+        whole = self.saved()
+        there = lambda: {(t["alias"], t["issue"]): None if t["pulls"] is None else [p["number"] for p in t["pulls"]] for t in self.ask("/api/tickets")["tickets"]}
+        self.assertEqual((there(), self.ask("/api/tickets")["damaged"]), ({("api", 9): [], ("web", 12): [40]}, 0))
+        for what, statement, args in (("another project", "UPDATE sightings SET project_id = ? WHERE kind = 'pull' AND seq = (SELECT min(seq) FROM sightings WHERE kind = 'pull')", (self.ids["api"],)), ("another Issue", "UPDATE sightings SET issue = 13 WHERE kind = 'pull'", ()),
+                                      ("no event", "UPDATE events SET idempotency_key = idempotency_key || '0' WHERE type = 'github.observed' AND project_id = ?", (self.ids["web"],)), ("an event of no project", "UPDATE events SET project_id = NULL WHERE type = 'github.observed' AND project_id = ?", (self.ids["web"],))):
+            with self.subTest(what):
+                self.restore(whole)
+                for t in ("sightings", "events"):
+                    self.sql(f"DROP TRIGGER {t}_no_update")
+                self.sql(statement, *args)
+                self.assertEqual((there(), self.ask("/api/tickets")["damaged"]), ({("api", 9): []}, 1))
+                self.assertEqual([e["event"]["payload"]["issue"] for e in self.ask("/api/events", ticket=13)["events"] if e["event"]], [])  # and its event is not told of another ticket
+
+    def test_a_look_that_is_moved_to_another_project(self):
+        """Both had seen the same of #12. The look of one makes that of the other no newer, and does not put it into another period."""
+        self.seen("api")
+        self.clock += 2 * 86400
+        self.seen("web")
+        self.sql("DROP TRIGGER sightings_no_update")
+        self.sql("UPDATE sightings SET project_id = ? WHERE project_id = ?", self.ids["api"], self.ids["web"])
+        said = self.ask("/api/tickets")
+        self.assertEqual((said["damaged"], [(t["alias"], t["seen"]["seen_at"], t["seen"]["before"]) for t in said["tickets"]]), (1, [("api", stamp(START), False)]))
+        self.assertEqual(self.ask("/api/tickets", since=stamp(START + 86400))["tickets"], [])
+
+    def test_a_row_that_says_that_it_is_of_another_project(self):
+        """Each row of each table, one at a time. All that is said of the other project is as it was, value by value."""
+        with self.implemented(check(), alias="api") as (h, other, _):
+            self.verify(h, other)
+            h.release(other, "finished")
+        with self.verified() as (h, run_id, _, head):
+            self.review(h, run_id)  # nobody lets go of this one: its lease is there too
+        self.configure(check(), task_timeout_s=900)  # so it has more revisions than the other one
+        self.pull(head)
+        self.seen("api")
+        self.clock += 60
+        self.seen("api")
+        whole, mine, its = self.saved(), self.ids["web"], self.ids["api"]
+        said = lambda: json.dumps([{k: v for k, v in self.ask(w, project=its).items() if k not in ("now", "last_event_id")} for w in WHERE] + [{k: v for k, v in self.of(other).items() if k not in ("now", "last_event_id")}])
+        before, moved = said(), 0
+        self.assertIn(other, before)
+        rows = [(t, c, r) for t, in self.sql("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'") for c in ("project_id", "run_id") if c in {x[1] for x in self.sql(f"PRAGMA table_info({t})")} for r, in self.sql(f"SELECT rowid FROM {t} WHERE {c} = ?", mine if c == "project_id" else run_id)]
+        for table, column, row in [*rows, ("projects", "alias", self.sql("SELECT rowid FROM projects WHERE project_id = ?", mine)[0][0])]:
+            with self.subTest(table, column=column, row=row):
+                self.restore(whole)
+                with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as c:
+                    for name, in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+                        c.execute(f"DROP TRIGGER {name}")
+                    try:
+                        c.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (other if column == "run_id" else its, row))
+                    except sqlite3.IntegrityError:
+                        continue  # the database does not take it
+                moved += 1
+                self.assertEqual(said(), before)
+        self.assertGreater(moved, 30)
+
+    def test_moved_configuration_cannot_replace_an_unrelated_revision(self):
+        with self.implemented(check(), alias="api") as (h, other, _):
+            self.verify(h, other)
+        self.configure(check())
+        self.configure(check(), task_timeout_s=900)
+        with self.store() as s:
+            s.update("api", lambda r: None, "doctor ran")
+        project = self.ids["api"]
+        def read():
+            return [{k: v for k, v in d.items() if k != "now"} for d in [self.of(other), *(self.ask(w, project=project) for w in WHERE)]]
+        before = read()
+        self.assertFalse(before[0]["damaged"])
+        self.sql("DROP TRIGGER config_revisions_no_update")
+        self.sql("UPDATE config_revisions SET project_id = ? WHERE project_id = ? AND revision = 4", project, self.ids["web"])
+        self.assertEqual(self.sql("SELECT revision FROM config_revisions WHERE project_id = ? AND revision = 4", project), [(4,)])
+        self.assertEqual(read(), before)
+
+    def test_a_repeated_look_cannot_be_moved_to_the_other_project(self):
+        self.seen("api")
+        self.seen("web")
+        self.clock += 60
+        self.seen("web")
+        project = self.ids["api"]
+        before = self.ask("/api/tickets", project=project)
+        self.sql("DROP TRIGGER sightings_no_update")
+        self.sql("UPDATE sightings SET project_id = ? WHERE seq = (SELECT max(seq) FROM sightings)", project)
+        self.assertEqual(self.ask("/api/tickets", project=project), before)
+        self.assertEqual(self.ask("/api/tickets", project=project, since=stamp(self.clock))["total"], 0)
+
+    def test_an_open_operation_cannot_take_another_projects_end(self):
+        """Each end lacks a project column. Moving it to an open item must not change a single answer there."""
+        with self.verified() as (h, first, _, _):
+            self.review(h, first)
+            h.release(first, "finished")
+        self.configure(check(), alias="api")
+        with self.working("api") as (h, other, _):
+            project = h.project_id
+
+            def unchanged(table):
+                read = lambda: [self.of(other), *(self.ask(w, project=project) for w in WHERE)]
+                before = read()
+                self.assertFalse(before[0]["damaged"])
+                self.sql(f"DROP TRIGGER {table}_no_update")
+                self.sql(f"UPDATE {table} SET run_id = ? WHERE run_id = ?", other, first)
+                self.assertEqual(self.sql(f"SELECT number FROM {table} WHERE run_id = ?", other), [(1,)])
+                self.assertEqual(read(), before)
+                self.sql(f"UPDATE {table} SET run_id = ? WHERE run_id = ?", first, other)
+
+            supervise, check_ = attempts._supervise, verification._check
+            def implementing(*args):
+                unchanged("attempt_ends")
+                return supervise(*args)
+            def verifying(*args):
+                unchanged("verification_ends")
+                return check_(*args)
+            def reviewing(*args):
+                unchanged("review_ends")
+                return supervise(*args)
+            with unittest.mock.patch.object(attempts, "_supervise", implementing):
+                self.implement(h, other, WORK, COMMIT)
+            with unittest.mock.patch.object(verification, "_check", verifying):
+                self.verify(h, other)
+            with unittest.mock.patch.object(attempts, "_supervise", reviewing):
+                self.review(h, other)
+            self.assertEqual(self.of(other)["reviews"][0]["status"], "pass")
+
+    def test_an_event_without_its_review_end_has_an_unknown_alarm(self):
+        with self.verified() as (h, run_id, _, head):
+            self.pull(head)
+            self.answers(answer(FAIL, finding("high")))
+            self.review(h, run_id)
+        self.sql("DROP TRIGGER review_ends_no_delete")
+        self.sql("DELETE FROM review_ends")
+        gate, = [e for e in self.ask("/api/events", run=run_id)["events"] if e["event"]["type"] == "gate.decision" and e["event"]["payload"]["gate"] == "review"]
+        self.assertIsNone(gate["alarm"])
+        self.assertEqual(self.ticket()["pulls"][0]["commit_is"], "unsure")
+
+    def test_an_alarm_is_told_next_to_its_event(self):
+        """The event has what was found, which can be nothing. That the review said that something is wrong is in its record."""
+        for said, alarm in (({**answer(FAIL, finding("high")), "note": 1}, True), ("x", False)):
+            with self.subTest(alarm=alarm), self.verified() as (h, run_id, _, _):
+                self.answers(said)
+                r = self.review(h, run_id)
+                self.assertEqual((r["end"]["status"], r["end"]["alarm"], sum(r["end"]["found"].values())), ("inconclusive", alarm, 0))
+                gate, = [e for e in self.ask("/api/events", run=run_id)["events"] if e["event"]["type"] == "gate.decision" and e["event"]["payload"]["gate"] == "review"]
+                self.assertEqual((gate["alarm"], "alarm" in gate["event"]["payload"]), (alarm, False))
+                h.release(run_id, "abandoned")
+
+    def test_an_event_of_a_review_that_there_cannot_be(self):
+        """The first one is number 1. An event that says 0 is damaged, and hides none of the others."""
+        with self.verified() as (h, run_id, _, _):
+            self.review(h, run_id)
+        self.seen("api", number=9, issue=9)
+        self.sql("DROP TRIGGER events_no_update")
+        self.sql("UPDATE events SET record_json = json_set(record_json, '$.payload.review', 0) WHERE json_extract(record_json, '$.payload_schema') = 'usage.observed.review/1'")
+        told = self.ask("/api/events")["events"]
+        self.assertEqual((sum(e["event"] is None for e in told), told[0]["event"]["payload"]["number"]), (1, 9))
+
     def test_a_look_that_found_nothing_new(self):
         """A period has everything that was seen in it, and not only the first and the last time."""
         for _ in range(3):
@@ -633,6 +1383,76 @@ class Tickets(Center):
         with self.nothing():
             self.everything(run_id)
         self.assertEqual({k: v for k, v in facts().items() if k != str(self.db)}, {k: v for k, v in before.items() if k != str(self.db)})
+
+
+class Listened(Served, Center):
+    def test_full_width_cursor_on_the_api_and_stream(self):
+        """A damaged event can have any positive SQLite row id. All readers still need the exact cursor."""
+        last = 2 ** 63 - 1
+        self.sql("DROP TRIGGER events_no_update")
+        self.sql("UPDATE events SET event_id = ? WHERE event_id = (SELECT max(event_id) FROM events)", last)
+        self.serve()
+        for where in WHERE:
+            with self.subTest(where):
+                status, _, body = self.http(where)
+                self.assertEqual(status, 200)
+                cursor = json.loads(body)["last_event_id"]
+                self.assertIs(type(cursor), int)
+                self.assertEqual(cursor, last)
+        page = self.ask("/api/events", limit=1)
+        self.assertEqual((page["next"], page["events"][0]["event"]), (last, None))
+        self.assertEqual(self.ask("/api/events", after=last)["events"], [])
+        self.assertLess(self.ask("/api/events", before=last)["events"][0]["event_id"], last)
+        for cursor in ({"last": last}, {"after": last}):
+            with self.subTest(cursor), contextlib.closing(self.listen(journal=page["journal"], **cursor)) as events:
+                hello = events()
+                self.assertEqual((hello["id"], hello["data"]["reset"]), (str(last), False))
+        for k in ("before", "after"):
+            self.assertEqual(self.http(f"/api/events?{k}={last + 1}")[0], 400)
+        self.assertEqual(self.http("/api/stream", Last_Event_ID=last + 1)[0], 400)
+
+    def test_an_alarm_is_told_to_who_listens(self):
+        """As it is to who asks: next to the event of the review."""
+        with self.verified() as (h, run_id, _, _):
+            self.answers({**answer(FAIL, finding("high")), "note": 1})
+            self.assertTrue(self.review(h, run_id)["end"]["alarm"])
+        gate = self.ask("/api/events", run=run_id, type=["gate.decision"], limit=1)["events"][0]
+        self.serve()
+        following = self.listen(gate["event_id"] - 1, journal=self.ask("/api/summary")["journal"])
+        self.assertEqual(following()["event"], "hello")
+        told = following()["data"]
+        self.assertEqual((told["alarm"], told["event_id"], told["event"]), (True, gate["event_id"], gate["event"]))
+        following.close()
+
+
+class Unexpected(unittest.TestCase):
+    """What nobody thought of is answered too, and nothing of it is said. No server is started for that."""
+
+    def answers(self, where, error):
+        h, said = dashboard.Handler.__new__(dashboard.Handler), []
+        h.path, h.command, h.headers, h.close_connection = where, "GET", email.message.Message(), False
+        h.headers["Host"] = "here"
+        h.server = types.SimpleNamespace(hosts={"here"}, origins=set(), files={}, db=None, validator=None)
+        with unittest.mock.patch.object(h, "_json", lambda status, doc, **_: said.append((status, doc)), create=True), unittest.mock.patch.object(views, "answer", side_effect=error), unittest.mock.patch.object(h, "_stream", side_effect=error, create=True):
+            h.do_GET()
+        return said
+
+    def test_an_answer_that_says_nothing_of_it(self):
+        for error in (KeyError(SECRET), OverflowError(SECRET), MemoryError(SECRET), RecursionError(SECRET)):
+            with self.subTest(type(error)):
+                self.assertEqual(self.answers("/api/usage", error), [(500, {"error": "this question could not be answered"})])
+        self.assertEqual([self.answers("/api/usage", e)[0][0] for e in (views.Bad("x"), views.Unknown({}), registry.RegistryError("x"))], [400, 404, 503])
+
+    def test_an_answer_that_cannot_be_said(self):
+        """That is found before a part of it is sent."""
+        for doc in ({"x": float("nan")}, {"x": {SECRET}}, {"x": "\ud800"}):
+            with self.subTest(str(doc)):
+                self.assertEqual(self.answers("/api/usage", lambda *_: doc), [(500, {"error": "this question could not be answered"})])
+
+    def test_nobody_is_there_or_a_part_was_sent(self):
+        for where, error in (("/api/usage", BrokenPipeError()), ("/api/stream", KeyError("x"))):
+            with self.subTest(where), self.assertRaises(type(error)):
+                self.answers(where, error)
 
 
 del Reviewing, Looks  # what this is made of runs in its own module

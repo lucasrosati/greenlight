@@ -294,7 +294,8 @@ f"""CREATE TABLE IF NOT EXISTS projects (
   checks     TEXT,                                 -- of a pull request. NULL: not known
   commit_id  TEXT,                                 -- the one that a pull request asks to merge
   seen_at    TEXT NOT NULL,
-  after      INTEGER NOT NULL CHECK (after >= 0)   -- the last event that there was then: what has a greater one happened later, also in the same second
+  after      INTEGER NOT NULL CHECK (after >= 0),  -- the last event at this look, also in the same second
+  repeat_of  INTEGER REFERENCES sightings(seq)      -- unchanged looks have no event. Keep the link to the previous look of that project
 )""",
 # The Event Journal (B5, journal.py): the events of schemas/v1/event.schema.json, each in the transaction of what it tells of
 """CREATE TABLE IF NOT EXISTS events (
@@ -430,6 +431,8 @@ class Store:
         with self.tx():
             for stmt in _DDL:  # idempotent
                 self.db.execute(stmt)
+            if "repeat_of" not in {c[1] for c in self.db.execute("PRAGMA table_info(sightings)")}:  # earlier C4 previews
+                self.db.execute("ALTER TABLE sightings ADD COLUMN repeat_of INTEGER REFERENCES sightings(seq)")
             row = self.db.execute("SELECT value FROM meta WHERE key = 'db_schema_version'").fetchone()
             if row is None:
                 self.db.execute("INSERT INTO meta VALUES ('db_schema_version', ?)", (DB_SCHEMA_VERSION,))
@@ -457,9 +460,9 @@ class Store:
     def list(self):
         return load_all(self.db, self.validator)
 
-    def get(self, ref: str):
-        """By exact alias or exact project_id only (never by remote, path or partial name)."""
-        return load_one(self.db, self.validator, ref)[0]
+    def get(self, ref: str, shown=False):
+        """By exact alias or exact project_id only (never by remote, path or partial name). `shown`: as for load_one()."""
+        return load_one(self.db, self.validator, ref, shown)[0]
 
     def get_config(self, ref: str):
         """(record, inputs of its configuration or None)."""
@@ -698,6 +701,21 @@ _SELECT = (f"SELECT {', '.join('p.' + c for c in _MIRRORED)}, p.record_json, v.r
            "(SELECT max(revision) FROM config_revisions k WHERE k.project_id = p.project_id)")
 
 
+# A reader disregards a revision whose own record names a different project. A configuration
+# also needs its own application revision. A row moved over a doctor or lifecycle update
+# with the same number must never become that project's configuration.
+_SHOWN = _SELECT.replace("h.project_id = p.project_id)", "h.project_id = p.project_id AND coalesce(CASE WHEN json_valid(h.record_json) THEN json_extract(h.record_json, '$.project_id') END, p.project_id) = p.project_id)") \
+    .replace("k.project_id = p.project_id)", f"k.project_id = p.project_id AND k.revision <= p.revision AND EXISTS (SELECT 1 FROM project_revisions r WHERE r.project_id = k.project_id AND r.revision = k.revision AND r.reason = '{_APPLIED}'))")
+
+
+def shown_config(conn, project_id):
+    """Latest application recorded by this project, even if its inputs have since gone missing."""
+    return conn.execute("SELECT r.revision, r.recorded_at FROM project_revisions r JOIN projects p USING (project_id) "
+                        "WHERE r.project_id = ? AND r.reason = ? AND r.revision <= p.revision "
+                        "AND CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.project_id') END = r.project_id "
+                        "ORDER BY r.revision DESC LIMIT 1", (project_id, _APPLIED)).fetchone()
+
+
 def _same_json(a, b):
     """The same JSON text: Python also calls 1, 1.0 and True equal, and their hashes differ."""
     return strictjson.dumps(a) == strictjson.dumps(b)
@@ -748,8 +766,9 @@ def _load(validator, row):
     return rec, _check_config(validator, rec, inputs_json, where)
 
 
-def load_one(conn, validator, ref):
-    row = conn.execute(_SELECT + " WHERE p.alias = ? OR p.project_id = ?", (ref, ref)).fetchone()
+def load_one(conn, validator, ref, shown=False):
+    """`shown`: for who only shows it. Whoever decides goes on with no registry in which a row is of another project than it says."""
+    row = conn.execute((_SHOWN if shown else _SELECT) + " WHERE p.alias = ?1 OR p.project_id = ?1 ORDER BY p.project_id = ?1 DESC", (ref,)).fetchone()  # no alias has the form of an id. If one has it all the same, the id is meant
     if row is None:
         raise NotFound(f"no project with alias or project_id {ref!r}")
     return _load(validator, row)

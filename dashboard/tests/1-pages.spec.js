@@ -96,6 +96,7 @@ test("the timeline of a run that was interrupted and went on", async ({ page, re
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toBeHidden();
   await expect(page.locator(".phases [aria-current]")).toHaveText("Implemented");
+  await expect(page.locator(".phases .lamp-ok")).toHaveCount(0);
   await expect(page.getByText("“Implemented” is not “verified”")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Verifications" }).locator("..")).toContainText("None yet.");
 });
@@ -103,6 +104,8 @@ test("the timeline of a run that was interrupted and went on", async ({ page, re
 test("a run that was verified, criterion by criterion", async ({ page, request }) => {
   await go(page, `runs/${await runOf(request, 36)}`);
   await expect(page.locator(".phases [aria-current]")).toHaveText("Reviewing");
+  await expect(page.locator(".phases .lamp-ok")).toHaveCount(0);
+  await expect(page.getByText("No phase grants approval to merge.")).toBeVisible();
   await expect(page.locator(".story li > span").filter({ hasText: /erif/ })).toHaveText(["Now verifying: verification 1 began", "Verification 1 passed: 2 of 2 criteria met", "Checkpoint: verified"]);
   await expect(page.locator(".story li > span").filter({ hasText: /eview/ })).toHaveText(["Now reviewing: review 1 began", /^Review 1 ended\. Tokens 5\.9K/, "Review 1 passed: 0 to settle before a merge, 1 smaller finding", "Checkpoint: reviewed"]);
   const row = page.getByRole("table", { name: "Verifications of the run" }).locator("tbody tr");
@@ -213,8 +216,8 @@ test("from a phone to a wide screen nothing is cut off", async ({ page, request 
 test("nothing on it gives an order", async ({ page, request }) => {
   for (const where of [...Object.keys(PAGES), `runs/${await runOf(request, 211)}`]) {
     await go(page, where);
-    const words = await page.locator("button:not(.col):not(.bar):not(.mark), input, [role=button], form").evaluateAll((all) => all.map((x) => x.tagName + ":" + (x.type || "") + ":" + x.innerText.slice(0, 20)));
-    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|INPUT:text:|FORM::)/);
+    const words = await page.locator("button:not(.col):not(.bar):not(.mark), input, [role=button], form").evaluateAll((all) => all.map((x) => x.tagName + ":" + (x.type || "") + ":" + (x.type === "text" ? x.id : x.innerText.slice(0, 20))));
+    for (const w of words) expect(w).toMatch(/^(BUTTON:button:Clear|INPUT:date:|INPUT:text:f-ticket$|FORM::)/);
   }
   for (const method of ["post", "put", "delete", "patch"]) expect((await request[method]("api/runs", { data: {} })).status()).toBe(405);
 });
@@ -235,6 +238,51 @@ test("without reading rights it says so, and what was there stays", async ({ pag
   await expect(page.locator("#live")).toHaveText("Live");
   await page.route("**/api/{summary,projects}*", (route) => route.fulfill({ status: 503, json: { error: "the registry cannot be read now" } }));
   await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-  await expect(page.locator("#live")).toHaveText("The dashboard does not answer");
+  await expect(page.locator("#live")).toHaveText("No answer to this: the page is not of now");
   await expect(page.locator(".figures")).toContainText("Runs");
+  const again = page.waitForRequest(/api\/stream/);  // a new stream says that events come. It does not say that this page is of now
+  await page.evaluate(() => { window.said = []; new MutationObserver(() => window.said.push(document.getElementById("live").textContent)).observe(document.getElementById("live"), { childList: true }); document.dispatchEvent(new Event("visibilitychange")); });
+  await again;
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.said)).not.toContain("Live");
+  await expect(page.locator("#live")).toHaveText("No answer to this: the page is not of now");
+  let streams = 0;  // a new one says "Live" by itself. From here on it is the answers that say it
+  page.on("request", (r) => { if (r.url().includes("/api/stream")) streams += 1; });
+  const to = (where) => page.evaluate((x) => { location.hash = x; }, `#/${where}`), live = page.locator("#live");
+  await page.unrouteAll();
+  await to("usage");
+  await expect(live).toHaveText("Live");
+  await page.route("**/api/{usage,projects}*", (route) => route.abort());
+  await to("usage?period=all");
+  await expect(live).toHaveText("The dashboard does not answer");
+  await page.unrouteAll();
+  await to("runs/run_00000000000000000000000000");  // that there is none is an answer too
+  await expect(page.getByRole("heading", { name: "There is no such run" })).toBeVisible();
+  await expect(live).toHaveText("Live");
+  expect(streams).toBe(0);
+  let let_go;  // the stream is back, and the answer to the next question is not there yet: the page is not of now
+  const held = new Promise((done) => { let_go = done; });
+  await page.route("**/api/projects*", async (route) => { await held; await route.continue(); });
+  const stream = page.waitForResponse(/api\/stream/);
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); source.dispatchEvent(new Event("error")); });
+  await stream;
+  await page.waitForTimeout(700);
+  await expect(live).toHaveText("Connecting again");
+  let_go();
+  await expect(live).toHaveText("Live");
+  await page.unrouteAll();
+  let old;  // an answer that was asked for before the stream was lost, and comes after that
+  const late = new Promise((done) => { old = done; });
+  await page.route("**/api/projects*", async (route) => { await late; await route.continue(); });
+  const asked = page.waitForRequest(/api\/projects/);
+  await to("usage?period=7d");
+  await asked;
+  await page.evaluate(() => { source.dispatchEvent(new Event("error")); });
+  await expect(live).toHaveText("Connecting again");
+  old();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Usage");
+  await expect(live).toHaveText("Connecting again");
+  // the stream is there again. What is on the page is from before that, so it takes one more answer
+  expect(await page.evaluate(() => { source.dispatchEvent(new MessageEvent("hello", { data: JSON.stringify({ journal: known, reset: false }) })); return document.getElementById("live").textContent; })).toBe("Connecting again");
+  await expect(live).toHaveText("Live");
 });

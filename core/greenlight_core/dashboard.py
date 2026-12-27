@@ -1,6 +1,6 @@
 """The Control Center (B5; ADR-0004; docs/dashboard.md): a page on this computer that shows what the core wrote down, and can change none of it.
 
-It listens on 127.0.0.1 and nowhere else, answers GET and HEAD, and gives nothing to a page of another site. It reads the Registry with SQLite in read-only mode, a moment for each question.
+It listens on 127.0.0.1 and nowhere else, answers only GET, and gives nothing to a page of another site. It reads the Registry with SQLite in read-only mode, a moment for each question.
 Nothing that comes in over HTTP starts, stops, approves or merges anything, also not the dashboard itself: `greenlight dashboard stop` leaves a file that the server looks for.
 
 Whoever serves holds a lock, and the kernel lets go of it when that process ends, however it ends. So the lock says whether there is a dashboard, and no process is looked for by its number.
@@ -48,7 +48,7 @@ class Server(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address
 
     def handle_error(self, request, client_address):
-        """A browser that went away is no error, and what is one was answered."""
+        """A browser that went away is no error. What is one was answered, or it ended a stream that had begun."""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -99,6 +99,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if where == "/api/stream":
                 return self._stream(views.asked(pairs, ("after", "journal", "project")))
             doc = views.answer(self.server.db, self.server.validator, where, pairs)
+            body = strictjson.dumps(doc).encode()  # here, so that what cannot be said is answered too. It is sent below: a part of it is no place for another answer
         except views.Bad as e:
             return self._json(400, {"error": str(e)})
         except views.Unknown as e:
@@ -107,15 +108,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if isinstance(e, (ConnectionError, TimeoutError)):
                 raise
             return self._json(503, {"error": f"the registry cannot be read now ({type(e).__name__})"}, Retry_After="2")
-        return self._json(200, doc) if doc is not None else self._json(404, {"error": "there is nothing here"})
-
-    do_HEAD = do_GET
+        except Exception:  # nobody expected it. It is said that there is no answer, and nothing of why: what is in it can be anything
+            if where == "/api/stream":
+                raise  # a part of it can be with the browser already
+            return self._json(500, {"error": "this question could not be answered"})
+        return self._send(200, "application/json", body) if doc is not None else self._json(404, {"error": "there is nothing here"})
 
     def _only_read(self):
         self.close_connection = True  # what comes with it is not read
-        self._json(405, {"error": "the dashboard only shows: it takes no orders"}, Allow="GET, HEAD")
+        self._json(405, {"error": "the dashboard only shows: it takes no orders"}, Allow="GET")
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_CONNECT = do_TRACE = _only_read
+    do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_CONNECT = do_TRACE = _only_read
 
     # ---------------------------------------------------------------- what happens, as it happens
     def _stream(self, q):
@@ -124,17 +127,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         The id of each message is that of its event. A browser that lost its connection says the last one that it got (Last-Event-ID), whether this server or another one had sent it.
         A cursor is of one journal, and says which. If it does not, or it is of another one, or of an event that is not there, the first message says so, and what follows begins now.
         """
-        if self.command == "HEAD":
-            with views.looking(self.server.db, self.server.validator) as store:
-                views.head(store)  # as GET would begin
-            return self._send(200, "text/event-stream", b"")
         if not self.server.streams.acquire(blocking=False):
             return self._json(503, {"error": f"{STREAMS} browsers listen already"}, Retry_After="5")
         try:
             last = self.headers.get("Last-Event-ID")
-            if last is not None and not views._NUMBER.fullmatch(last):
-                return self._json(400, {"error": "Last-Event-ID is not what it can be"})
-            cursor, which = int(last) if last is not None else q.get("after"), q.get("journal")
+            cursor = views.asked([("after", last)], ("after",))["after"] if last is not None else q.get("after")
+            which = q.get("journal")
             with views.looking(self.server.db, self.server.validator) as store:
                 now = views.head(store)
                 named = which == now["journal"] if which is not None else last is None and not cursor  # `after=0` is from the beginning, of whichever it is
@@ -152,7 +150,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     with views.looking(self.server.db, self.server.validator) as store:
                         if views.head(store)["journal"] != now["journal"]:
                             return  # another journal is in its place: the browser comes back, and is told
-                        found = journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project")) if store else []
+                        found = views.with_alarms(store, journal.read(store.db, store.validator, after=cursor, limit=PAGE, project_id=q.get("project"))) if store else []
                 except _UNREAD:
                     return  # this answer has begun, and can say no more than that it is over: the next one says why
                 for e in found:

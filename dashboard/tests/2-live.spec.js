@@ -7,6 +7,45 @@ import path from "node:path";
 
 const ids = (page) => page.locator("[data-event]").evaluateAll((rows) => rows.map((r) => Number(r.dataset.event)));
 
+test("a response that crosses a stream reconnect cannot make the page Live", async ({ page }) => {
+  // Hold the next scheduled refresh. The old draw must actually finish after hello,
+  // before a newer draw can supersede it or make the status Live for the right reason.
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await go(page, "overview?period=all");
+  const live = page.locator("#live");
+  await expect.poll(() => page.evaluate(() => stream)).toBe("on");
+  await page.clock.runFor(300);
+  await expect(live).toHaveText("Live");
+
+  let sent, release;
+  const answered = new Promise((resolve) => { sent = resolve; }), held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/summary*", async (route) => {
+    const response = await route.fetch();
+    sent();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const old = page.evaluate(async () => {
+    const title = document.querySelector("main h1");
+    await draw(true);
+    return { replaced: !title.isConnected, status: document.getElementById("live").textContent };
+  });
+  try {
+    await answered;
+    await page.evaluate(() => {
+      source.dispatchEvent(new Event("error"));
+      source.dispatchEvent(new MessageEvent("hello", { data: JSON.stringify({ journal: known, reset: false }) }));
+    });
+    await expect(live).toHaveText("Connecting again");
+  } finally {
+    release();
+  }
+  expect(await old).toEqual({ replaced: true, status: "Connecting again" });
+  await page.clock.runFor(300);
+  await expect(live).toHaveText("Live");
+});
+
 test("a run appears, goes on and ends without a reload", async ({ page, request }) => {
   await go(page, "overview");
   await expect(page.locator("#live")).toHaveText("Live");
@@ -23,8 +62,8 @@ test("a run appears, goes on and ends without a reload", async ({ page, request 
   expect(await page.evaluate(() => window.mine)).toBe(true);
 });
 
-test("a review begins, goes on and ends without a reload", async ({ page, request }) => {
-  test.setTimeout(120_000);
+test("a review begins, goes on and ends without a reload", async ({ page, request }, its) => {
+  its.setTimeout(120_000);
   await go(page, "reviews?period=24h&provider=codex");
   await expect(page.locator("#live")).toHaveText("Live");
   const first = page.getByRole("table", { name: "Reviews" }).locator("tbody tr").first(), before = await page.locator("tbody tr").count();

@@ -409,7 +409,7 @@ class Door(Served):
                 for where in ("/", "/api/summary", "/api/runs", "/api/stream", "/api/dashboard/stop"):
                     with self.subTest(method, where=where):
                         status, h, body = self.http(where, method, body=b"{}", Content_Length="2")
-                        self.assertIn((status, h.get("Allow")), ((405, "GET, HEAD"), (501, None)))
+                        self.assertIn((status, h.get("Allow")), ((405, "GET"), (501, None)))
                         self.assertEqual(list(json.loads(body)), ["error"])
         self.assertEqual(self.command("status")[0], 0)
 
@@ -421,7 +421,9 @@ class Door(Served):
                 self.assertEqual(h["Content-Type"], kind)
                 self.assertEqual({k: h[k] for k in dashboard._HEADERS}, dashboard._HEADERS)
                 self.assertNotRegex(h["Server"], "Python|[0-9]")
-                self.assertEqual(self.http(where, "HEAD")[1]["Content-Length"], str(len(body)))
+                self.assertEqual(h["Content-Length"], str(len(body)))
+                status, headers, content = self.http(where, "HEAD")
+                self.assertEqual((status, headers["Allow"], content), (405, "GET", b""))
                 with contextlib.closing(socket.create_connection(("127.0.0.1", self.port), timeout=5)) as s:  # the headers and nothing after them: a client of Python would not say so
                     s.sendall(f"HEAD {where} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nConnection: close\r\n\r\n".encode())
                     got = b""
@@ -710,9 +712,11 @@ class Stream(Served):
                 while more := s.recv(65536):
                     got += more
                 self.assertEqual((got.count(b"HTTP/1.1"), b"error" in got), (1, False))
-                self.assertEqual([self.http("/api/stream", method)[0] for method in ("GET", "HEAD")], [503, 503])
+                self.assertEqual([self.http("/api/stream", method)[0] for method in ("GET", "HEAD")], [503, 405])
                 mends()
-                self.assertEqual([self.http(where, "HEAD")[0] for where in ("/api/stream", "/api/summary")], [200, 200])
+                self.assertEqual(self.http("/api/summary")[0], 200)
+                with contextlib.closing(self.listen()) as stream:
+                    self.assertEqual(stream()["event"], "hello")
 
     def test_of_one_project(self):
         self.serve()
@@ -754,7 +758,9 @@ class Stream(Served):
                 self.assertEqual(e()["event"], "hello")
                 e.close()
             time.sleep(3 * dashboard.LOOK)
-        self.assertEqual(self.http("/api/stream", "HEAD")[0], 200)
+        self.assertEqual(self.http("/api/stream", "HEAD")[0], 405)
+        with contextlib.closing(self.listen()) as stream:
+            self.assertEqual(stream()["event"], "hello")
 
     def test_a_cursor_that_is_none(self):
         self.serve()

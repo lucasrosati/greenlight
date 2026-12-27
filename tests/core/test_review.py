@@ -252,7 +252,7 @@ class Apart(unittest.TestCase):
             return {n for n, text in self.CODE.items() for node in ast.walk(ast.parse(text)) if isinstance(node, (ast.Import, ast.ImportFrom)) for a in node.names if a.name == module}
         self.assertEqual(users("review"), {"attempts", "checkpoints", "resume", "views"})  # nothing that decides on an approval, a claim, a verification or a release
         self.assertEqual(users("opinions"), {"providers", "review"})
-        self.assertEqual({n: re.findall(r"\breview\.(\w+)\(", self.CODE[n]) for n in ("attempts", "resume", "views")}, {"attempts": ["settle"], "resume": ["settle", "stage"], "views": ["of", "_record", "findings"]})  # and views only reads
+        self.assertEqual({n: re.findall(r"\breview\.(\w+)\(", self.CODE[n]) for n in ("attempts", "resume", "views")}, {"attempts": ["settle"], "resume": ["settle", "stage"], "views": ["of", "_wrong", "_wrong", "_record", "_wrong", "_subject", "_wrong", "findings", "of"]})  # and views only reads: _wrong() and _subject() look at a review that they are given
         for table in ("reviews", "review_ends"):
             self.assertEqual({n for n, text in self.CODE.items() if re.search(rf"(FROM|INTO|JOIN|UPDATE) {table}\b", text)}, {"review", "leases"})
 

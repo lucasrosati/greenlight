@@ -84,7 +84,17 @@ const ROLES = { implementation: "Implementation", review: "Review" };
 const ISSUES = { open: ["dot", "Open"], completed: ["done", "Completed"], "not planned": ["off", "Not planned"] };
 const PULLS = { draft: ["dot", "Draft"], open: ["on", "Open"], merged: ["done", "Merged"], closed: ["off", "Closed"] };
 const CHECKS = { pass: "checks passed", fail: "checks failed", pending: "checks not done yet" };
-const COMMIT_IS = { reviewed: "its commit was reviewed here", verified: "its commit was verified here", unsure: "it is not recorded whether its verification counts", implemented: "nothing that counts was said of its commit", another: "its commit is not the one of the last run" };
+const COMMIT_IS = {
+  found: "a review says that something in its commit has to be settled",
+  reviewed: "review recorded PASS for this commit",
+  verified: "verification recorded PASS for this commit",
+  failed: "verification recorded FAIL for this commit",
+  unsure: "evidence may be missing or unreadable, or its relevance is unknown",
+  implemented: "implementation recorded for this commit",
+  observed: "commit observed without a confirmed implementation",
+  another: "its commit differs from the latest recorded work",
+  unknown: "the latest attempt may still be running or its work was not measured",
+};
 const EVIDENCE = { part: ["late", "Evidence is there, but not of all checks"], none: ["off", "No evidence was kept"], gone: ["cross", "Evidence is gone, or is not what it was"], unread: ["late", "Evidence cannot be read now"] };
 const SAYS = { pass: ["done", "passed"], fail: ["cross", "failed"], inconclusive: ["late", "gave no answer"], skip: ["late", "left something out"] };
 const RESULTS = { PASS: "done", FAIL: "cross", UNKNOWN: "late", SKIPPED: "late" };
@@ -94,14 +104,22 @@ const TELLS = {
   "registry.registered": () => ["dot", "Project registered"], "registry.updated": (p) => ["dot", `Record updated, revision ${p.revision}`], "registry.lifecycle": (p) => [p.lifecycle === "BLOCKED" ? "stop" : "dot", `Project is ${p.lifecycle.toLowerCase()} now`],
   "onboarding.planned": () => ["dot", "Onboarding began"], "onboarding.applied": () => ["done", "Onboarding applied"], "onboarding.verified": () => ["done", "Onboarding verified"],
   "run.started": (p) => ["on", `Run began at commit ${p.base_commit.slice(0, 10)}`], "run.finished": (p) => (p.outcome === "finished" ? ["done", "Run finished"] : ["off", "Run abandoned"]),
-  "phase.transition": (p) => [p.to === "BLOCKED" ? "stop" : p.to === "FAILED" ? "cross" : p.to === "IMPLEMENTED" ? "done" : "dot", p.from === p.to ? p.reason[0].toUpperCase() + p.reason.slice(1) : p.to === "CLAIMED" && p.from === "READY" ? "The ticket was claimed" : `Now ${(PHASES[p.to] || p.to).toLowerCase()}: ${p.reason}`],
+  "phase.transition": (p) => [p.to === "BLOCKED" ? "stop" : p.to === "FAILED" ? "cross" : "dot", p.from === p.to ? p.reason[0].toUpperCase() + p.reason.slice(1) : p.to === "CLAIMED" && p.from === "READY" ? "The ticket was claimed" : `Now ${(PHASES[p.to] || p.to).toLowerCase()}: ${p.reason}`],
   "checkpoint.written": (p) => [["IMPLEMENTED", "VERIFIED", "REVIEWED"].includes(p.classification) ? "flag" : "flagoff", `Checkpoint: ${p.classification.toLowerCase()}`],
   "lease.acquired": (p) => ["dot", p.resumed ? "Went on after an interruption" : "Took the lease of the repository"], "lease.released": () => ["dot", "Let go of the lease"], "lease.expired": (p) => ["pause", `Interrupted: ${p.why}`],
-  "usage.observed": (p) => [p.review ? SAYS[p.status][0] : OUTCOMES[p.outcome][0], [p.review ? `Review ${p.review} ended. Tokens ` : `Attempt ${p.attempt} ended: ${OUTCOMES[p.outcome][1].toLowerCase()}. Tokens `, amount(one(p), "tokens"), ", cost ", amount(one(p), "cost")]],
+  "usage.observed": (p) => ["review" in p ? SAYS[p.status][0] : OUTCOMES[p.outcome][0], ["review" in p ? `Review ${p.review} ended. Tokens ` : `Attempt ${p.attempt} ended: ${OUTCOMES[p.outcome][1].toLowerCase()}. Tokens `, amount(one(p), "tokens"), ", cost ", amount(one(p), "cost")]],
   "github.observed": (p) => p.found ? ["late", "An approval has ended"] : "commit" in p ? [PULLS[p.state][0], `Pull request #${p.number} for #${p.issue} was seen: ${p.state}${p.checks ? `, ${CHECKS[p.checks]}` : ""}`] : [ISSUES[p.state][0], `Issue #${p.number} was seen: ${p.state}`],
-  "gate.decision": (p) => p.gate === "review" ? [SAYS[p.status][0], `Review ${p.number} ${SAYS[p.status][1]}: ${p.critical + p.high} to settle before a merge, ${count(p.medium + p.low, "smaller finding")}`] : [SAYS[p.status][0], `${p.mode === "diagnosis" ? "Diagnosis" : "Verification"} ${p.number} ${SAYS[p.status][1]}: ${p.passed} of ${count(p.passed + p.failed + p.unknown + p.skipped, "criterion", "criteria")} met`],
+  "gate.decision": (p, e) => {
+    const [shape, result] = SAYS[p.status];
+    if (p.gate !== "review") return [shape, `${p.mode === "diagnosis" ? "Diagnosis" : "Verification"} ${p.number} ${result}: ${p.passed} of ${count(p.passed + p.failed + p.unknown + p.skipped, "criterion", "criteria")} met`];
+    const high = p.critical + p.high, other = p.medium + p.low;
+    if (e?.alarm == null) return [p.status === "fail" ? "cross" : "late", `Review ${p.number} ${result}. Warning status unknown. ${count(high, "critical or high finding")}, ${count(other, "smaller finding")}`];
+    if (e.alarm && p.status !== "fail") return ["cross", `Review ${p.number} said that something is wrong, and ${result}: a person has to look`];
+    if (p.status === "inconclusive") return [shape, `Review ${p.number} ${result}, and what is kept of it need not be all: ${count(high, "finding")} to settle, ${count(other, "smaller one")}`];
+    return [shape, `Review ${p.number} ${result}: ${high} to settle before a merge, ${count(other, "smaller finding")}`];
+  },
 };
-const told = (e) => (e.event ? TELLS[e.event.type](e.event.payload) : ["cross", `Event ${e.event_id} is damaged, and is not shown`]);
+const told = (e) => (e.event ? TELLS[e.event.type](e.event.payload, e) : ["cross", `Event ${e.event_id} is damaged, and is not shown`]);
 const KINDS = { project: ["Projects", ["registry.registered", "registry.updated", "registry.lifecycle", "onboarding.planned", "onboarding.applied", "onboarding.verified"]], run: ["Runs", ["run.started", "run.finished", "phase.transition"]], lease: ["Leases", ["lease.acquired", "lease.expired", "lease.released"]],
   checkpoint: ["Checkpoints", ["checkpoint.written"]], usage: ["Usage", ["usage.observed"]], approval: ["GitHub and approvals", ["github.observed"]], verification: ["Verifications and reviews", ["gate.decision"]] };
 
@@ -133,10 +151,18 @@ function period() {
 }
 
 function anew() { location.reload(); throw Object.assign(new Error("another registry is in its place"), { status: 0 }); }
+// SQLite cursors can exceed Number's integer range. Keep the original digits
+// for navigation. If a client cannot recover them it must not resume from a guess.
+function exactCursor(key, value, context) {
+  if (typeof value !== "number" || Number.isSafeInteger(value) || !["event_id", "last_event_id", "next"].includes(key)) return value;
+  if (!context?.source || !/^[0-9]+$/.test(context.source)) throw new Error("Invalid Journal cursor");
+  return context.source;
+}
 async function ask(where, q = {}) {
   const text = new URLSearchParams();
   for (const [name, value] of Object.entries(q)) for (const v of [value].flat()) if (v !== null && v !== undefined && v !== "") text.append(name, v);
-  const r = await fetch(`/api/${where}${text.size ? `?${text}` : ""}`), doc = await r.json();
+  let r, doc;
+  try { r = await fetch(`/api/${where}${text.size ? `?${text}` : ""}`); doc = JSON.parse(await r.text(), exactCursor); } catch { throw Object.assign(new Error("the dashboard did not answer"), { status: 0 }); }
   if (known !== undefined && doc.journal !== undefined && doc.journal !== known) anew();  // two answers of two registries never make one page
   if (!r.ok) throw Object.assign(new Error(doc.error), { status: r.status });
   skew = Date.parse(doc.now) - Date.now();
@@ -171,10 +197,15 @@ const empty = (title, ...kids) => h("div", { class: "empty" }, h("h2", null, tit
 const pagesOf = (d, page, key) => h("p", { class: "muted" }, `${plain.format(d.total)} in all. `, here.q[key] ? h("a", { href: link(page, { ...here.q, [key]: "" }) }, "The newest") : null, d.next ? [" ", h("a", { href: link(page, { ...here.q, [key]: String(d.next) }) }, "Older ones")] : null);
 const damagedNote = (n, what) => (n ? h("p", { class: "bad" }, `${count(n, "project")} cannot be shown here in full: ${what} do not add up.`) : null);
 // whether something still counts, as the core recorded it last, and whether what was kept of it is there
-const proof = (x) => h("ul", { class: "proof" }, x.counts && x.evidence === "there" ? h("li", { class: "muted" }, "Nothing newer, evidence is there") : [x.counts === null ? h("li", null, state("late", "Not recorded whether it counts")) : x.counts ? h("li", { class: "muted" }, "Nothing newer") : h("li", null, state("late", "Outdated: something newer took its place")),
+const proof = (x) => h("ul", { class: "proof" }, x.verification_missing ? h("li", null, state("late", "Verification evidence unavailable")) : null, x.counts && x.evidence === "there" ? h("li", { class: "muted" }, "Nothing newer, evidence is there") : [x.counts === null ? h("li", null, state("late", x.head_sha === null ? "A diagnosis: not recorded whether it still holds" : "Not recorded whether it counts")) : x.counts ? h("li", { class: "muted" }, "Nothing newer") : h("li", null, state("late", x.head_sha === null ? "An outdated diagnosis: something newer took its place" : "Outdated: something newer took its place")),
   x.evidence === "there" ? h("li", { class: "muted" }, "Evidence is there") : x.evidence ? h("li", null, state(...EVIDENCE[x.evidence])) : null]);
 const foundOf = (r) => { const some = r.found ? Object.keys(SEVERITIES).filter((k) => r.found[k]) : []; return !r.found ? h("span", { class: "muted" }, "–") : some.length ? h("ul", { class: "proof" }, some.map((k) => h("li", null, state(SEVERITIES[k][0], `${r.found[k]} ${SEVERITIES[k][1].toLowerCase()}`)))) : h("span", { class: "muted" }, "nothing"); };
-const verdictOf = (r) => h("span", null, state(...VERDICTS[r.status || "open"]), r.reason ? h("span", { class: "under" }, r.reason) : null, r.alarm && r.status !== "fail" ? h("span", { class: "under bad" }, "It said that something is wrong. A person has to look.") : null);
+const historicalPass = (x) => x.status === "pass" && (x.counts !== true || x.evidence !== "there" || x.verification_missing === true);
+function gateResult(x, words) {
+  const [shape, label] = VERIFIED[x.status || "open"];
+  return historicalPass(x) ? state("dot", `${words || label} (recorded)`) : state(shape, words || label);
+}
+const verdictOf = (r) => h("span", null, gateResult(r), r.reason ? h("span", { class: "under" }, r.reason) : null, r.alarm && r.status !== "fail" ? h("span", { class: "under bad" }, "It said that something is wrong. A person has to look.") : null);
 const tookOf = (r) => (r.status === null ? h("span", { class: "muted" }, "not ended") : !r.asked ? h("span", { class: "muted" }, "nobody was asked") : r.duration_ms === null ? unknown("Nobody saw it end") : lasted(r.duration_ms));
 const provenance = (r) => { const p = r.provenance; return h("details", { "data-k": `p-${r.run_id}-${r.number}` }, h("summary", null, "commit ", hash(p.head)), h("dl", { class: "facts" }, fact("Commit", hash(p.head)), fact("Began at commit", hash(p.base)), fact("Attempt", p.attempt), fact("Verification", h("span", null, `${p.verification}, `, hash(p.verification_manifest))), fact("Manifest", hash(p.manifest)),
   fact("Text of the ticket", hash(p.ticket)), fact("Approval of the ticket", hash(p.ticket_approval)), fact("Approval of the project", hash(p.project_approval)), fact("Configuration", hash(p.configuration)), fact("Policy", hash(p.policy)), fact("Skills", p.skills ? hash(p.skills) : "none"), fact("Program", hash(p.program)), fact("Its options", hash(p.arguments)), fact("Its environment", hash(p.environment)), fact("Rules", p.rules),
@@ -185,23 +216,28 @@ const projectLink = (p) => (!p.project_id ? h("span", { class: "muted" }, "a dam
 function tip(node, words) {
   const show = () => { const t = $("tip"), box = node.getBoundingClientRect(); t.textContent = words; t.hidden = false; t.style.setProperty("left", `${Math.max(8, Math.min(box.left + box.width / 2 - t.offsetWidth / 2, innerWidth - t.offsetWidth - 8))}px`); t.style.setProperty("top", `${box.top - t.offsetHeight - 8 < 8 ? box.bottom + 8 : box.top - t.offsetHeight - 8}px`); };
   const hide = () => { $("tip").hidden = true; };
-  for (const [name, does] of [["pointerenter", show], ["focus", show], ["pointerleave", hide], ["blur", hide]]) node.addEventListener(name, does);
+  for (const [name, does] of [["pointerenter", show], ["focus", show], ["click", show], ["pointerleave", hide], ["blur", hide]]) node.addEventListener(name, does);
   return node;
 }
 
-// one column for each day, also the ones on which nothing was used
-function columns(days, what) {
+// one column for each day, also the ones on which nothing was used. Over a long time only those that there are, and it says so
+function columns(days, what, sessions) {
   const value = (u) => (what === "tokens" ? tokensOf(u) : u.cost_usd), without = (u) => (what === "tokens" ? u.tokens_unknown : u.cost_unknown), words = what === "tokens" ? (v) => `${plain.format(v)} tokens` : (v) => `≈ ${usd(v)}`;
   if (!days.length) return h("p", { class: "muted" }, "No session ended in this period.");
   const by = new Map(days.map((d) => [d.day, d])), every = [], first = new Date(`${days[0].day}T12:00:00Z`), last = new Date(`${days[days.length - 1].day}T12:00:00Z`);
   const start = new Date(Math.min(first, last - 6 * 86400000));  // a week at least: one column alone says nothing
-  for (const d = start; d <= last; d.setUTCDate(d.getUTCDate() + 1)) every.push(d.toISOString().slice(0, 10));
-  const most = Math.max(0, ...days.map((d) => value(d) || 0)), name = (day) => new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
+  const long = last - start > 400 * 86400000;  // it can be one clock that was wrong once: not a column for each day since then
+  if (long) every.push(...days.map((d) => d.day));
+  else for (const d = start; d <= last; d.setUTCDate(d.getUTCDate() + 1)) every.push(d.toISOString().slice(0, 10));
+  const year = every[0].slice(0, 4) === every[every.length - 1].slice(0, 4) ? undefined : "numeric";
+  const most = Math.max(0, ...days.map((d) => value(d) || 0)), name = (day) => new Intl.DateTimeFormat(undefined, { year, month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
   const says = (day) => { const u = by.get(day); return `${name(day)}\n${!u ? "no session" : [value(u) === null ? null : words(value(u)), without(u) ? `${count(without(u), "session")} unknown` : null, u.open ? `${u.open} not ended` : null].filter(Boolean).join("\n") || "nothing known"}`; };
   return h("div", { class: `days ${what === "tokens" ? "tokens" : "money"}` },
-    h("div", { class: "plot" }, h("span", { class: "most" }, most ? words(most) : "nothing known"),
+    h("span", { class: "most" }, most ? words(most) : "nothing known"), h("div", { class: "wide" }, h("div", null, h("div", { class: "plot" },
       every.map((day) => { const u = by.get(day), v = u && value(u); return tip(h("button", { type: "button", class: `col${v ? "" : " none"}${u && without(u) ? " missing" : ""}`, "aria-label": says(day).replaceAll("\n", ", "), "--h": v && most ? Math.max(1.5, 100 * (v / most)) : 0 }, h("i")), says(day)); })),
-    h("p", { class: "ends" }, h("span", null, name(every[0])), h("span", null, name(every[every.length - 1]))),
+    h("p", { class: "ends" }, h("span", null, name(every[0])), h("span", null, name(every[every.length - 1]))))),
+    long ? h("p", { class: "muted" }, "Days without a session are left out.") : null,
+    days.reduce((n, d) => n + d.sessions, 0) < sessions ? h("p", { class: "muted" }, `Only the last ${count(days.length, "day")} with a session are here.`) : null,
     days.some(without) ? h("p", { class: "muted" }, "A dotted box is a session that did not say what it used.") : null,
     h("details", { "data-k": `days-${what}` }, h("summary", null, "The numbers"), table(`${what} by day`, [["Day", (d) => name(d.day)], ["Sessions", (d) => plain.format(d.sessions), true], [what === "tokens" ? "Tokens" : "Cost", (d) => amount(d, what, true), true]], [...days].reverse())));
 }
@@ -234,7 +270,7 @@ const pages = {
         const [key, why] = WAITS[a.what], [shape, words] = STATES[key];
         return h("li", null, state(shape, words), h("span", null, runLink(a), " of ", projectLink(a)), h("span", { class: "muted" }, why), time(a.since));
       })) : h("p", { class: "muted" }, "Nothing. No run is blocked, interrupted or late, and no project is blocked.")),
-      panel("Tokens by day", "Input and output of all sessions that said what they used.", columns(d.days, "tokens"))));
+      panel("Tokens by day", "Input and output of all sessions that said what they used.", columns(d.days, "tokens", d.usage.sessions))));
     page.push(panel("Last events", null, d.recent.length ? h("ol", { class: "list" }, d.recent.slice(0, 8).map((e) => { const [shape, words] = told(e); return h("li", null, lamp(shape), h("span", null, words), h("span", { class: "muted" }, names[e.project_id] || "", e.event && e.event.ticket ? [" ", h("a", { href: link("runs", {}, e.event.run_id) }, `#${e.event.ticket.issue}`)] : null), e.event ? time(e.event.recorded_at) : null); })) : h("p", { class: "muted" }, "None in this period."), h("p", null, h("a", { href: link("journal") }, "All of them"))));
     return [d, page];
   },
@@ -258,13 +294,14 @@ const pages = {
   async tickets() {
     const d = await ask("tickets", { project: here.q.project, ticket: here.q.ticket, state: here.q.state, provider: here.q.provider, ...period(), skip: here.q.skip, limit: 50 });
     const since = (x) => h("span", { class: "under" }, "seen ", time(x.seen_at), x.before ? ", and something happened since" : x.before === null ? ", and it is not known what happened since" : "");
+    const commit = (x) => x.head_sha ? h("span", { class: "under" }, hash(x.head_sha)) : null;
     const pull = (t) => (t.pulls === null ? h("span", { class: "bad" }, "damaged") : !t.pulls.length ? h("span", { class: "muted" }, t.seen ? "none was seen" : "nobody looked") : h("ul", { class: "proof" }, t.pulls.map((p) => h("li", null, state(PULLS[p.state][0], `#${p.number} ${PULLS[p.state][1].toLowerCase()}`),
-      h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${p.commit_is === "another" ? "warn" : ""}` }, COMMIT_IS[p.commit_is]) : null, since(p)))));
-    return [d, [head("Tickets", "Each Issue that there is work for, or that was seen on GitHub: with its pull requests, and what its last run says."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),
+      h("span", { class: `under ${p.checks === "fail" ? "bad" : ""}` }, p.checks ? CHECKS[p.checks] : "checks unknown"), p.commit_is ? h("span", { class: `under ${{ another: "warn", observed: "warn", unsure: "warn", unknown: "warn", found: "bad", failed: "bad" }[p.commit_is] || ""}` }, COMMIT_IS[p.commit_is]) : null, commit(p), since(p)))));
+    return [d, [head("Tickets", "Issues, their pull requests and the latest run for each ticket. A recorded PASS gives no approval to merge."), filters("project", "ticket", "any", "provider", "period"), damagedNote(d.damaged, "their records"),
       d.tickets.length ? panel(null, null, table("Tickets", [["Ticket", (t) => [h("span", { class: "ticket" }, `#${t.issue}`), h("span", { class: "under" }, projectLink(t))]], ["Issue", (t) => (t.seen ? [state(...ISSUES[t.seen.state]), since(t.seen)] : t.pulls === null ? h("span", { class: "bad" }, "damaged") : h("span", { class: "muted" }, "nobody looked"))], ["Pull request", pull],
         ["Last run", (t) => (t.runs === null ? h("span", { class: "bad" }, "damaged") : t.run ? [h("a", { href: link("runs", {}, t.run.run_id) }, STATES[stateOf(t.run)][1]), h("span", { class: "under" }, `${t.run.phase ? PHASES[t.run.phase].toLowerCase() : "no phase"}, ${count(t.runs, "run")}`)] : h("span", { class: "muted" }, "none"))],
-        ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [state(...VERIFIED[t.verification.status || "open"]), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
-        ["Review", (t) => (t.review_damaged ? h("span", { class: "bad" }, "damaged") : t.review ? [state(...VERDICTS[t.review.status || "open"]), h("span", { class: "under" }, `${PROVIDERS[t.review.provider]}, ${t.review.found ? count(Object.values(t.review.found).reduce((a, b) => a + b, 0), "finding") : "nothing yet"}`), proof(t.review)] : h("span", { class: "muted" }, "none"))],
+        ["Verification", (t) => (t.verification_damaged ? h("span", { class: "bad" }, "damaged") : t.verification ? [gateResult(t.verification), commit(t.verification), proof(t.verification)] : h("span", { class: "muted" }, "none"))],
+        ["Review", (t) => (t.review_damaged ? h("span", { class: "bad" }, "damaged") : t.review ? [verdictOf(t.review), h("span", { class: "under" }, `${PROVIDERS[t.review.provider]}, ${t.review.found ? count(Object.values(t.review.found).reduce((a, b) => a + b, 0), "finding") : "nothing yet"}`), commit(t.review), proof(t.review)] : h("span", { class: "muted" }, "none"))],
         ["Last change", (t) => time(t.changed_at || null)]], d.tickets, () => ({ class: "go" }))) : empty("No ticket is like that", h("p", null, "Try a longer period, or clear the filters. No command of Greenlight takes work or looks at GitHub for this page yet, so a real computer has none.")),
       h("p", { class: "muted" }, "What is said of GitHub is what was seen, and when. Nothing here asks GitHub, and nothing is decided by it."), pagesOf(d, "tickets", "skip")]];
   },
@@ -280,8 +317,9 @@ const pages = {
     if (here.run) return pages.run();
     const d = await ask("runs", { project: here.q.project, ticket: here.q.ticket, state: here.q.state, provider: here.q.provider, ...period(), before: here.q.before });
     const took = (r) => lasted((r.ended_at ? Date.parse(r.ended_at) : now()) - Date.parse(r.claimed_at));
-    return [d, [head("Runs", "One run is the work on one ticket, from its claim to its end. It can take several attempts."), filters("project", "ticket", "state", "provider", "period"),
+    return [d, [head("Runs", "One run is the work on one ticket, from its claim to its end. It can take several attempts."), filters("project", "ticket", "state", "provider", "period"), damagedNote(d.damaged, "their runs"),
       d.runs.length ? panel(null, null, table("Runs", [["Ticket", (r) => runLink(r)], ["Project", (r) => projectLink(r)], ["State", (r) => [lampOf(r), r.phase && r.phase !== "BLOCKED" ? h("span", { class: "under" }, PHASES[r.phase].toLowerCase()) : null]], ["Attempts", (r) => `${r.attempts} of ${r.max_attempts}`, true], ["Provider", (r) => PROVIDERS[r.provider]], ["Began", (r) => time(r.claimed_at, false)], ["Took", took, true], ["Tokens", (r) => apart(r, "tokens"), true], ["Cost", (r) => apart(r, "cost"), true]], d.runs, () => ({ class: "go" })))
+        : d.damaged ? empty("No matching runs to show", h("p", null, "Some projects could not be checked."))
         : empty("No run is like that", h("p", null, d.total ? "There are no more." : "Nothing ran in this period with these filters. No command of Greenlight takes work yet, so a real computer has none.")),
       pagesOf(d, "runs", "before")]];
   },
@@ -302,7 +340,7 @@ const pages = {
           panel("Checkpoints", "What was observed. A checkpoint is no approval.", r.checkpoints === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.checkpoints.length ? h("ul", { class: "list" }, [...r.checkpoints].reverse().map((c) => h("li", null, state(["IMPLEMENTED", "VERIFIED", "REVIEWED"].includes(c.classification) ? "flag" : "flagoff", c.classification[0] + c.classification.slice(1).toLowerCase()), h("span", { class: "muted" }, `attempt ${c.attempt}, ${c.head_sha ? `commit ${c.head_sha.slice(0, 10)}, ` : ""}${count(c.changed_files + c.untracked_files, "file")} not committed`), time(c.created_at)))) : h("p", { class: "muted" }, "None yet.")),
           panel("Of the ticket", null, h("dl", { class: "facts" }, fact("Began at commit", hash(r.base_commit)), fact("Text of the ticket", hash(r.spec_hash)), fact("Configuration", hash(r.config_hash)), fact("Criteria", r.criteria.join(", ") || "none on record"), fact("Worktree", r.worktree || "none"), fact("Last sign", time(r.last_sign)))))),
       panel("Verifications", "By commands that the configuration names, and by nobody’s opinion. Nothing goes on because of one: it only says what it found.", r.verifications === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.verifications.length ? table("Verifications of the run", [["No.", (v) => v.number],
-        ["Of", (v) => (v.head_sha ? h("span", null, "commit ", hash(v.head_sha)) : "work that is not committed: a diagnosis")], ["Says", (v) => (v.status ? h("span", null, state(SAYS[v.status][0], `It ${SAYS[v.status][1]}`), v.reason ? h("span", { class: "under" }, v.reason) : null) : state("on", "Not yet", true))],
+        ["Of", (v) => (v.head_sha ? h("span", null, "commit ", hash(v.head_sha)) : "work that is not committed: a diagnosis")], ["Says", (v) => (v.status ? h("span", null, gateResult(v, `It ${SAYS[v.status][1]}`), v.reason ? h("span", { class: "under" }, v.reason) : null) : state("on", "Not yet", true))],
         ["Criteria", (v) => results(Object.entries(v.criteria))], ["Checks", (v) => results(v.checks.map((c) => [c.id, c.result, c.reason]))], ["Still counts", proof], ["Ended", (v) => time(v.recorded_at, false)]], r.verifications) : h("p", { class: "muted" }, "None yet.")),
       panel("Reviews", "The opinion of a model that did not write the work. It changes no verification, and a person decides.", r.reviews === null ? h("p", null, state("cross", "Damaged"), " They do not add up, so the core uses none of them.") : r.reviews.length ? [...r.reviews].reverse().map((x) => reviewed(x, r.findings_shown)) : h("p", { class: "muted" }, "None yet.")),
       panel("Sessions of the implementation", null, attempts ? table("Sessions of the run", [["Attempt", (a) => a.number], ["Provider", (a) => PROVIDERS[a.provider]], ["Ended", (a) => (a.outcome ? state(...OUTCOMES[a.outcome]) : state("on", "Not yet", true))], ["Began", (a) => time(a.started_at, false)], ["Took", (a) => (a.duration_ms === null ? unknown("Nobody saw it end") : lasted(a.duration_ms)), true],
@@ -316,9 +354,9 @@ const pages = {
     last = { at: location.hash, id: d.last_event_id };
     return [d, [head("Event Journal", "Everything that the core wrote down, in its order. Nothing here is ever changed or deleted."), filters("project", "ticket", "kind", "period"),
       d.events.length ? h("section", { class: "panel journal" }, table("Events", [["No.", (e) => h("span", { class: "num" }, e.event_id), false], ["When", (e) => (e.event ? time(e.event.recorded_at, false) : "–")], ["Project", (e) => (names[e.project_id] ? projectLink({ project_id: e.project_id, alias: names[e.project_id] }) : "–")], ["Ticket", (e) => (e.event && e.event.ticket ? h("a", { href: link("runs", {}, e.event.run_id) }, `#${e.event.ticket.issue}`) : e.event && e.event.payload.number && e.event.type === "github.observed" ? h("a", { href: link("tickets", { project: e.project_id, ticket: String(e.event.payload.issue || e.event.payload.number), period: "all" }) }, `#${e.event.payload.issue || e.event.payload.number}`) : "–")],
-        ["What", (e) => { const [shape, words] = told(e); return e.event ? h("details", { "data-k": `e-${e.event_id}` }, h("summary", null, h("span", { class: "state-line" }, lamp(shape), " ", words)), h("pre", null, JSON.stringify(e.event, null, 2))) : h("span", { class: "state bad" }, lamp(shape), words); }]], d.events, (e) => ({ class: e.event_id > fresh ? "new" : null, "data-event": e.event_id })))
+        ["What", (e) => { const [shape, words] = told(e); return e.event ? h("details", { "data-k": `e-${e.event_id}` }, h("summary", null, h("span", { class: "state-line" }, lamp(shape), " ", words)), h("pre", null, JSON.stringify(e.event, null, 2))) : h("span", { class: "state bad" }, lamp(shape), words); }]], d.events, (e) => ({ class: BigInt(e.event_id) > fresh ? "new" : null, "data-event": e.event_id })))
         : empty("No event is like that", h("p", null, Object.keys(names).length ? "Try a longer period, or clear the filters." : "They begin with the first project that is registered.")),
-      h("p", { class: "muted" }, here.q.before ? h("a", { href: link("journal", { ...here.q, before: "" }) }, "The newest") : `Up to event ${plain.format(d.last_event_id)}. `, d.next ? [" ", h("a", { href: link("journal", { ...here.q, before: String(d.next) }) }, "Older ones")] : null)]];
+      h("p", { class: "muted" }, here.q.before ? h("a", { href: link("journal", { ...here.q, before: "" }) }, "The newest") : `Up to event ${plain.format(BigInt(d.last_event_id))}. `, d.next ? [" ", h("a", { href: link("journal", { ...here.q, before: String(d.next) }) }, "Older ones")] : null)]];
   },
 
   async usage() {
@@ -330,7 +368,7 @@ const pages = {
       panel("How to read this", null, h("dl", { class: "facts" }, fact(quality("observed"), "The provider counted it and said so."), fact(quality("estimated"), "The provider worked it out from its API prices. It is no bill, and says nothing of a subscription."), fact(quality("unknown"), "It was not said. It is not 0, and a sum says how many sessions are missing in it."))),
       d.damaged ? h("p", { class: "bad" }, `${count(d.damaged, "project")} cannot be counted in full: the records do not add up.`) : null,
       by("Implementation and review", d.roles, (x) => ROLES[x.role]),
-      h("div", { class: "pair" }, panel("Tokens by day", null, columns(d.days, "tokens")), panel("Estimated cost by day", null, columns(d.days, "cost"))),
+      h("div", { class: "pair" }, panel("Tokens by day", null, columns(d.days, "tokens", t.sessions)), panel("Estimated cost by day", null, columns(d.days, "cost", t.sessions))),
       h("div", { class: "pair" }, by("By project", d.projects, projectLink), by("By provider", d.providers, (x) => [PROVIDERS[x.provider], h("span", { class: "under" }, ROLES[x.role].toLowerCase())])), by("By model", d.models, (x) => [x.model ? x.model.split(",").join(", ") : h("span", null, `${PROVIDERS[x.provider]}, model `, unknown()), h("span", { class: "under" }, ROLES[x.role].toLowerCase())]),
       panel("Sessions", d.total.sessions > d.sessions.length ? `The last ${d.sessions.length}.` : null, d.sessions.length ? table("Sessions", [["Ticket", (x) => runLink(x)], ["Project", projectLink], ["For", (x) => `${x.role === "review" ? "Review" : "Attempt"} ${x.number}`], ["Provider", (x) => PROVIDERS[x.provider]], ["Ended", (x) => (x.outcome ? state(...(x.role === "review" ? VERDICTS : OUTCOMES)[x.outcome]) : state("on", "Not yet", true))], ["Began", (x) => time(x.started_at, false)], ["Tokens", (x) => amount(one(x.usage), "tokens", true), true], ["Cost", (x) => amount(one(x.usage), "cost"), true]], d.sessions) : h("p", { class: "muted" }, "None in this period."))]];
   },
@@ -357,8 +395,8 @@ const results = (all) => h("ul", { class: "list" }, all.map(([name, result, why]
 
 function phases(r) {
   const at = ["CLAIMED", "IMPLEMENTING", "IMPLEMENTED", "VERIFYING", "REVIEWING"], n = at.indexOf(r.phase), reached = new Set(r.events.map((e) => e.event?.type === "phase.transition" && e.event.payload.to));
-  return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(i === n && r.phase !== "IMPLEMENTED" ? "on" : n < 0 ? (reached.has(p) ? "done" : "off") : i <= n ? "done" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
-    h("p", { class: "muted" }, "Pull request and merge are not built yet. “Implemented” is not “verified”, and neither “verifying” nor “reviewing” says with what result: that is below. No step of these authorizes a merge."));
+  return h("div", null, h("ol", { class: "phases", "aria-label": "Phases" }, at.map((p, i) => h("li", { "aria-current": i === n ? "step" : null }, lamp(i === n || reached.has(p) ? "dot" : "off"), PHASES[p])), n < 0 && PHASES[r.phase] ? h("li", { "aria-current": "step" }, lamp(r.phase === "BLOCKED" ? "stop" : "cross"), PHASES[r.phase]) : null),
+    h("p", { class: "muted" }, "Pull request and merge are not built yet. “Implemented” is not “verified”. Phases show activity only. See the results below to check what still counts. No phase grants approval to merge."));
 }
 
 function meter(b) {
@@ -367,28 +405,54 @@ function meter(b) {
     h("div", { class: "rail", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(full), "aria-valuetext": b.used === null ? "unknown" : null, "aria-label": `Budget of the ${b.scope} in ${b.measure}` }, h("div", { class: `used ${full >= 100 ? "badfill" : full >= 80 ? "warnfill" : ""}`, "--w": used }), h("div", { class: "kept", "--w": rest })));
 }
 
-// the time of a run from left to right: who had it, the sessions, and what was written down
+// The buttons can move apart. Their labels and tooltips always give the recorded times.
+const trackTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const slot = 26;  // 24 px of button and 2 px of space
 function track(r) {
-  const from = Date.parse(r.claimed_at), last = Math.max(from + 1000, r.ended_at ? Date.parse(r.ended_at) : 0, ...r.events.filter((e) => e.event).map((e) => Date.parse(e.event.recorded_at)), stateOf(r) === "active" ? now() : 0), at = (t) => Math.max(0, Math.min(100, (100 * ((typeof t === "string" ? Date.parse(t) : t) - from)) / (last - from)));
+  const from = Date.parse(r.claimed_at), last = Math.max(from, r.ended_at ? Date.parse(r.ended_at) : 0, ...r.events.filter((e) => e.event).map((e) => Date.parse(e.event.recorded_at)), stateOf(r) === "active" ? now() : 0), at = (t) => Math.max(0, Math.min(100, (100 * ((typeof t === "string" ? Date.parse(t) : t) - from)) / (last - from || 1)));
   const held = [], marks = [];
   for (const { event: e } of r.events.filter((x) => x.event).reverse()) {
     if (e.type === "lease.acquired") held.push([e.recorded_at, null]);
     if ((e.type === "lease.expired" || e.type === "lease.released") && held.length && held.at(-1)[1] === null) held.at(-1)[1] = e.type === "lease.expired" ? e.payload.last_sign : e.recorded_at;
     if (["lease.expired", "checkpoint.written", "run.finished"].includes(e.type) || (e.type === "phase.transition" && (e.payload.to === "BLOCKED" || e.payload.to === "FAILED"))) marks.push(e);
   }
-  // what was written down within a moment is put side by side, in its order
-  const places = marks.map((e) => at(e.recorded_at)), apart = 2000 / Math.max(240, $("main").clientWidth - 190);
-  for (let i = 1; i < places.length; i++) places[i] = Math.max(places[i], places[i - 1] + apart);
-  for (let i = places.length - 1, most = 100; i >= 0; i--, most = places[i + 1] - apart) places[i] = Math.min(places[i], most);
-  const bar = (kind, a, b, words) => tip(h("button", { type: "button", class: `bar ${kind}`, "--from": at(a), "--to": at(b || last), "aria-label": words.replaceAll("\n", ", ") }), words);
+  const bar = (kind, a, b, words) => {
+    const times = `${trackTime.format(new Date(a))}${b ? ` to ${trackTime.format(new Date(b))}` : ", no end recorded"}`;
+    return tip(h("button", { type: "button", class: `bar ${kind}`, "data-at": at(a), "data-end": at(b || last), "aria-label": words.replaceAll("\n", ", "), "aria-description": times }), `${words}\n${times}`);
+  };
   const KIND = { done: "done", interrupted: "cut" }, SAID = { pass: "done", fail: "fail", inconclusive: "cut", skip: "cut" };
-  const lane = (name, all, more) => [h("span", null, name), h("div", { class: "lane" }, (all || []).map((x) => bar(x.status ? SAID[x.status] : "open", x.started_at, x.recorded_at, `${name} ${x.number}: ${VERIFIED[x.status || "open"][1].toLowerCase()}${x.counts === false ? ", outdated" : ""}${more(x)}`)))];
-  return h("div", { class: "track" },
-    h("span", null, "At work"), h("div", { class: "lane" }, held.map(([a, b]) => bar("held", a, b, `A process held the lease\n${clock.format(new Date(a))}${b ? ` to ${clock.format(new Date(b))}` : ", until now"}`))),
+  const lane = (name, all, more) => [h("span", null, name), h("div", { class: "lane" }, (all || []).map((x) => {
+    const kind = historicalPass(x) ? "recorded" : x.status ? SAID[x.status] : "open";
+    const relevance = x.counts === false ? ", outdated" : x.status && x.counts === null ? ", relevance unknown" : "";
+    const evidence = x.verification_missing ? ", verification evidence unavailable" : x.evidence && x.evidence !== "there" ? `, ${EVIDENCE[x.evidence][1].toLowerCase()}` : "";
+    return bar(kind, x.started_at, x.recorded_at, `${x.head_sha === null ? "Diagnosis" : name} ${x.number}: ${VERIFIED[x.status || "open"][1].toLowerCase()}${relevance}${evidence}${more(x)}`);
+  }))];
+  const room = slot * Math.max(marks.length, held.length, r.sessions.length, r.verifications?.length || 0, r.reviews?.length || 0);
+  return h("div", { class: "wide" }, h("div", { class: "track", "--room": room },
+    h("span", null, "At work"), h("div", { class: "lane" }, held.map(([a, b]) => bar("held", a, b, "A process held the lease"))),
     h("span", null, "Implementation"), h("div", { class: "lane" }, r.sessions.map((a) => bar(a.outcome ? KIND[a.outcome] || "fail" : "open", a.started_at, a.recorded_at, `Attempt ${a.number}: ${a.outcome ? OUTCOMES[a.outcome][1].toLowerCase() : "not ended"}\n${PROVIDERS[a.provider]}, ${a.duration_ms === null || a.duration_ms === undefined ? "nobody saw how long" : lasted(a.duration_ms)}`))),
     lane("Verification", r.verifications, () => ""), lane("Review", r.reviews, (x) => `\n${PROVIDERS[x.provider]}${x.duration_ms === null || x.duration_ms === undefined ? "" : `, ${lasted(x.duration_ms)}`}`),
-    h("span", null, "Checkpoints"), h("div", { class: "lane line" }, marks.map((e, i) => { const [shape, words] = TELLS[e.type](e.payload), text = `${words}\n${clock.format(new Date(e.recorded_at))}`; return tip(h("button", { type: "button", class: "mark", "--from": places[i], "aria-label": text.replaceAll("\n", ", ") }, lamp(shape, 14)), text); })),
-    h("p", { class: "ends" }, h("span", null, clock.format(new Date(from))), h("span", null, `${lasted(last - from)}${stateOf(r) === "active" ? ", still going" : ""}`), h("span", null, clock.format(new Date(last)))));
+    h("span", null, "Checkpoints"), h("div", { class: "lane line" }, marks.map((e) => { const [shape, words] = TELLS[e.type](e.payload), text = `${words}\n${trackTime.format(new Date(e.recorded_at))}`; return tip(h("button", { type: "button", class: "mark", "data-at": at(e.recorded_at), "aria-label": text.replaceAll("\n", ", ") }, lamp(shape, 14)), text); })),
+    h("p", { class: "ends" }, h("span", null, clock.format(new Date(from))), h("span", null, `${lasted(last - from)}${stateOf(r) === "active" ? ", still going" : ""}`), h("span", null, clock.format(new Date(last))))));
+}
+
+// Read original times on every resize. Reserve space to the right for the remaining
+// buttons, then clip the end of each bar at the next button in its own lane.
+function spread() {
+  for (const line of document.querySelectorAll(".track .lane")) {
+    const buttons = [...line.children], width = line.clientWidth;
+    if (!width || !buttons.length) continue;
+    const px = 100 / width, apart = slot * px, places = [];
+    for (const button of buttons) {
+      const at = Number(button.dataset.at) - (button.dataset.end === undefined ? 12 * px : 0);
+      const first = places.length ? places.at(-1) + apart : 0, last = 100 - (buttons.length - places.length) * apart;
+      places.push(Math.max(first, Math.min(at, last)));
+    }
+    buttons.forEach((button, i) => {
+      button.style.setProperty("--from", places[i]);
+      if (button.dataset.end !== undefined) button.style.setProperty("--to", Math.min(Math.max(Number(button.dataset.end), places[i] + apart), places[i + 1] ?? 100));
+    });
+  }
 }
 
 // ---------------------------------------------------------------- drawing
@@ -420,8 +484,9 @@ function focused() {
   return () => { const y = alike()[nth]; if (y && y !== document.activeElement) y.focus({ preventScroll: true }); return Boolean(y); };
 }
 
+const answered = (since) => { if (since === turns) behind = false; live(""); };  // the stream says nothing of its own when an answer is there again. One that was asked for before the stream went or came says nothing of what was missed
 async function draw(moved = false) {
-  const mine = ++turn, main = $("main");
+  const mine = ++turn, since = turns, main = $("main");
   if (moved) main.classList.add("waiting");
   let first = null;
   try {
@@ -429,13 +494,16 @@ async function draw(moved = false) {
     const [d, page] = await pages[here.page]();
     if (mine !== turn) return;
     main.classList.remove("waiting");
+    answered(since);
     const text = location.hash + JSON.stringify({ ...d, now: null }) + JSON.stringify(lamps) + Math.floor(now() / 30000);  // the last: "a minute ago" goes on
     if (!moved && text === shown) return;
     shown = text;
-    const open = [...main.querySelectorAll("details[open][data-k]")].map((x) => x.dataset.k), refocus = focused();
+    const open = [...main.querySelectorAll("details[open][data-k]")].map((x) => x.dataset.k), refocus = focused(), places = [...main.querySelectorAll(".wide")].map((x) => (x.scrollLeft < x.scrollWidth - x.clientWidth - 1 ? x.scrollLeft : null));
     frame(d);
     $("tip").hidden = true;
     main.replaceChildren(...page.flat(Infinity).filter(Boolean));
+    spread();
+    [...main.querySelectorAll(".wide")].forEach((x, i) => { x.scrollLeft = moved !== "there" && typeof places[i] === "number" ? places[i] : x.scrollWidth; });  // the last days are what somebody looks for, until they look at others
     for (const k of open) main.querySelector(`details[data-k="${k}"]`)?.setAttribute("open", "");
     const kept = refocus();
     document.title = `${main.querySelector("h1").textContent} – Greenlight${d.origin === "synthetic" ? " (synthetic data)" : ""}`;
@@ -443,15 +511,17 @@ async function draw(moved = false) {
   } catch (e) {
     if (mine !== turn) return;
     main.classList.remove("waiting");
-    if (first && (e.status === 404 || e.status === 400)) { shown = ""; frame(first); main.replaceChildren(head(e.status === 404 ? "There is no such run" : "This address cannot be read"), h("p", null, h("a", { href: "#/overview" }, "To the overview"))); }
-    else live("off");  // what is there stays, and it says that it is not of now
+    if (first && (e.status === 404 || e.status === 400)) { shown = ""; answered(since); frame(first); main.replaceChildren(head(e.status === 404 ? "There is no such run" : "This address cannot be read"), h("p", null, h("a", { href: "#/overview" }, "To the overview"))); }
+    else live(e.status === 0 ? "off" : "failed");  // what is there stays, and it says that it is not of now
   }
 }
 
 // ---------------------------------------------------------------- as it happens
-const LIVE = { on: ["on", "Live"], again: ["late", "Connecting again"], off: ["cross", "The dashboard does not answer"], waiting: ["off", "Paused while hidden"] };
-let source = null, soon = null;
+const LIVE = { on: ["on", "Live"], again: ["late", "Connecting again"], off: ["cross", "The dashboard does not answer"], failed: ["cross", "No answer to this: the page is not of now"], waiting: ["off", "Paused while hidden"] };
+let source = null, soon = null, stream = "again", trouble = "", behind = false, turns = 0;  // whether events come, what was wrong with the last answer, whether none was asked for since events came or were missed, and how often that was: only without these the page is of now
 function live(what) {
+  if (what in LIVE && !["off", "failed"].includes(what)) { stream = what; behind = true; turns++; } else trouble = what;
+  what = stream === "waiting" ? stream : trouble || (behind ? "again" : stream);
   if ($("live").dataset.is === what) return;
   $("live").dataset.is = what;
   $("live").replaceChildren(lamp(LIVE[what][0], 11, what === "on"), LIVE[what][1]);
@@ -468,7 +538,7 @@ function listen() {
     live("on");
     later();
   });
-  mine.addEventListener("journal", (m) => { cursor = Math.max(cursor, Number(m.lastEventId)); later(); });
+  mine.addEventListener("journal", (m) => { if (BigInt(m.lastEventId) > BigInt(cursor)) cursor = m.lastEventId; later(); });
   mine.addEventListener("error", () => {
     if (mine !== source) return;
     live("again");
@@ -478,6 +548,7 @@ function listen() {
 
 addEventListener("hashchange", () => { here = read(); draw("there"); });  // whoever went to another page is at its title. Whoever just came is where the browser put them
 document.addEventListener("visibilitychange", listen);
+addEventListener("resize", spread);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("tip").hidden = true; });
 document.addEventListener("DOMContentLoaded", async () => {
   here = read();

@@ -49,6 +49,16 @@ class Seen(Host):
         self.assertEqual([e["payload"]["state"] for e in self.told()], ["draft", "merged", "draft"])
         self.assertEqual(self.last()["pull", 40]["since"], stamp(START + 180))
 
+    def test_a_registry_from_the_first_preview(self):
+        """The reader leaves the old layout alone. Its next writer adds the reference for new repeats."""
+        self.seen(ISSUE)
+        self.sql("ALTER TABLE sightings DROP COLUMN repeat_of")
+        self.assertEqual(self.last()["issue", 12]["state"], "open")
+        self.assertNotIn("repeat_of", {c[1] for c in self.sql("PRAGMA table_info(sightings)")})
+        self.seen(ISSUE)
+        self.assertEqual(self.sql("SELECT seq, repeat_of FROM sightings ORDER BY seq"), [(1, None), (2, 1)])
+        self.assertEqual(len(self.told()), 1)
+
     def test_one_number_in_two_projects(self):
         self.seen(ISSUE)
         self.seen({**ISSUE, "state": "completed"}, "api")
@@ -69,7 +79,7 @@ class Seen(Host):
         with self.nothing(), self.assertRaisesRegex(registry.Conflict, "cannot be both"):
             self.seen({**PULL, "number": 12, "issue": 9})
         self.seen({**PULL, "number": 12, "issue": 9}, "api")  # of another project it says nothing
-        self.sql("INSERT INTO sightings VALUES (NULL, ?, 'pull', 12, 9, 'open', NULL, ?, ?, 0)", self.ids["web"], HEAD, stamp(START))
+        self.sql("INSERT INTO sightings VALUES (NULL, ?, 'pull', 12, 9, 'open', NULL, ?, ?, 0, NULL)", self.ids["web"], HEAD, stamp(START))
         with self.assertRaises(registry.InconsistentRecord):
             self.last()
 
@@ -110,7 +120,7 @@ class Seen(Host):
                     self.last()
                 self.assertNotIn("canary", str(e.exception))
                 self.assertEqual(self.last("api"), {})
-                c.execute("UPDATE sightings SET (seq, project_id, kind, number, issue, state, checks, commit_id, seen_at, after) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE seq = 2", before)
+                c.execute("UPDATE sightings SET (seq, project_id, kind, number, issue, state, checks, commit_id, seen_at, after, repeat_of) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE seq = 2", before)
         self.assertEqual(self.last()["pull", 40]["state"], "draft")
 
     def test_rows_that_are_right_alone_and_wrong_together(self):
@@ -118,7 +128,7 @@ class Seen(Host):
         for kind, number, issue, state, commit in (("pull", 40, 13, "open", HEAD), ("issue", 40, 40, "open", None), ("pull", 41, 40, "open", HEAD), ("pull", 12, 9, "open", HEAD)):
             with self.subTest(kind, number=number):
                 self.seen(PULL)
-                self.sql("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, NULL, ?, ?, 0)", self.ids["web"], kind, number, issue, state, commit, stamp(START))
+                self.sql("INSERT INTO sightings VALUES (NULL, ?, ?, ?, ?, ?, NULL, ?, ?, 0, NULL)", self.ids["web"], kind, number, issue, state, commit, stamp(START))
                 with self.assertRaises(registry.InconsistentRecord):
                     self.last()
                 self.sql("DROP TRIGGER IF EXISTS sightings_no_delete")
@@ -147,7 +157,7 @@ class Seen(Host):
         """Nothing that decides on a claim, a phase or a release."""
         code = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(sightings.__file__).parent.glob("*.py")}
         self.assertEqual({n for n, text in code.items() if n != "sightings" and re.search(r"\bsightings\b", text)}, {"views", "journal", "registry"})
-        self.assertEqual(set(re.findall(r"\bsightings\.(\w+)\(", code["views"])), {"of", "looked"})
+        self.assertEqual(set(re.findall(r"\bsightings\.(\w+)\(", code["views"])), {"of", "news", "looked"})  # each of them only reads
         self.assertEqual({n for n, text in code.items() if "INTO sightings" in text}, {"sightings"})
 
     def test_it_decides_nothing(self):

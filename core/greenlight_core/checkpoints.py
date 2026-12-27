@@ -47,18 +47,18 @@ def _facts(run, made, verified, reviewed) -> dict:
             **{_key(run, c, e["seq"]): (c, None) for c, status in _OF.items() for e in run["events"] if e["status"] == status}}
 
 
-def of(store, run, made) -> list[dict]:
-    """The checkpoints of a run, oldest first. Only if all of them add up: with the contract, with each other, with their events and with the ledger. None is used if not, also no older one."""
+def of(store, run, made, shown=False, recorded=None) -> list[dict]:
+    """The checkpoints of a run, oldest first. `shown`: for who only shows them, a row that is of another project is not one of this run. Only if all of them add up: with the contract, with each other, with their events and with the ledger. None is used if not, also no older one."""
     def wrong(what):
         return registry.InconsistentRecord(f"the checkpoints of {run['run_id']} do not add up: {what}")
     rows, events = ({}, {})
     for table, its, into in (("checkpoints", "", rows), ("events", " AND type = 'checkpoint.written'", events)):  # a run has many other events
-        found = store.db.execute(f"SELECT * FROM {table} WHERE run_id = ?{its} ORDER BY event_id", (run["run_id"],))
+        found = store.db.execute(f"SELECT * FROM {table} WHERE run_id = ?{its}{' AND project_id = ?' if shown else ''} ORDER BY event_id", (run["run_id"], *([run["project_id"]] if shown else ())))
         names = [c[0] for c in found.description]
         into.update((r["event_id"], r) for r in (dict(zip(names, row)) for row in found))
     from . import review, verification
-    looked = {c: its.of(store.db, run["run_id"]) for c, its in zip(_LOOKED, (verification, review))}
-    facts, out, repo, before = _facts(run, made, *looked.values()), [], store.get(run["project_id"])["repo"]["canonical_remote"], []
+    looked = {c: its.of(store.db, run["run_id"], run["project_id"] if shown else None, recorded) for c, its in zip(_LOOKED, (verification, review))}
+    facts, out, repo, before = _facts(run, made, *looked.values()), [], store.get(run["project_id"], shown)["repo"]["canonical_remote"], []
     if rows.keys() != events.keys():
         raise wrong("one of them has no event, or an event has no checkpoint")
     for n, row in rows.items():
@@ -89,7 +89,9 @@ def of(store, run, made) -> list[dict]:
             raise wrong("one of them says something else of the attempts before it, or of where the approvals were found")
         if event != _event(ck) or any(events[n][k] != event[k] for k in ("event_id", "idempotency_key", "type", "project_id", "run_id", "recorded_at")):
             raise wrong("an event says something else than its checkpoint")
-        out.append(ck)
+        # Only the reader compares later observations with the work described by a gate.
+        # Keep this digest internal. It is neither a field of the contract nor part of the API.
+        out.append({**ck, "fingerprint": row["fingerprint"]} if shown else ck)
     if {k for k, (c, _) in facts.items() if c in ("IMPLEMENTED", *_LOOKED)} - {ck["idempotency_key"] for ck in out}:
         raise wrong("an attempt implemented the ticket, or a verification or a review passed, and has none")
     return out

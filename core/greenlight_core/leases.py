@@ -67,11 +67,24 @@ def _one_moment(conn):
         conn.execute("ROLLBACK")
 
 
-def history(conn, project_id) -> list[dict]:
-    """Every claim of a project, oldest first, with its state, its events and its lease or None. Only if all of it tells one story."""
+def strangers(conn) -> dict:
+    """{project: the runs that a row says are of it, while most of what is recorded of them says that they are of another one}. For who only shows what there is: nobody who decides goes on with such a registry."""
+    whose, out = {}, {}
+    for table in ("claims", "claim_events", "claim_criteria", "worktree_events", "attempts", "leases"):
+        for run_id, project_id, n in conn.execute(f"SELECT run_id, project_id, count(*) FROM {table} GROUP BY run_id, project_id"):
+            its = whose.setdefault(run_id, {})
+            its[project_id] = its.get(project_id, 0) + n
+    for run_id, its in whose.items():
+        for project_id in its.keys() - {max(its, key=its.get)}:
+            out.setdefault(project_id, set()).add(run_id)
+    return out
+
+
+def history(conn, project_id, strange=()) -> list[dict]:
+    """Every claim of a project, oldest first, with its state, its events and its lease or None. Only if all of it tells one story. `strange`: the runs that are left out of it, for who only shows it (strangers())."""
     with _one_moment(conn):
         owner = conn.execute("SELECT node_id FROM projects WHERE project_id = ?", (project_id,)).fetchone()
-        claims, said, held_by = (_rows(conn, t, project_id) for t in ("claims", "claim_events", "leases"))
+        claims, said, held_by = ([r for r in _rows(conn, t, project_id) if r["run_id"] not in strange] for t in ("claims", "claim_events", "leases"))
     held_by, events, done, out = {r["run_id"]: r for r in held_by}, {}, set(), []
     for e in said:
         events.setdefault(e["run_id"], []).append(e)

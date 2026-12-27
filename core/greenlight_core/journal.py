@@ -42,13 +42,13 @@ PAYLOADS = {
     "lease.expired": ("lease.expired/1", {"why": _words("its holder is gone", "it was late"), "last_sign": TIME}),
     "lease.released": ("lease.released/1", {}),
     "usage.observed": ("usage.observed/1", {"attempt": _COUNT, "outcome": _words(*OUTCOMES), **_USAGE}),
-    "gate.decision": ("gate.decision/1", {"gate": _words("verification"), "mode": _words("shadow", "diagnosis"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive", "skip"), "manifest": HASH,
+    "gate.decision": ("gate.decision/1", {"gate": _words("verification"), "mode": _words("shadow", "diagnosis"), "number": _NUMBER, "status": _words("pass", "fail", "inconclusive", "skip"), "manifest": HASH,
                                           **dict.fromkeys(("passed", "failed", "unknown", "skipped"), _COUNT)}),  # how many of the criteria. It authorizes nothing: `shadow`
     "github.observed": ("github.observed/1", {"found": _words("an approval has ended"), "approval": HASH}),
 }
 # the same types, told of something else: a review (C3), which has severities and no criteria, and what was seen of an Issue or of a pull request (C4). Which one it is, its keys say
-OTHERS = {"gate.decision": [("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _COUNT, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)})],
-          "usage.observed": [("usage.observed.review/1", {"review": _COUNT, "status": _words("pass", "fail", "inconclusive"), **_USAGE})],
+OTHERS = {"gate.decision": [("gate.decision.review/1", {"gate": _words("review"), "mode": _words("shadow"), "number": _NUMBER, "status": _words("pass", "fail", "inconclusive"), "manifest": HASH, **dict.fromkeys(("critical", "high", "medium", "low"), _COUNT)})],
+          "usage.observed": [("usage.observed.review/1", {"review": _NUMBER, "status": _words("pass", "fail", "inconclusive"), **_USAGE})],
           "github.observed": [("github.observed.issue/1", {"number": _NUMBER, "state": _words("open", "completed", "not planned")}),
                               ("github.observed.pull/1", {"number": _NUMBER, "issue": _NUMBER, "state": _words("draft", "open", "merged", "closed"), "checks": (_words("pass", "fail", "pending"), None), "commit": COMMIT})]}
 _FACT = re.compile(r"(?:(?:revision|attempt|implemented|verification|review|sighting|found|IMPLEMENTED|VERIFIED|REVIEWED|INTERRUPTED|INTERRUPTED-attempt|BLOCKED)-)?[0-9]{1,18}|sha256:[0-9a-f]{64}")
@@ -66,9 +66,9 @@ _SEVERITY = {"lease.expired": "warning", "github.observed": "warning"}
 
 
 def a_time(x) -> bool:
-    """Whether it is a time as the core writes it, and one that there is: no 31st of February."""
+    """Whether it is a time as the core writes it, and one that there is: no 31st of February. Nor one in the first or the last year that there can be: in another zone it is in none."""
     try:
-        return isinstance(x, str) and TIME.fullmatch(x) is not None and bool(datetime.datetime.strptime(x, "%Y-%m-%dT%H:%M:%SZ"))
+        return isinstance(x, str) and TIME.fullmatch(x) is not None and 1 < datetime.datetime.strptime(x, "%Y-%m-%dT%H:%M:%SZ").year < 9999
     except ValueError:
         return False
 
@@ -112,7 +112,9 @@ def key(project_id, run_id, kind, fact) -> str:
 
 def following(db) -> int:
     """The id of the next event. Inside of a transaction, nobody else gets it."""
-    return db.execute("SELECT coalesce(max(event_id), 0) + 1 FROM events").fetchone()[0]
+    # At SQLite's largest row id, SQL addition promotes the value to a float.
+    # Keep the original integer exact for readers of the preceding cursor.
+    return db.execute("SELECT coalesce(max(event_id), 0) FROM events").fetchone()[0] + 1
 
 
 def event(kind, payload, event_id, at, project_id, repo, fact, run=None, phase=None) -> dict:
@@ -222,7 +224,10 @@ def _as_written(db, row, known) -> dict | None:
 def read(db, validator, after=0, before=None, limit=100, newest=False, project_id=None, run_id=None, kinds=None, since=None, until=None, issue=None) -> list[dict]:
     """[{event_id, project_id, event}] in the order of their ids, or the newest first. One that is not exactly what the core would write is damaged: only its number is told, and it hides none of the others."""
     where, args = ["event_id > ?"], [after]
-    for condition, value in (("event_id < ?", before), ("project_id = ?", project_id), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
+    if project_id is not None:  # what its row, its key and its text say of whose it is, or two of them: one that was changed is shown as damaged where it was, and is nothing of the other project
+        where.append("(project_id IS ?) + (substr(idempotency_key, 1, length(?) + 1) IS ? || ':') + (CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.project_id') END IS ?) > 1")
+        args += [project_id] * 4
+    for condition, value in (("event_id < ?", before), ("run_id = ?", run_id), ("recorded_at >= ?", since), ("recorded_at < ?", until)):
         if value is not None:
             where.append(condition)
             args.append(value)
@@ -231,8 +236,9 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
         args += kinds
     if issue is not None:  # what is told of a ticket: of its runs, and of what was seen of it on GitHub. In each project that has one with this number, if none is named
         there = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sightings'").fetchone()
-        where.append("(run_id IN (SELECT run_id FROM claims WHERE issue = ?)" + (" OR idempotency_key IN (SELECT project_id || ':-:github.observed:sighting-' || seq FROM sightings WHERE issue = ?)" if there else "") + ")")
-        args += [issue] * (2 if there else 1)
+        # by the row that it tells of, and not if it says itself that it is of another one
+        where.append("(run_id IN (SELECT run_id FROM claims WHERE issue = ?)" + (" OR idempotency_key IN (SELECT project_id || ':-:github.observed:sighting-' || seq FROM sightings WHERE issue = ?) AND coalesce(CASE WHEN json_valid(record_json) THEN coalesce(json_extract(record_json, '$.payload.issue'), json_extract(record_json, '$.payload.number')) END, ?) = ?" if there else "") + ")")
+        args += [issue] * (4 if there else 1)
     out, known = [], {}
     for row in db.execute(f"SELECT {_ROW} FROM events WHERE {' AND '.join(where)} ORDER BY event_id {'DESC' if newest else ''} LIMIT ?", (*args, limit)).fetchall():
         e = _as_written(db, row, known)
@@ -241,9 +247,57 @@ def read(db, validator, after=0, before=None, limit=100, newest=False, project_i
     return out
 
 
-def last_of(db, run_id) -> tuple[int, str]:
-    """(the id of the last event of a run, when it was written down): (0, "") if there is none, and no time if it is none."""
-    n, at = db.execute("SELECT event_id, recorded_at FROM events WHERE run_id = ? ORDER BY event_id DESC LIMIT 1", (run_id,)).fetchone() or (0, "")
+def told(db, kind, what) -> dict:
+    """{number of a row: {project: (the id of the event, when, its payload)}} of the events that tell of rows of another table, which are of no run: their fact is `what` and the number.
+
+    Only if the row of the event, its key and its text name the same project and the same key. If not it is of nobody, and is missing where it was. One whose text cannot be read is one of its project that says nothing."""
+    out, begin = {}, key("", None, kind, f"{what}-")
+    for event_id, whose, its_key, at, text in db.execute("SELECT event_id, CAST(project_id AS BLOB), CAST(idempotency_key AS BLOB), CAST(recorded_at AS BLOB), CAST(record_json AS BLOB) FROM events WHERE type = ? AND instr(idempotency_key, ?) > 0", (kind, begin)):
+        whose, at, its_key = ((x or b"").decode(errors="replace") for x in (whose, at, its_key))
+        named, _, n = its_key.partition(begin)
+        if whose != named or not re.fullmatch(r"[0-9]{1,18}", n):
+            continue
+        try:
+            says = strictjson.loads((text or b"").decode())
+        except ValueError:
+            says = None
+        if not isinstance(says, dict):
+            out.setdefault(int(n), {})[whose] = (event_id, at, "unreadable")
+        elif (says.get("project_id"), says.get("idempotency_key"), says.get("event_id")) == (whose, its_key, event_id):
+            out.setdefault(int(n), {})[whose] = (event_id, at, says.get("payload"))
+    return out
+
+
+def receipts(db, project_id, closed=()):
+    """For the dashboard only. End rows have no project id. Their events, written
+    atomically with them, bind the run and numbered operation to the project.
+    This establishes attribution only. The reader checks the actual verdict separately.
+    """
+    keys = {k for k, in db.execute("SELECT idempotency_key FROM events WHERE project_id = ? AND type IN ('usage.observed', 'gate.decision')", (project_id,))}
+
+    # An implementation may predate the Journal and only have been released
+    # after the upgrade. Closing events alone do not attest individual attempts.
+    legacy = set(closed) - {r for r, in db.execute(
+        "SELECT DISTINCT run_id FROM events WHERE project_id = ? AND run_id IS NOT NULL "
+        "AND type NOT IN ('lease.released', 'run.finished')", (project_id,))}
+
+    def recorded(run_id, kind, number):
+        if kind == "attempt" and run_id in legacy:
+            return True
+        # review._end writes both receipts atomically. The usage event also
+        # binds an end to this project, run and review number. This preserves
+        # a rejection if the gate was lost. Only a matching gate can confirm
+        # a positive result in the dashboard. No writer consults this reader.
+        if kind == "review" and key(project_id, run_id, "usage.observed", f"review-{number}") in keys:
+            return True
+        event_type = "usage.observed" if kind == "attempt" else "gate.decision"
+        return key(project_id, run_id, event_type, f"{kind}-{number}") in keys
+    return recorded
+
+
+def last_of(db, run_id, project_id) -> tuple[int, str]:
+    """(the id of the last event of a run of this project, when it was written down): (0, "") if there is none, and no time if it is none."""
+    n, at = db.execute("SELECT event_id, recorded_at FROM events WHERE run_id = ? AND project_id = ? ORDER BY event_id DESC LIMIT 1", (run_id, project_id)).fetchone() or (0, "")
     whole = re.sub(r"\.\d+Z$", "Z", at) if isinstance(at, str) else None  # the contract allows a part of a second, and the core writes none
     return n, whole if a_time(whole) else ""
 

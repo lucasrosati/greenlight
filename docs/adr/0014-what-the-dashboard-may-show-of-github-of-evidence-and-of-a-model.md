@@ -15,7 +15,7 @@ The Control Center has to show tickets, pull requests, verifications and reviews
 
 1. **What is shown of GitHub is what was seen there, and when.** The core can write down the state of an Issue and of a pull request: numbers, known words and a commit, with no title, no text and no name. The table is only added to, and the event is `github.observed`, which v1 has. Nothing is decided by it: whatever the core has to know of GitHub, it asks for anew.
    Where nobody looked, that is said, and not "open". If something happened in the run of a ticket after somebody looked, that is said too.
-2. **The dashboard says what the core recorded last, and looks only whether files are there.** By the phase of the run a verification or a review counts, or something newer took its place. If the records do not say which of two counts, that is said. What was kept is there, or is gone or something else, or could not be read. It never works out that something counts.
+2. **The dashboard reports observations.** The operational phase, historical verdict, recorded relevance and file integrity are distinct. Project, approval, run, attempt, commit and manifest identify a result. A later checkpoint can show different work even when a run stops before the next phase transition. A later configuration revision can invalidate a result despite an unchanged phase. Ambiguous ordering or missing attribution leaves relevance unknown. A later claim supersedes the previous run's positive results for that ticket within the same project. Every view computes that order before filtering. The PR column keeps a rejection for that exact SHA under that ticket approval across attempts and runs. A review PASS also needs the named verification and both sets of evidence. Only the core can re-evaluate current work.
 3. **The text of a finding is given of a synthetic project, and of no other one.** The server decides that by the mark in the database, not the page. Of a real one there are the verdict and how many of each severity. To show more needs #57 and an authorization of the owner for that project.
    Synthetic findings go in as text and never as markup, as everything does.
 4. **What was used for the implementation and for the review are two numbers**, also where there is a sum. What is not known is missing in each, and is told.
@@ -23,7 +23,8 @@ The Control Center has to show tickets, pull requests, verifications and reviews
 ## Consequences
 
 - No command writes down what is seen on GitHub yet, so a real computer says that nobody looked. Whoever builds that later (a pull request is an effect, and needs an identity of its own) uses what is there.
-- The database gets one table. An older dashboard shows the new events as damaged, because it does not know their contracts. `schemas/v1`, the spec and the approvals do not change.
+- The reader accepts GET only on 127.0.0.1. Clients using HEAD must switch to GET.
+- The database gets one table. Repeat observations link to the preceding row of the same item, since the Journal records changes only. An earlier C4 preview gets the optional column at the next write. An older dashboard shows the new events as damaged, because it does not know their contracts. `schemas/v1`, the spec and the approvals do not change.
 - Somebody who can write in the database can put the mark into a real registry. They can read the evidence as well.
 - "Nothing newer" is not "it holds". Somebody can have changed the work since, and the core notices when it looks.
 

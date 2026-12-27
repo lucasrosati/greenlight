@@ -25,8 +25,14 @@ export const test = base.extend({
     page.on("request", (r) => { if (!r.url().startsWith(baseURL) || r.method() !== "GET") wrong.push(`${r.method()} ${r.url()}`); });
     page.on("pageerror", (e) => wrong.push(String(e)));
     page.on("console", (m) => { if (["error", "warning"].includes(m.type()) && !/Failed to load resource|ERR_CONNECTION|ERR_INCOMPLETE/.test(m.text())) wrong.push(m.text()); });
-    await use(page);
-    expect(wrong).toEqual([]);
+    try {
+      await use(page);
+    } finally {
+      // A refresh triggered by the stream may still be in route.fetch(). Keep
+      // the request context alive until the handlers have actually returned.
+      await page.unrouteAll({ behavior: "wait" });
+      expect(wrong).toEqual([]);
+    }
   },
 });
 export { expect };
