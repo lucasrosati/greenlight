@@ -29,7 +29,7 @@ Check **both the exit code and the JSON status**. The adapter reports the expect
 | 0 | `historical` | All corresponding notes matched. The returned context is the last validated checkpoint in event order. |
 | 1 | `refused` | No complete delivery was established. No context is returned. |
 | 1 | `incomplete` | A prefix was confirmed. The run as a whole has no delivery receipt. |
-| 2 | CLI error | Check arguments and the host environment. No successful export is implied. |
+| 2 | CLI error or `refused` with `environment` | Check arguments and the host environment. No successful export is implied. |
 
 A process interruption, missing output, unknown status, missing checkpoint, unreadable input or missing store never counts as success. Every result from the adapter has `authorizes_transition: false`.
 
@@ -47,21 +47,35 @@ A person can review the validated history at retrospective and separately decide
 
 The adapter accepts the default private layout under `$HOME/.local/share/session-checkpoints`. It expects `projects/<private-id>/project.json` with the exact local root and private ID. It checks the suffix derived from the mount point and inode of the Git common directory, as the private tool does. One matching directory name is required. No note or project metadata from another private project is opened. A different `CHECKPOINT_HOME` is refused.
 
-Each file lives at `projects/<private-id>/sessions/greenlight-<journal-id>/event-<event-id>.md`. Its frontmatter uses the private project and session identifiers and the `auto-log` tag. The private tool's `checkpoint list --all` can show it among other sessions. The adapter never uses the general listing as input. The JSON block contains only the format version, Journal and event, Greenlight project, repository digest, issue number and ticket specification digest, run, checkpoint, observed time, attempt, classification, recorded phase and the constant denial of authority. The repository digest is SHA-256 of the UTF-8 canonical remote, one zero byte and the registered repository node ID. It binds the observation without copying a remote URL or credentials.
+Each file lives at `projects/<private-id>/sessions/greenlight-<journal-id>/event-<event-id>.md`. Its frontmatter uses the private project and session identifiers and the `auto-log` tag. The private tool's `checkpoint list --all` shows these notes among other sessions. Its default listing also shows automatic notes newer than the most recent human log. For a filename without a date, the tool reads the modification time. New notes receive the recorded time of the checkpoint so that a late export keeps its historical date. The adapter never uses that time or the general listing to establish order or validity. The JSON block contains only the format version, Journal and event, Greenlight project, repository digest, issue number and ticket specification digest, run, checkpoint, observed time, attempt, classification, recorded phase and the constant denial of authority. The repository digest is SHA-256 of the UTF-8 canonical remote, one zero byte and the registered repository node ID. It binds the observation without copying a remote URL or credentials.
 
 No prompts, transcripts, findings, commands, paths, budgets, free-form next actions or operator decisions enter the record. Equality is checked against a reconstruction from a committed SQLite snapshot including the WAL. The adapter returns the reconstruction. Arbitrary Markdown is never interpreted.
 
 ## Recovery
 
-1. Keep the original registry and store. Check the selected identities, free space, ownership, permissions and filesystem support. Private directories need owner-only access and files must be private regular files. Use a private, unsynchronized temporary directory outside project roots and the private store.
-2. For `busy`, wait for the current writer to finish. For a missing note, partial batch, lost response or interrupted writer, invoke the same `salvar` command. It checks every existing file and publishes only missing records. A retry can complete a write that stopped between linking the final name and removing its staging name.
-3. For `identity`, `moved`, `not_private`, unsafe paths or ambiguous project keys, stop and check the registered main checkout and the private tool's existing binding. A new checkout with the same name can have a different identity. Do not point a missing project at another project's directory.
-4. For `conflict` or damaged source records, stop and preserve the evidence for human inspection. Never overwrite a divergent note, edit the ledger to match it or fall back to an older note. Restore only from a verified backup under the owner's recovery procedure.
-5. Confirm `saved` with all expected events and then `historical` for the same run. Reconcile current operational evidence separately before any authorized progress.
+Keep the original registry and store. Resolve the reported `reason` first.
+
+| Reason | Operator action |
+|---|---|
+| `environment` | Check the local configuration, trusted programs and temporary directory. Fix the host setup before trying again. |
+| `source_unavailable` | A consistent registry snapshot could not be obtained. Check active writers, disk space, availability and schema support. Retry after the condition clears. Persistent refusal needs inspection. |
+| `busy` | A session is locked or the private tool replaced project metadata during the read. Wait for the write to finish and retry. |
+| `no_checkpoint` | The run has no committed checkpoint to export. A zero count is a refusal. |
+| `missing` | A required note is absent. Replay `salvar` against the same verified source. |
+| `storage` | Check the existing project record, sessions directory, free space, write access and filesystem support. A session that has never been exported may have no directory yet. |
+| `identity`, `moved` | Verify both project IDs, ticket, run, checkout, origin and the private binding. A new checkout with the same name can have a different identity. |
+| `not_private`, `unsafe_directory`, `unsafe_file` | Stop. Check for links, synchronization markers, location, owner and permissions. Use private regular files and owner-only directories. A crash immediately after linking can leave two names for the same file. Only the matching staging pair can be recovered by replay. |
+| `source`, `conflict` | Preserve the records for human inspection. Never overwrite a divergent note, edit the ledger to match it or fall back to an older note. Restore only from a verified backup under the owner's recovery procedure. |
+
+After a partial batch, lost response or interrupted writer, repeat the same `salvar` command. It checks existing files and publishes only missing records. Confirm `saved` with all expected events and then `historical` for the same run. Reconcile current operational evidence separately before any authorized progress.
+
+### Abrupt shutdown during snapshot creation
+
+As with the [registry's read-only plans](registry.md), the source snapshot briefly holds a full database copy and any WAL in a private `greenlight-plan-*` directory under the host's temporary directory. It can contain other projects' state. Use local, unsynchronized scratch space outside every checkout and the private store. The normal path removes the copy before reading or writing session notes. A hard process stop can leave it behind. Have the operator establish ownership, confirm that no process still uses the specific copy and follow the local private-data retention procedure. Never attach this raw directory to a report, copy it into the session store or clean directories by wildcard.
 
 ## Limits
 
 - The snapshot is a point in time. A checkpoint committed later belongs to the next export. A file is published atomically, a batch can have a durable prefix.
-- The filesystem must support POSIX directory descriptors, advisory locks, exclusive creation, hard links and directory synchronization. The identity convention inherits the private tool's inode and mount assumptions. Inode reuse, an unsupported store layout or a repository moved between filesystems require owner review.
+- The filesystem must support POSIX directory descriptors, advisory locks, exclusive creation, hard links and directory synchronization. A successful sync and read-back establishes an observation at that point. Filesystem sync cannot guarantee survival of every power loss or hardware cache failure. Recheck and replay against the committed source after a restart. The identity convention inherits the private tool's inode and mount assumptions. Inode reuse, an unsupported store layout or a repository moved between filesystems require owner review.
 - Local Git checks establish the observed origin and checkout. They cannot prove the current GitHub identity offline. The adapter detects known synchronization markers and refuses redirected storage. It cannot detect every external backup agent or defend against a writer controlling both the registry and the private store.
 - The [architectural decision](adr/0015-private-checkpoint-projection.md) describes the trust boundary. The [tests](testing.md) exercise these commands with synthetic projects.

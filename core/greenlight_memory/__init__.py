@@ -6,15 +6,15 @@ historical facts. Even on a byte-for-byte match we return the facts from the cor
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 import re
 import sqlite3
 
-from greenlight_core import attempts, checkpoints, identity, journal, leases, paths, registry, strictjson
+from greenlight_core import attempts, checkpoints, executables, gitio, identity, journal, leases, paths, registry, statefiles, strictjson
 from . import storage
 
 
 def add_commands(sub, issue, roots):
+    """Expose only explicit local actions. No operational resume command is registered."""
     command = sub.add_parser("memory", help="private checkpoint notes on this host only (shadow mode)")
     command.add_argument("action", choices=("salvar", "retomar"), help="export a run or read its historical context")
     command.add_argument("--project", required=True, help="registered project_id, never an alias")
@@ -91,7 +91,7 @@ def _checkout(project, roots, home, env):
 def _command(a, env, home, validator):
     saving = a.action == "salvar"
     result = {"mode": "shadow", "authorizes_transition": False, "expected": None, "confirmed": 0, "created": 0}
-    reason = "identity"
+    reason = "environment"
     try:
         roots = a.roots(home, env)
         user = storage.location(env, roots, home, registry.private_tmp(home))
@@ -112,10 +112,21 @@ def _command(a, env, home, validator):
             result.update(status="historical", context=records[-1], requires_reconciliation=True)
     except storage.Refused as exc:
         reason = exc.reason
-    except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
+        if reason == "no_checkpoint":
+            result["expected"] = 0
+    except (executables.ProgramError, paths.Unreadable, gitio.GitUnavailable):
+        reason = "environment"
+    except (registry.NotFound, registry.InconsistentRecord):
+        reason = "source"
+    except (registry.RegistryError, sqlite3.OperationalError, statefiles.StateError, OSError):
+        if reason == "source":
+            reason = "source_unavailable"
+    except (sqlite3.Error, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
         # An exception may quote arbitrary text from the registry, filesystem or local config.
         pass
-    if "status" not in result:
-        result.update(status="incomplete" if result["confirmed"] else "refused", reason=reason)
+    else:
+        print(strictjson.dumps(result))
+        return 0
+    result.update(status="incomplete" if result["confirmed"] else "refused", reason=reason)
     print(strictjson.dumps(result))
-    return 0 if result["status"] in ("saved", "historical") else 1
+    return 2 if reason == "environment" else 1

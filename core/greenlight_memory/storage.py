@@ -1,7 +1,8 @@
-"""Private Checkpoint Storage compatibility. No cursor, second database or document writes."""
+"""Private Checkpoint Storage compatibility. Session notes only, with no mutable cursor."""
 from __future__ import annotations
 
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import os
@@ -13,7 +14,7 @@ import time
 from greenlight_core import strictjson
 
 
-class Refused(Exception):
+class Refused(ValueError):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
@@ -40,6 +41,9 @@ def _file(directory, name, maximum, links=1):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
         opened = os.fstat(fd)
+        # A concurrent personal save can atomically replace project.json.
+        if name == "project.json" and (not opened.st_nlink or not os.path.samestat(st, opened)):
+            raise Refused("busy")
         _private(opened, links)
         if not os.path.samestat(st, opened) or opened.st_size > maximum:
             raise Refused("conflict")
@@ -192,12 +196,16 @@ def _recover(directory, name, pending, expected):
     os.fsync(directory)
 
 
-def _write(directory, name, pending, expected, current):
+def _write(directory, name, pending, expected, current, at):
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(expected)
             f.flush()
+            # The private listing dates undated names by mtime. Keep late
+            # exports in historical order there. Only the event ID orders replay.
+            stamp = datetime.datetime.fromisoformat(at).timestamp()
+            os.utime(f.fileno(), (stamp, stamp))
             os.fsync(f.fileno())
         current()
         os.link(pending, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
@@ -219,7 +227,7 @@ def _confirm(directory, project, record, saving, current):
     except FileNotFoundError:
         if not saving:
             raise Refused("missing") from None
-        _write(directory, name, pending, expected, current)
+        _write(directory, name, pending, expected, current, record["recorded_at"])
         created = True
     else:
         if found != expected:

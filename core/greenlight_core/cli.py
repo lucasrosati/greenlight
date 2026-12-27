@@ -1,5 +1,6 @@
 """`bin/greenlight` commands: register (--plan), projects list/show, doctor (P1); config apply (--plan)/show/history (P2);
-bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5); skills list, skills show (C1). None for leases.py (B2).
+bootstrap discover, init --plan (P3); init --apply/--rollback/--verify, bootstrap status (P4); tickets check (B1); dashboard start/stop/status (B5); skills list, skills show (C1). The C5 memory adapter reads history without taking a lease.
+Its JSON results distinguish incomplete delivery (1) from host setup errors (2).
 
 Exit codes: 0 done; 1 refused (path, remote, identity, conflict, not found, doctor failing, a plan that is
 blocked or waits for a decision);

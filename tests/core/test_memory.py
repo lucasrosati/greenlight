@@ -1,4 +1,7 @@
 """Local private notes from committed Greenlight checkpoints (C5, #91)."""
+import ast
+import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -54,6 +57,19 @@ def sync(fd):
         print("written", flush=True)
         assert sys.stdin.readline() == "go\\n"
 
+def replace_metadata(name, flags, *args, **kw):
+    if name == "project.json":
+        os.open = original_open
+        directory = kw["dir_fd"]
+        with os.fdopen(original_open(name, os.O_RDONLY, dir_fd=directory), "rb") as source:
+            contents = source.read()
+        with os.fdopen(original_open(".new", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory), "wb") as new:
+            new.write(contents)
+        os.replace(".new", name, src_dir_fd=directory, dst_dir_fd=directory)
+    return original_open(name, flags, *args, **kw)
+
+if cut == "metadata":
+    original_open, os.open = os.open, replace_metadata
 os.link, fcntl.flock, os.fsync = publish, lock, sync
 sys.exit(cli.main(sys.argv[3:]))
 """
@@ -63,15 +79,18 @@ class PrivateFixture:
     def setUp(self):
         super().setUp()
         self.home = self.tmp / "home"
+        self.home.chmod(0o700)
         self.private = self.home / ".local/share/session-checkpoints"
+        for path in (self.home / ".local", self.home / ".local/share"):
+            path.mkdir(mode=0o700, exist_ok=True)
         self.projects = {}
         for alias in ("web", "api"):
-            repo = self.tmp / "dev" / alias
+            repo = self.checkout(alias)
             self.git("remote", "add", "origin", f"https://github.com/synthetic/{alias}.git", cwd=repo)
             common = repo / ".git"
             mount = next(p for p in (common, *common.parents) if os.path.ismount(p))
             suffix = hashlib.sha256(f"{mount}\0{common.stat().st_ino}".encode()).hexdigest()[:12]
-            key = f"{alias}-{suffix}"
+            key = f"{repo.name}-{suffix}"
             project = self.private / "projects" / key
             self.projects[alias] = project
             for directory in (self.private, self.private / "projects", project, project / "sessions"):
@@ -81,6 +100,9 @@ class PrivateFixture:
             info.chmod(0o600)
         (self.db.parent / "config.json").write_text(json.dumps({"schema_version": 1, "authorized_roots": [str(self.tmp / "dev")]}))
         self.local = {**self.env, "GREENLIGHT_HOME": str(self.db.parent), "GREENLIGHT_PYTHON": PYTHON, "TMPDIR": str(self.tmp / "tmp")}
+
+    def checkout(self, alias):
+        return self.tmp / "dev" / alias
 
     def interrupted_run(self, alias="web"):
         run = self.interrupted(alias)
@@ -185,14 +207,16 @@ class Memory(PrivateFixture, Runs):
     def test_no_storage_no_export_and_no_empty_success(self):
         run = self.claimed()
         with self.nothing_moves(self.private):
-            self.refused("salvar", run)
+            empty = self.refused("salvar", run)
+            self.assertEqual((empty["reason"], empty["expected"]), ("no_checkpoint", 0))
             self.refused("retomar", run)
         self.reconcile()
         with self.at("web") as h:
             self.next(h, run)
         self.refused("retomar", run)
         self.private.rename(self.tmp / "absent")
-        self.assertEqual(self.refused("salvar", run)["confirmed"], 0)
+        unavailable = self.refused("salvar", run)
+        self.assertEqual((unavailable["confirmed"], unavailable["reason"]), (0, "storage"))
         self.assertFalse(self.private.exists())
 
     def test_replay_after_process_loss_on_either_side_of_link(self):
@@ -313,7 +337,7 @@ class Integrity(PrivateFixture, Runs):
         run, first, last = self.twice()
         self.tampered(("UPDATE checkpoints SET previous_checkpoint_id=NULL WHERE checkpoint_id=?", (last["checkpoint_id"],)))
         with self.nothing_moves(self.private):
-            self.refused("salvar", run)
+            self.assertEqual(self.refused("salvar", run)["reason"], "source")
         self.sql("UPDATE checkpoints SET previous_checkpoint_id=? WHERE checkpoint_id=?", first["checkpoint_id"], last["checkpoint_id"])
         self.assertEqual(self.call("salvar", run)["confirmed"], 2)
         self.sql("DELETE FROM events WHERE event_id=?", first["event_id"])
@@ -567,10 +591,102 @@ class Boundaries(PrivateFixture, Runs):
             self.assertGreater(self.db.with_suffix(".db-wal").stat().st_size, 0)
             with self.nothing_moves(self.db.parent, self.private):
                 pending = self.refused("retomar", run)
-                self.assertEqual((pending["expected"], pending["confirmed"]), (2, 1))
+                self.assertEqual((pending["expected"], pending["confirmed"], pending["reason"]), (2, 1, "missing"))
             replay = self.call("salvar", run)
             self.assertEqual((replay["created"], replay["confirmed"]), (1, 2))
             self.assertEqual(self.call("retomar", run)["context"]["event_id"], last["event_id"])
+
+
+class Recovery(PrivateFixture, Runs):
+    def test_why_the_environment_could_not_be_used(self):
+        run, _ = self.interrupted_run()
+        (self.db.parent / "config.json").unlink()
+        with self.nothing_moves(self.private):
+            doc = self.call("salvar", run, code=2)
+            self.assertEqual((doc["status"], doc["reason"], doc["confirmed"]), ("refused", "environment", 0))
+
+    def test_a_locked_source_is_unavailable_but_not_diagnosed_as_corrupt(self):
+        run, _ = self.interrupted_run()
+        with self.db.with_name("greenlight.db.init.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.refused("salvar", run)["reason"], "source_unavailable")
+        self.assertEqual(self.call("salvar", run)["confirmed"], 1)
+
+    def test_a_reader_waits_for_a_writer_and_can_report_busy(self):
+        run, _ = self.interrupted_run()
+        writer = self.child("pause", run)
+        self.assertTrue(select.select([writer.stdout], [], [], 12)[0])
+        self.assertEqual(writer.stdout.readline(), "ready\n")
+        self.assertEqual(self.refused("retomar", run)["reason"], "busy")
+        self.assertEqual(self.notes(), [])
+        out, err = writer.communicate(input="go\n", timeout=15)
+        self.assertEqual((writer.returncode, json.loads(out)["confirmed"], err), (0, 1, ""))
+        self.assertEqual(self.call("retomar", run)["context"]["run_id"], run)
+
+    def test_personal_save_replacing_project_metadata_is_retryable(self):
+        run, _ = self.interrupted_run()
+        child = self.child("metadata", run)
+        out, err = child.communicate(timeout=15)
+        self.assertEqual((child.returncode, err), (1, ""))
+        self.assertEqual((json.loads(out)["reason"], self.notes()), ("busy", []))
+        self.assertEqual(self.call("salvar", run)["confirmed"], 1)
+
+    def test_the_private_listing_sees_recorded_time_even_on_late_export(self):
+        run, ck = self.interrupted_run()
+        self.call("salvar", run)
+        note, = self.notes()
+        stamp = datetime.datetime.fromisoformat(ck["created_at"]).timestamp()
+        self.assertEqual(note.stat().st_mtime, stamp)
+        os.utime(note, (stamp + 1, stamp + 1))
+        with self.nothing_moves(self.private):
+            self.assertEqual(self.call("salvar", run)["created"], 0)
+            self.assertEqual(self.call("retomar", run)["context"]["recorded_at"], ck["created_at"])
+
+
+class SameName(PrivateFixture, Runs):
+    def checkout(self, alias):
+        return self.tmp / "dev" / ("owner-" + alias) / "app"
+
+    def record(self, alias):
+        rec = super().record(alias)
+        place = self.checkout(alias)
+        place.parent.mkdir()
+        (self.tmp / "dev" / alias).rename(place)
+        return {**rec, "checkout_root": str(place)}
+
+    def test_same_checkout_name_and_same_ticket_still_require_different_bindings(self):
+        first, _ = self.interrupted_run()
+        other, _ = self.interrupted_run("api")
+        self.assertNotEqual(self.projects["web"], self.projects["api"])
+        self.assertEqual(self.checkout("web").name, self.checkout("api").name)
+        self.call("salvar", first)
+        with self.nothing_moves(self.projects["web"]):
+            self.call("salvar", other, "api")
+            self.assertEqual(self.refused("salvar", other, "api", storage=self.projects["web"].name)["reason"], "identity")
+        for alias, expected in (("web", first), ("api", other)):
+            note, = self.notes(alias)
+            self.assertIn(expected, note.read_text())
+            self.assertEqual(self.call("retomar", expected, alias)["context"]["run_id"], expected)
+
+
+class BoundaryOfTheAdapter(unittest.TestCase):
+    def test_adapter_obeys_the_cores_program_serialization_and_error_rules(self):
+        from greenlight_memory import storage
+        self.assertTrue(issubclass(storage.Refused, (ValueError, RuntimeError)))
+        packages = sorted((ROOT / "core/greenlight_memory").rglob("*.py"))
+        self.assertTrue(packages)
+        for path in packages:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            imports = {n.name for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom)) for n in node.names}
+            imports.update(node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module)
+            self.assertFalse({part for name in imports for part in name.split(".")} & {"json", "subprocess", "resume", "approvals", "providers"}, path.name)
+            self.assertNotRegex(source, r"\bos\.(system|exec|spawn|posix_spawn|popen)")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    for package, allowed in (("checkpoints", {"of"}), ("journal", {"name", "read"}), ("leases", {"history"}), ("attempts", {"of"})):
+                        if node.value.id == package:
+                            self.assertIn(node.attr, allowed, path.name)
 
 
 del Reviewing, Runs
